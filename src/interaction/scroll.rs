@@ -27,6 +27,9 @@ pub fn handle_scroll_events(
     let mut layer_changed = false;
 
     for event in events {
+        if crate::app::running_apps_block::is_running_apps_block_surface(state, &event.surface) {
+            continue;
+        }
         if let PointerEventKind::Axis {
             vertical,
             horizontal,

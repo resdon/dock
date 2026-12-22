@@ -54,6 +54,7 @@ Create → Upload → Render → (Repeat) → Destroy
 - **Export**: wgpu renders to a texture, which is exported as a DMA-BUF FD to Wayland.
 - **Import**: PipeWire provides frames via DMA-BUF FDs, which wgpu imports as textures.
 - DMA-BUF sharing avoids CPU copies but requires format and modifier negotiation.
+- The bounded DMA-BUF render pool retains one Wayland `wl_buffer` proxy per pooled texture slot and reuses it only after `wl_buffer.release`; fallback proxies are destroyed after release.
 
 **Reference**: `docs/architecture/pipewire.md` (DMA-BUF section), `docs/reference/gpu-rendering.md`
 

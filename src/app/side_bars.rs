@@ -2,6 +2,9 @@
 //!
 //! Left tray (system tray icons) and bottom system bar (clock, keyboard, network).
 
+use std::fs;
+use std::path::PathBuf;
+
 use wayland_client::Proxy;
 
 use smithay_client_toolkit::{
@@ -72,6 +75,71 @@ fn system_bar_position(dock_width: i32) -> (i32, i32) {
         (dock_width - strip_width) / 2,
         crate::state::dock::DOCK_HEIGHT as i32 + TRAY_GAP,
     )
+}
+
+pub(super) fn keyboard_flag_asset_code(layout: &str) -> Option<String> {
+    let layout = layout.trim().to_ascii_lowercase();
+    if layout.is_empty()
+        || !layout.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+    {
+        return None;
+    }
+
+    Some(match layout.as_str() {
+        "en" | "eng" => "gb-eng".to_string(),
+        "uk" => "gb".to_string(),
+        "sco" => "gb-sct".to_string(),
+        "wel" | "cym" => "gb-wls".to_string(),
+        "nir" => "gb-nir".to_string(),
+        _ => layout,
+    })
+}
+
+pub(super) fn keyboard_flag_texture(
+    renderer: &mut wgpu_api::Renderer,
+    layout: &str,
+    width: u32,
+    height: u32,
+) -> Option<wgpu_api::TextureId> {
+    let asset_code = keyboard_flag_asset_code(layout)?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let cache_key = format!("system-bar:keyboard-flag:{asset_code}:{width}x{height}");
+    if let Some(texture) = renderer.cached_texture(&cache_key) {
+        return Some(texture);
+    }
+
+    let filename = format!("{asset_code}.svg");
+    let asset_path = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/flags")
+            .join(&filename),
+        PathBuf::from("/usr/share/dock/flags").join(&filename),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())?;
+    let svg_data = fs::read(asset_path).ok()?;
+
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg::{Options, Tree};
+
+    let tree = Tree::from_data(&svg_data, &Options::default()).ok()?;
+    let svg_size = tree.size();
+    let scale = (width as f32 / svg_size.width()).min(height as f32 / svg_size.height());
+    let rendered_width = svg_size.width() * scale;
+    let rendered_height = svg_size.height() * scale;
+    let transform = Transform::from_scale(scale, scale).post_translate(
+        (width as f32 - rendered_width) / 2.0,
+        (height as f32 - rendered_height) / 2.0,
+    );
+    let mut pixmap = Pixmap::new(width, height)?;
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    renderer.upload_texture_from_pixels_cached(&cache_key, pixmap.data(), width, height)
 }
 
 fn ensure_surface(
@@ -262,8 +330,12 @@ pub fn draw_left_tray_bar(
                         ).is_err() {
                             false
                         } else {
-                            match crate::render::dmabuf_export::create_buffer_from_export(
-                                dmabuf_state, qh, &export_info,
+                            match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                                dmabuf_pool,
+                                slot_handle,
+                                dmabuf_state,
+                                qh,
+                                &export_info,
                             ) {
                                 Ok(wl_buffer) => {
                                     match slot_handle {
@@ -409,21 +481,47 @@ pub fn draw_bottom_system_bar(
             stroke: None,
             stroke_width: 0.0,
         });
-        // Keyboard text
-        let keyboard_text_x = badge_x + (badge_w - keyboard.len() as f32 * 6.0 * scale_f32) / 2.0;
         let baseline = (SYSTEM_BAR_HEIGHT as f32 / 2.0 + 4.0) * scale_f32;
-        draw_commands.push(wgpu_api::DrawCommand::Text {
-            position: wgpu_api::Point::new(keyboard_text_x, baseline),
-            content: keyboard.to_string(),
-            font_size: 11.0 * scale_f32,
-            color: wgpu_api::Color {
-                r: 250.0 / 255.0,
-                g: 204.0 / 255.0,
-                b: 21.0 / 255.0,
-                a: alpha,
-            },
-            align: 0.0,
+        let flag_width = (badge_w - 6.0 * scale_f32).ceil().max(1.0) as u32;
+        let flag_height = (badge_h - 4.0 * scale_f32).ceil().max(1.0) as u32;
+        let flag_texture = gpu_context.as_deref_mut().and_then(|renderer| {
+            keyboard_flag_texture(renderer, keyboard, flag_width, flag_height)
         });
+        if let Some(texture) = flag_texture {
+            let flag_width = flag_width as f32;
+            let flag_height = flag_height as f32;
+            draw_commands.push(wgpu_api::DrawCommand::Image {
+                dest_rect: wgpu_api::Rect {
+                    x: badge_x + (badge_w - flag_width) / 2.0,
+                    y: badge_y + (badge_h - flag_height) / 2.0,
+                    width: flag_width,
+                    height: flag_height,
+                },
+                texture,
+                source_uv: wgpu_api::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, alpha),
+            });
+        } else {
+            let keyboard_text_x =
+                badge_x + (badge_w - keyboard.len() as f32 * 6.0 * scale_f32) / 2.0;
+            draw_commands.push(wgpu_api::DrawCommand::Text {
+                position: wgpu_api::Point::new(keyboard_text_x, baseline),
+                content: keyboard.to_string(),
+                font_size: 11.0 * scale_f32,
+                color: wgpu_api::Color {
+                    r: 250.0 / 255.0,
+                    g: 204.0 / 255.0,
+                    b: 21.0 / 255.0,
+                    a: alpha,
+                },
+                align: 0.0,
+            });
+        }
 
         // Network download text
         let download = if snapshot.download_rate.is_empty() {
@@ -546,8 +644,12 @@ pub fn draw_bottom_system_bar(
                         ).is_err() {
                             false
                         } else {
-                            match crate::render::dmabuf_export::create_buffer_from_export(
-                                dmabuf_state, qh, &export_info,
+                            match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                                dmabuf_pool,
+                                slot_handle,
+                                dmabuf_state,
+                                qh,
+                                &export_info,
                             ) {
                                 Ok(wl_buffer) => {
                                     match slot_handle {
@@ -583,6 +685,27 @@ pub fn draw_bottom_system_bar(
     // GPU-only: no CPU fallback
     if !gpu_success {
         tracing::warn!("GPU rendering failed for bottom system bar; skipping frame");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keyboard_flag_asset_code;
+
+    #[test]
+    fn keyboard_layouts_resolve_to_matching_flag_assets() {
+        assert_eq!(keyboard_flag_asset_code("US").as_deref(), Some("us"));
+        assert_eq!(keyboard_flag_asset_code("gb").as_deref(), Some("gb"));
+        assert_eq!(keyboard_flag_asset_code("ENG").as_deref(), Some("gb-eng"));
+        assert_eq!(keyboard_flag_asset_code("EN").as_deref(), Some("gb-eng"));
+        assert_eq!(keyboard_flag_asset_code("RU").as_deref(), Some("ru"));
+        assert_eq!(keyboard_flag_asset_code("uk").as_deref(), Some("gb"));
+    }
+
+    #[test]
+    fn keyboard_layout_flag_mapping_rejects_path_components() {
+        assert_eq!(keyboard_flag_asset_code("../../us"), None);
+        assert_eq!(keyboard_flag_asset_code(""), None);
     }
 }
 

@@ -117,6 +117,9 @@ pub fn handle_click_events(
     let item_h = (state.config.popup_row_height as f64 * dock_scale).round() as i32;
 
     for event in events {
+        if crate::app::running_apps_block::is_running_apps_block_surface(state, &event.surface) {
+            continue;
+        }
         match event.kind {
             PointerEventKind::Leave { .. } => {}
             PointerEventKind::Press { button, .. } => {

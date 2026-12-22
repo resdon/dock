@@ -476,8 +476,12 @@ pub fn draw_bluetooth_popup(
                     ).is_err() {
                         false
                     } else {
-                        match crate::render::dmabuf_export::create_buffer_from_export(
-                            dmabuf_state, qh, &export_info,
+                        match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                            dmabuf_pool,
+                            slot_handle,
+                            dmabuf_state,
+                            qh,
+                            &export_info,
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {
@@ -632,7 +636,7 @@ mod tests {
     #[test]
     fn power_button_toggles_power_state() {
         assert!(matches!(
-            action_for_click(&sample(), 20.0, 35.0),
+            action_for_click(&sample(), 20.0, 100.0),
             Some(BluetoothAction::SetPowered(false))
         ));
     }
@@ -640,7 +644,7 @@ mod tests {
     #[test]
     fn scan_button_starts_discovery_when_powered() {
         assert!(matches!(
-            action_for_click(&sample(), 150.0, 35.0),
+            action_for_click(&sample(), 150.0, 100.0),
             Some(BluetoothAction::SetDiscovering(true))
         ));
     }
@@ -649,11 +653,11 @@ mod tests {
     fn device_rows_offer_disconnect_connect_and_pair() {
         let snapshot = sample();
         assert!(matches!(
-            action_for_click(&snapshot, 180.0, 80.0),
+            action_for_click(&snapshot, 350.0, 120.0),
             Some(BluetoothAction::Disconnect(_))
         ));
         assert!(matches!(
-            action_for_click(&snapshot, 180.0, 118.0),
+            action_for_click(&snapshot, 350.0, 163.0),
             Some(BluetoothAction::Connect(_))
         ));
         assert!(matches!(
@@ -664,7 +668,7 @@ mod tests {
 
     #[test]
     fn minimize_button_is_only_header_hitbox() {
-        assert!(minimize_button_at(200.0, 10.0));
-        assert!(!minimize_button_at(150.0, 10.0));
+        assert!(minimize_button_at(368.0, 20.0));
+        assert!(!minimize_button_at(150.0, 20.0));
     }
 }

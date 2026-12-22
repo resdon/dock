@@ -5,6 +5,7 @@
 use crate::pointer::coordinates::map_coordinates;
 use crate::AppState;
 use smithay_client_toolkit::seat::pointer::PointerEvent;
+use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 /// Handles pointer motion, entry, and leave events.
@@ -28,6 +29,7 @@ pub fn handle_motion_events(
         let mut is_audio_player_surface = false;
         let mut is_tray_bar_surface = false;
         let mut is_bottom_status_surface = false;
+        let mut is_running_apps_grid_surface = false;
 
         // Single pass over docks to classify the event surface (#379).
         for dock in &state.docks {
@@ -108,6 +110,13 @@ pub fn handle_motion_events(
             {
                 is_bottom_status_surface = true;
             }
+            if dock
+                .running_apps_block_surface
+                .as_ref()
+                .is_some_and(|block| block.surface.wl_surface() == &event.surface)
+            {
+                is_running_apps_grid_surface = true;
+            }
         }
 
         let is_popup_surface = is_context_menu_surface
@@ -121,7 +130,7 @@ pub fn handle_motion_events(
             || is_audio_player_surface
             || is_tray_bar_surface
             || is_bottom_status_surface;
-        let is_special_surface = is_popup_surface;
+        let is_special_surface = is_popup_surface || is_running_apps_grid_surface;
 
         match event.kind {
             smithay_client_toolkit::seat::pointer::PointerEventKind::Leave { .. } => {
@@ -142,6 +151,9 @@ pub fn handle_motion_events(
                     // another dock/popup surface. This prevents stale popup
                     // coordinates from keeping the dock alive after a Leave.
                     state.interaction.pointer_inside = false;
+                    if is_running_apps_grid_surface {
+                        state.interaction.hovered_icon = None;
+                    }
                     layer_changed = true;
                     continue;
                 }
@@ -183,6 +195,15 @@ pub fn handle_motion_events(
                 }
                 if is_window_list_surface {
                     state.window_list_state.pointer_inside_popup = true;
+                }
+
+                if is_running_apps_grid_surface {
+                    state.menu_state.pointer_inside_popup = false;
+                    state.window_list_state.pointer_inside_popup = false;
+                    if state.interaction.hovered_icon.take().is_some() {
+                        layer_changed = true;
+                    }
+                    continue;
                 }
 
                 state.menu_state.cursor_moved = true;

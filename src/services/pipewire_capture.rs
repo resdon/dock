@@ -96,7 +96,7 @@ use pw::spa::pod::Pod;
 /// by its dedicated stream thread. The frame buffer holds the latest raw video
 /// data, which is converted to RGBA on demand by `get_active_frame()`.
 pub struct StreamFrameData {
-    /// Latest captured frame: (width, height, video format, shared raw pixel bytes).
+    /// Latest captured frame: (width, height, video format, tightly packed raw pixel bytes).
     /// Updated by the stream thread's `process` callback on every buffer.
     /// The byte payload is reference-counted so readers can take a stable
     /// snapshot without cloning the full frame while holding the mutex.
@@ -346,15 +346,37 @@ impl PipewireCaptureService {
 
     /// Set whether the window list popup is currently open.
     ///
-    /// When `true`, the active (hovered) stream captures at 75 FPS and
-    /// inactive streams capture at a reduced rate (1 frame per 500ms, ~2 FPS).
-    /// When `false`, all streams capture at 1 frame per 500ms (~2 FPS) to keep
-    /// thumbnails fresh when the user opens the popup.
+    /// When `true`, streams process every delivered frame. When `false`, a
+    /// primed stream stores at most one frame every 500ms to keep thumbnails
+    /// reasonably fresh without full-rate CPU work.
     ///
-    /// **FIX (v1.5.5)**: Called when the window list popup opens or closes
-    /// so stream threads can adjust their capture rate dynamically.
+    /// Opening the popup also wakes the monitor when any known window still
+    /// lacks a PipeWire stream, rather than waiting for its periodic retry.
     pub fn set_window_list_open(&self, open: bool) {
         self.window_list_open.store(open, Ordering::Release);
+        if open && self.has_unbound_windows() {
+            self.request_probe_immediate();
+        }
+    }
+
+    fn has_unbound_windows(&self) -> bool {
+        let Some(window_ids) = self
+            .window_ids
+            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+        else {
+            return true;
+        };
+        let Some(bindings) = self
+            .bindings
+            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+        else {
+            return true;
+        };
+
+        window_ids
+            .values()
+            .flatten()
+            .any(|window_id| !bindings.contains_key(window_id))
     }
 
     /// Timeout (in milliseconds) for acquiring Mutex locks on per-stream data.
@@ -1024,24 +1046,35 @@ impl PipewireCaptureService {
         }
     }
 
-    /// Get the original (pre-downscale) frame dimensions for a stream index.
+    /// Get the effective source frame dimensions for a stream index.
     ///
-    /// Returns `None` if the stream hasn't negotiated its video format yet.
-    /// Used by the popup renderer to calculate aspect-ratio-correct thumbnails.
+    /// Per-buffer crop metadata is reflected when a frame is available; before
+    /// the first frame, the negotiated dimensions are returned instead. These
+    /// dimensions are before thumbnail downscaling.
     pub fn get_stream_dimensions(&self, idx: usize) -> Option<(u32, u32)> {
-        // Non-blocking lock on render path
-        let format_info = {
+        // Prefer the captured image dimensions, which reflect any per-buffer crop.
+        let stream = {
             let frames = self.stream_frames.try_lock()?;
             if idx >= frames.len() {
                 return None;
             }
-            frames[idx].format_info.clone()
+            frames[idx].clone()
         };
 
-        format_info
+        stream
+            .frame
             .try_lock()
-            .map(|guard| *guard)
-            .and_then(|fmt| fmt.map(|(w, h, _)| (w, h)))
+            .and_then(|frame| {
+                frame
+                    .as_ref()
+                    .map(|(width, height, _, _)| (*width, *height))
+            })
+            .or_else(|| {
+                stream
+                    .format_info
+                    .try_lock()
+                    .and_then(|format| format.map(|(width, height, _)| (width, height)))
+            })
     }
 
     /// Get the generation counter for a stream index.
@@ -1457,10 +1490,10 @@ pub async fn init_capture_service(
 
     let pw_fds: Vec<OwnedFd> = results
         .iter()
-        .map(|(fd, _, _)| fd.try_clone().unwrap())
+        .map(|(fd, _, _, _)| fd.try_clone().unwrap())
         .collect();
-    let node_ids: Vec<u32> = results.iter().map(|(_, nid, _)| *nid).collect();
-    let titles: Vec<String> = results.iter().map(|(_, _, t)| t.clone()).collect();
+    let node_ids: Vec<u32> = results.iter().map(|(_, nid, _, _)| *nid).collect();
+    let titles: Vec<String> = results.iter().map(|(_, _, t, _)| t.clone()).collect();
     let count = results.len();
 
     // Update capture state
@@ -1489,7 +1522,7 @@ pub async fn init_capture_service(
         .unwrap_or_default();
 
     // Spawn stream threads and bind them to the persistent registry
-    for (idx, (fd, node_id, title)) in results.into_iter().enumerate() {
+    for (idx, (fd, node_id, title, preferred_size)) in results.into_iter().enumerate() {
         // Look up the stable Wayland window ID for this stream.
         // Strip the portal hash suffix so "dock (hash)" matches the Wayland title "dock".
         //
@@ -1576,7 +1609,14 @@ pub async fn init_capture_service(
             active_row: Arc::clone(&service.active_row),
             stream_idx: idx,
         };
-        let handle = spawn_stream_thread(fd, node_id, idx, stream_data.clone(), vis);
+        let handle = spawn_stream_thread(
+            fd,
+            node_id,
+            idx,
+            stream_data.clone(),
+            vis,
+            preferred_size,
+        );
         if let Some(mut g) = stream_data.thread_handle
             .try_lock_for(std::time::Duration::from_millis(50))
         {
@@ -1849,7 +1889,13 @@ async fn start_capture(
     connection: &zbus::Connection,
     desktop: &Proxy<'_>,
     session: &OwnedObjectPath,
-) -> Result<(Vec<(u32, HashMap<String, String>)>, Option<String>), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        Vec<(u32, HashMap<String, String>, Option<(u32, u32)>)>,
+        Option<String>,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let handle_token = next_token();
 
     let unique = connection
@@ -1905,6 +1951,7 @@ async fn start_capture(
                     if let Variant::Structure(tup) = item {
                         let mut node_id = 0u32;
                         let mut stream_props = HashMap::new();
+                        let mut stream_size = None;
                         for (i, field) in tup.fields().iter().enumerate() {
                             match field {
                                 Variant::U32(id) if i == 0 => {
@@ -1913,8 +1960,13 @@ async fn start_capture(
                                 Variant::Dict(dict) if i == 1 => {
                                     for (k, v) in dict.iter() {
                                         if let Variant::Str(key_str) = k {
-                                            stream_props
-                                                .insert(key_str.to_string(), format!("{}", v));
+                                            if key_str == "size" {
+                                                stream_size = parse_portal_stream_size(v);
+                                            }
+                                            stream_props.insert(
+                                                key_str.to_string(),
+                                                format!("{}", v),
+                                            );
                                         }
                                     }
                                 }
@@ -1930,6 +1982,10 @@ async fn start_capture(
                                                         entry_key = s.to_string();
                                                     }
                                                     _ if j == 1 => {
+                                                        if entry_key == "size" {
+                                                            stream_size =
+                                                                parse_portal_stream_size(f);
+                                                        }
                                                         entry_val = format!("{}", f);
                                                     }
                                                     _ => {}
@@ -1944,7 +2000,7 @@ async fn start_capture(
                                 _ => {}
                             }
                         }
-                        streams.push((node_id, stream_props));
+                        streams.push((node_id, stream_props, stream_size));
                     }
                 }
             }
@@ -1956,6 +2012,31 @@ async fn start_capture(
     }
 
     Ok((streams, restore_token))
+}
+
+fn parse_portal_stream_size(value: &Variant<'_>) -> Option<(u32, u32)> {
+    let Variant::Structure(size) = value else {
+        return None;
+    };
+    let fields = size.fields();
+    let width = match fields.first()? {
+        Variant::I32(value) => u32::try_from(*value).ok()?,
+        Variant::U32(value) => *value,
+        _ => return None,
+    };
+    let height = match fields.get(1)? {
+        Variant::I32(value) => u32::try_from(*value).ok()?,
+        Variant::U32(value) => *value,
+        _ => return None,
+    };
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn preferred_capture_size(size: Option<(u32, u32)>) -> (u32, u32) {
+    size.filter(|(width, height)| {
+        (1..=7680).contains(width) && (1..=4320).contains(height)
+    })
+        .unwrap_or((1920, 1080))
 }
 
 /// Open a PipeWire remote connection via the XDG Desktop Portal.
@@ -2055,8 +2136,14 @@ async fn capture_windows_range(
     end_idx: usize,
     restore_token: Option<String>,
     known_count: Option<usize>,
-) -> Result<(Vec<(OwnedFd, u32, String)>, Option<String>), Box<dyn std::error::Error>> {
-    let mut results: Vec<(OwnedFd, u32, String)> = Vec::new();
+) -> Result<
+    (
+        Vec<(OwnedFd, u32, String, Option<(u32, u32)>)>,
+        Option<String>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let mut results: Vec<(OwnedFd, u32, String, Option<(u32, u32)>)> = Vec::new();
     let mut latest_restore_token: Option<String> = None;
 
     // Use the known window count from the chooser file if available, avoiding a
@@ -2110,7 +2197,7 @@ async fn capture_windows_range(
             Err(_) => continue,
         };
 
-        for (node_id, props) in &streams {
+        for (node_id, props, preferred_size) in &streams {
             // The PipeWire properties rarely contain the actual window title.
             // Read the title from the chooser-selected-title.txt file, which is written
             // by chooser-all.sh for the specific window that was selected. This is more
@@ -2133,7 +2220,9 @@ async fn capture_windows_range(
                     .clone()
             });
             match fd.try_clone() {
-                Ok(cloned_fd) => results.push((cloned_fd, *node_id, title)),
+                Ok(cloned_fd) => {
+                    results.push((cloned_fd, *node_id, title, *preferred_size))
+                }
                 Err(e) => {
                     tracing::warn!("Failed to clone PipeWire FD for node {}: {}", node_id, e);
                 }
@@ -2189,6 +2278,7 @@ fn spawn_stream_thread(
     idx: usize,
     stream_data: Arc<StreamFrameData>,
     visibility: StreamVisibility,
+    preferred_size: Option<(u32, u32)>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mainloop = match pw::main_loop::MainLoopRc::new(None) {
@@ -2234,6 +2324,7 @@ fn spawn_stream_thread(
         let format_info_for_param = Arc::clone(&stream_data.format_info);
         let ready_flag_for_param = Arc::clone(&stream_data.ready);
         let shutdown_flag = Arc::clone(&stream_data.shutdown);
+        let crop_meta_param_bytes = video_crop_metadata_param_bytes();
         let stream_idx_for_log = idx;
         let title_for_log = stream_data.title.clone();
         let title_for_process = title_for_log.clone();
@@ -2275,6 +2366,12 @@ fn spawn_stream_thread(
                 if format.parse(param).is_ok() {
                     if let Some(mut guard) = format_info_for_param.try_lock() {
                         guard.replace((format.size().width, format.size().height, format.format()));
+                    }
+                    if let Some(crop_meta_param) =
+                        pw::spa::pod::Pod::from_bytes(&crop_meta_param_bytes)
+                    {
+                        let mut metadata_params = [crop_meta_param];
+                        let _ = stream.update_params(&mut metadata_params);
                     }
                     if stream.set_active(true).is_ok() {
                         ready_flag_for_param.store(true, Ordering::Release);
@@ -2318,14 +2415,35 @@ fn spawn_stream_thread(
                 match stream.dequeue_buffer() {
                     None => {}
                     Some(mut buffer) => {
+                        let crop = buffer
+                            .find_meta::<pw::spa::buffer::meta::MetaVideoCrop>()
+                            .and_then(|metadata| {
+                                let region = metadata.meta_region();
+                                if !region.is_valid() {
+                                    return None;
+                                }
+                                let region = region.as_raw().region;
+                                Some((
+                                    region.position.x,
+                                    region.position.y,
+                                    region.size.width,
+                                    region.size.height,
+                                ))
+                            });
                         let datas = buffer.datas_mut();
                         if datas.is_empty() {
                             return;
                         }
 
                         let data = &mut datas[0];
-                        let chunk = data.chunk();
-                        let size = chunk.size() as usize;
+                        let (offset, size, stride) = {
+                            let chunk = data.chunk();
+                            (
+                                chunk.offset() as usize,
+                                chunk.size() as usize,
+                                chunk.stride(),
+                            )
+                        };
 
                         if let Some(samples) = data.data() {
                             if size > 0 {
@@ -2342,12 +2460,15 @@ fn spawn_stream_thread(
                                     }
                                 };
                                 if w > 0 && h > 0 {
-                                    // FIX (v1.5.5): Use Arc::from instead of .to_vec() so the
-                                    // PipeWire borrowed buffer is copied once into an Arc<[u8]>
-                                    // rather than a Vec<u8>. Readers then clone a reference count
-                                    // instead of the entire pixel array.
-                                    let bytes: Arc<[u8]> =
-                                        Arc::from(&samples[0..size.min(samples.len())]);
+                                    // Compact PipeWire's per-buffer offset/stride so the raw
+                                    // upload and RGBA conversion paths both see packed rows.
+                                    let Some((frame_width, frame_height, bytes)) =
+                                        copy_tightly_packed_frame(
+                                            samples, offset, size, stride, w, h, fmt, crop,
+                                        )
+                                    else {
+                                        return;
+                                    };
                                     // P2 FIX: Write the frame AND increment the generation under the
                                     // same lock. Previously, the generation was incremented after the
                                     // lock released, so a reader could see new pixels with the old
@@ -2359,7 +2480,12 @@ fn spawn_stream_thread(
                                         // If we can't get the frame lock, skip this frame
                                         let result =
                                             frame_data_for_process.try_lock().map(|mut guard| {
-                                                guard.replace((w, h, fmt, bytes));
+                                                guard.replace((
+                                                    frame_width,
+                                                    frame_height,
+                                                    fmt,
+                                                    bytes,
+                                                ));
                                                 // Increment generation while holding the frame lock
                                                 // so the reader always sees a consistent snapshot:
                                                 // new pixels paired with a new generation value.
@@ -2410,7 +2536,9 @@ fn spawn_stream_thread(
             .register()
             .unwrap();
 
-        // Build format parameter bytes
+        // Build format parameter bytes, preferring the size reported for this
+        // portal stream while allowing PipeWire to negotiate another supported size.
+        let (preferred_width, preferred_height) = preferred_capture_size(preferred_size);
         let obj = pw::spa::pod::object!(
             pw::spa::utils::SpaTypes::ObjectParamFormat,
             pw::spa::param::ParamType::EnumFormat,
@@ -2440,8 +2568,8 @@ fn spawn_stream_thread(
                 Range,
                 Rectangle,
                 pw::spa::utils::Rectangle {
-                    width: 1920,
-                    height: 1080
+                    width: preferred_width,
+                    height: preferred_height
                 },
                 pw::spa::utils::Rectangle {
                     width: 1,
@@ -3181,7 +3309,7 @@ pub async fn start_monitor_inner(
                     Some(chooser_titles.len()),
                 )
                 .await {
-                    for (fd, node_id, captured_title) in new_streams {
+                    for (fd, node_id, captured_title, preferred_size) in new_streams {
                         // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
                         // constructing stream_data, so we can do index lookup + insertion
                         // under a single lock. If insertion fails, skip the stream entirely
@@ -3307,7 +3435,14 @@ pub async fn start_monitor_inner(
                             active_row: service_active_row.clone(),
                             stream_idx,
                         };
-                        let handle = spawn_stream_thread(fd, node_id, stream_idx, stream_data.clone(), vis);
+                        let handle = spawn_stream_thread(
+                            fd,
+                            node_id,
+                            stream_idx,
+                            stream_data.clone(),
+                            vis,
+                            preferred_size,
+                        );
                         if let Some(mut th) = stream_data.thread_handle
                             .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
                         {
@@ -3496,7 +3631,7 @@ pub async fn start_monitor_inner(
                     )
                     .await
                     {
-                        for (fd, node_id, captured_title) in new_streams {
+                        for (fd, node_id, captured_title, preferred_size) in new_streams {
                             // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
                             // constructing stream_data, so we can do index lookup + insertion
                             // under a single lock. If insertion fails, skip the stream entirely.
@@ -3598,7 +3733,14 @@ pub async fn start_monitor_inner(
                                 active_row: service_active_row.clone(),
                                 stream_idx,
                             };
-                            let handle = spawn_stream_thread(fd, node_id, stream_idx, stream_data.clone(), vis);
+                            let handle = spawn_stream_thread(
+                                fd,
+                                node_id,
+                                stream_idx,
+                                stream_data.clone(),
+                                vis,
+                                preferred_size,
+                            );
                             if let Some(mut th) = stream_data.thread_handle
                                 .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
                             {
@@ -3950,4 +4092,411 @@ fn convert_to_rgba(
     }
 
     (out_w, out_h, rgba)
+}
+
+/// Copy a PipeWire video chunk into tightly packed pixel rows, trimming uniform black borders.
+///
+/// PipeWire's chunk offset and stride can vary between buffers. Downstream GPU
+/// uploads and CPU conversion expect rows to be contiguous, so padded rows are
+/// compacted while already-packed frames retain a single-copy fast path. After
+/// applying valid crop metadata, fully black edge rows and columns are removed.
+fn copy_tightly_packed_frame(
+    samples: &[u8],
+    offset: usize,
+    size: usize,
+    stride: i32,
+    width: u32,
+    height: u32,
+    format: pw::spa::param::video::VideoFormat,
+    crop: Option<(i32, i32, u32, u32)>,
+) -> Option<(u32, u32, Arc<[u8]>)> {
+    if samples.is_empty() || size == 0 || size > samples.len() || width == 0 || height == 0 {
+        return None;
+    }
+
+    let bytes_per_pixel = if format == pw::spa::param::video::VideoFormat::RGB {
+        3usize
+    } else {
+        4usize
+    };
+    let row_bytes = (width as usize).checked_mul(bytes_per_pixel)?;
+    let row_stride = if stride == 0 {
+        row_bytes
+    } else {
+        usize::try_from(stride).ok()?
+    };
+    if row_stride < row_bytes {
+        return None;
+    }
+
+    let (crop_x, crop_y, crop_width, crop_height) = crop
+        .and_then(|(x, y, crop_width, crop_height)| {
+            let x = u32::try_from(x).ok()?;
+            let y = u32::try_from(y).ok()?;
+            let right = x.checked_add(crop_width)?;
+            let bottom = y.checked_add(crop_height)?;
+            (crop_width > 0 && crop_height > 0 && right <= width && bottom <= height)
+                .then_some((x, y, crop_width, crop_height))
+        })
+        .unwrap_or((0, 0, width, height));
+
+    let crop_x_bytes = (crop_x as usize).checked_mul(bytes_per_pixel)?;
+    let crop_row_bytes = (crop_width as usize).checked_mul(bytes_per_pixel)?;
+    let packed_len = crop_row_bytes.checked_mul(crop_height as usize)?;
+    let required_size = row_stride
+        .checked_mul((height as usize).saturating_sub(1))?
+        .checked_add(row_bytes)?;
+    if required_size > size {
+        return None;
+    }
+
+    let offset = offset % samples.len();
+    let packed: Arc<[u8]> = if crop_x == 0
+        && crop_y == 0
+        && crop_width == width
+        && crop_height == height
+        && offset == 0
+        && row_stride == row_bytes
+    {
+        Arc::from(&samples[..packed_len])
+    } else {
+        let mut packed = Vec::with_capacity(packed_len);
+        for row in 0..crop_height as usize {
+            let source_row = (crop_y as usize).checked_add(row)?;
+            let row_offset = source_row.checked_mul(row_stride)?;
+            let row_start = offset
+                .checked_add(row_offset)?
+                .checked_add(crop_x_bytes)?
+                % samples.len();
+            let first_part_len = crop_row_bytes.min(samples.len() - row_start);
+            packed.extend_from_slice(&samples[row_start..row_start + first_part_len]);
+            if first_part_len < crop_row_bytes {
+                packed.extend_from_slice(&samples[..crop_row_bytes - first_part_len]);
+            }
+        }
+
+        Arc::from(packed)
+    };
+
+    let Some((left, top, right, bottom)) =
+        uniform_black_border_bounds(crop_width, crop_height, bytes_per_pixel, &packed)
+    else {
+        return Some((crop_width, crop_height, packed));
+    };
+    let visible_width = right - left;
+    let visible_height = bottom - top;
+    let visible_row_bytes = (visible_width as usize).checked_mul(bytes_per_pixel)?;
+    let visible_len = visible_row_bytes.checked_mul(visible_height as usize)?;
+    let mut visible = Vec::with_capacity(visible_len);
+    for row in top..bottom {
+        let row_start = (row as usize)
+            .checked_mul(crop_width as usize)?
+            .checked_add(left as usize)?
+            .checked_mul(bytes_per_pixel)?;
+        let row_end = row_start.checked_add(visible_row_bytes)?;
+        visible.extend_from_slice(packed.get(row_start..row_end)?);
+    }
+
+    Some((visible_width, visible_height, Arc::from(visible)))
+}
+
+fn uniform_black_border_bounds(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: usize,
+    pixels: &[u8],
+) -> Option<(u32, u32, u32, u32)> {
+    if width == 0 || height == 0 || !matches!(bytes_per_pixel, 3 | 4) {
+        return None;
+    }
+    let required_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(bytes_per_pixel)?;
+    if pixels.len() < required_len {
+        return None;
+    }
+
+    let pixel_is_black = |x: u32, y: u32| {
+        let start = (y as usize * width as usize + x as usize) * bytes_per_pixel;
+        pixels[start..start + 3].iter().all(|channel| *channel == 0)
+    };
+    let row_is_black = |y: u32, left: u32, right: u32| {
+        (left..right).all(|x| pixel_is_black(x, y))
+    };
+    let column_is_black = |x: u32, top: u32, bottom: u32| {
+        (top..bottom).all(|y| pixel_is_black(x, y))
+    };
+
+    let mut top = 0;
+    let mut bottom = height;
+    while top < bottom && row_is_black(top, 0, width) {
+        top += 1;
+    }
+    while bottom > top && row_is_black(bottom - 1, 0, width) {
+        bottom -= 1;
+    }
+    if top == bottom {
+        return None;
+    }
+
+    let mut left = 0;
+    let mut right = width;
+    while left < right && column_is_black(left, top, bottom) {
+        left += 1;
+    }
+    while right > left && column_is_black(right - 1, top, bottom) {
+        right -= 1;
+    }
+
+    (left > 0 || top > 0 || right < width || bottom < height)
+        .then_some((left, top, right, bottom))
+}
+
+fn video_crop_metadata_param_bytes() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut builder = pw::spa::pod::builder::Builder::new(&mut bytes);
+        pw::spa::pod::builder::builder_add!(
+            &mut builder,
+            Object(
+                pw::spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+                pw::spa::param::ParamType::Meta.as_raw()
+            ) {
+                pw::spa::sys::SPA_PARAM_META_type => Id(
+                    pw::spa::utils::Id(
+                        <pw::spa::buffer::meta::MetaVideoCrop as pw::spa::buffer::meta::Metadata>::META_TYPE
+                    )
+                ),
+                pw::spa::sys::SPA_PARAM_META_size => Int(
+                    std::mem::size_of::<pw::spa::sys::spa_meta_region>() as i32
+                ),
+            }
+        )
+        .expect("valid SPA video crop metadata parameter");
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[test]
+    fn pipewire_format_prefers_portal_stream_dimensions() {
+        assert_eq!(preferred_capture_size(Some((960, 1080))), (960, 1080));
+    }
+
+    #[test]
+    fn pipewire_format_uses_default_for_invalid_portal_dimensions() {
+        assert_eq!(preferred_capture_size(Some((0, 1080))), (1920, 1080));
+        assert_eq!(preferred_capture_size(Some((960, 5000))), (1920, 1080));
+        assert_eq!(preferred_capture_size(None), (1920, 1080));
+    }
+
+    #[test]
+    fn opening_window_list_probes_only_when_a_window_is_unbound() {
+        let service = PipewireCaptureService::new();
+        service
+            .window_ids
+            .lock()
+            .insert("Firefox".to_string(), vec![42]);
+
+        service.set_window_list_open(true);
+        assert!(service.probe_signal.notified().now_or_never().is_some());
+
+        let service = PipewireCaptureService::new();
+        service
+            .window_ids
+            .lock()
+            .insert("Firefox".to_string(), vec![42]);
+        service.bindings.lock().insert(42, 0);
+
+        service.set_window_list_open(true);
+        assert!(service.probe_signal.notified().now_or_never().is_none());
+    }
+
+    #[test]
+    fn pipewire_bgrx_frame_with_padded_rows_preserves_full_image() {
+        let frame = [
+            0xee, 0xee, // nonzero PipeWire chunk offset
+            10, 20, 30, 0, 11, 21, 31, 0, 0xcc, 0xcc, 0xcc, 0xcc, // padded first row
+            40, 50, 60, 0, 41, 51, 61, 0, // second row
+        ];
+
+        let packed = copy_tightly_packed_frame(
+            &frame,
+            2,
+            frame.len() - 2,
+            12,
+            2,
+            2,
+            pw::spa::param::video::VideoFormat::BGRx,
+            None,
+        )
+        .expect("valid offset and padded rows should be compacted");
+        let (width, height, packed) = packed;
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(
+            packed.as_ref(),
+            [10, 20, 30, 0, 11, 21, 31, 0, 40, 50, 60, 0, 41, 51, 61, 0]
+        );
+
+        let (_, _, rgba) =
+            convert_to_rgba(2, 2, pw::spa::param::video::VideoFormat::BGRx, &packed, 1.0);
+
+        assert_eq!(
+            rgba,
+            [
+                30, 20, 10, 255, 31, 21, 11, 255, 60, 50, 40, 255, 61, 51, 41, 255,
+            ]
+        );
+    }
+
+    #[test]
+    fn pipewire_frame_with_truncated_rows_is_rejected() {
+        let frame = [0; 20];
+
+        assert!(copy_tightly_packed_frame(
+            &frame,
+            0,
+            19,
+            12,
+            2,
+            2,
+            pw::spa::param::video::VideoFormat::BGRx,
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn pipewire_frame_crop_removes_top_left_padding_and_updates_dimensions() {
+        let frame = [
+            0xee, 0xee,
+            0, 0, 0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0xcc, 0xcc, 0xcc, 0xcc,
+            10, 10, 10, 0, 11, 11, 11, 0, 12, 12, 12, 0, 0xcc, 0xcc, 0xcc, 0xcc,
+            20, 20, 20, 0, 21, 21, 21, 0, 22, 22, 22, 0, 0xcc, 0xcc, 0xcc, 0xcc,
+        ];
+
+        let (width, height, packed) = copy_tightly_packed_frame(
+            &frame,
+            2,
+            frame.len() - 2,
+            16,
+            3,
+            3,
+            pw::spa::param::video::VideoFormat::BGRx,
+            Some((1, 1, 2, 2)),
+        )
+        .expect("valid crop metadata should select the visible image");
+
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(
+            packed.as_ref(),
+            [11, 11, 11, 0, 12, 12, 12, 0, 21, 21, 21, 0, 22, 22, 22, 0]
+        );
+    }
+
+    #[test]
+    fn pipewire_frame_trims_uniform_black_border_and_updates_dimensions() {
+        let width = 6;
+        let height = 5;
+        let mut frame = [0, 0, 0, 255].repeat(width * height);
+        for y in 1..height - 1 {
+            for x in 1..width - 1 {
+                let offset = (y * width + x) * 4;
+                frame[offset..offset + 4].copy_from_slice(&[40, 50, 60, 255]);
+            }
+        }
+
+        let (cropped_width, cropped_height, cropped) = copy_tightly_packed_frame(
+            &frame,
+            0,
+            frame.len(),
+            (width * 4) as i32,
+            width as u32,
+            height as u32,
+            pw::spa::param::video::VideoFormat::BGRA,
+            None,
+        )
+        .expect("valid frame should be copied");
+
+        assert_eq!((cropped_width, cropped_height), (4, 3));
+        assert_eq!(cropped.as_ref(), &[40, 50, 60, 255].repeat(12));
+    }
+
+    #[test]
+    fn pipewire_rgb_frame_trims_asymmetric_black_margins() {
+        let width = 5;
+        let height = 4;
+        let mut frame = vec![0; width * height * 3];
+        for y in 1..height {
+            for x in 2..width {
+                let offset = (y * width + x) * 3;
+                frame[offset..offset + 3].copy_from_slice(&[40, 50, 60]);
+            }
+        }
+
+        let (cropped_width, cropped_height, cropped) = copy_tightly_packed_frame(
+            &frame,
+            0,
+            frame.len(),
+            (width * 3) as i32,
+            width as u32,
+            height as u32,
+            pw::spa::param::video::VideoFormat::RGB,
+            None,
+        )
+        .expect("valid RGB frame should be copied");
+
+        assert_eq!((cropped_width, cropped_height), (3, 3));
+        assert_eq!(cropped.as_ref(), &[40, 50, 60].repeat(9));
+    }
+
+    #[test]
+    fn pipewire_frame_does_not_trim_all_black_image() {
+        let frame = [0; 16];
+
+        let (width, height, packed) = copy_tightly_packed_frame(
+            &frame,
+            0,
+            frame.len(),
+            16,
+            4,
+            1,
+            pw::spa::param::video::VideoFormat::BGRA,
+            None,
+        )
+        .expect("valid black frame should be copied");
+
+        assert_eq!((width, height), (4, 1));
+        assert_eq!(packed.as_ref(), frame);
+    }
+
+    #[test]
+    fn pipewire_frame_ignores_invalid_crop_metadata() {
+        let frame = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0];
+
+        let (width, height, packed) = copy_tightly_packed_frame(
+            &frame,
+            0,
+            frame.len(),
+            8,
+            2,
+            2,
+            pw::spa::param::video::VideoFormat::BGRx,
+            Some((-1, 0, 1, 1)),
+        )
+        .expect("invalid crop metadata should leave the full frame intact");
+
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(packed.as_ref(), frame);
+    }
+
+    #[test]
+    fn video_crop_metadata_request_is_a_valid_spa_pod() {
+        let bytes = video_crop_metadata_param_bytes();
+        assert!(pw::spa::pod::Pod::from_bytes(&bytes).is_some());
+    }
 }

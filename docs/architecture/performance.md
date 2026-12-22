@@ -67,6 +67,12 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 - **Solution**: wgpu caches pipelines automatically; ensure consistent pipeline descriptors.
 - **Strategy**: Pre-create pipelines at initialization, not per-frame.
 
+### Dock App-State Cache
+
+- The ordered dock app list and running-window grouping are invalidated only when pinned or window state changes.
+- Cache lookups refresh only the requested value when its slot is empty; temporarily taking the other cache must not trigger a recomputation.
+- The main loop reads the cached dock item count without cloning app IDs.
+
 ## Optimization Techniques
 
 ### 1. Batch GPU Commands

@@ -15,13 +15,13 @@
 /// 3. Submit GPU command buffer
 /// 4. Create a Wayland wl_buffer from the dmabuf planes
 /// 5. Attach wl_buffer to the Wayland surface and commit
-/// 6. On wl_buffer.release, return the slot to the pool
+/// 6. On wl_buffer.release, return the slot and its proxy to the pool for reuse
 use std::collections::HashMap;
 use std::os::fd::AsFd;
 
 use smithay_client_toolkit::dmabuf::DmabufState;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
-use wayland_client::QueueHandle;
+use wayland_client::{Proxy, QueueHandle};
 
 use crate::state::AppState;
 
@@ -92,6 +92,8 @@ struct DmabufSlot {
     texture: wgpu::Texture,
     /// Export info with FDs for creating WlBuffers.
     export_info: DmabufExportInfo,
+    /// Reused after the compositor releases this slot's buffer.
+    buffer: Option<WlBuffer>,
     /// Whether the compositor has released this buffer and it's safe to reuse.
     available: bool,
     /// The last WlBuffer ID created from this slot's export info.
@@ -134,11 +136,12 @@ impl DmabufPool {
     }
 
     /// FIX (v1.5.5): Called from the `wl_buffer.release` event handler.
-    /// Marks the released buffer's slot as available for reuse.
+    /// Marks the released buffer's slot as available for reuse and reports
+    /// whether the proxy belongs to a persistent pool slot.
     ///
     /// Without this, buffers would never be reused because the pool wouldn't
     /// know when the compositor is done reading them.
-    pub fn on_buffer_release(&self, buffer_id: wayland_client::backend::ObjectId) {
+    pub fn on_buffer_release(&self, buffer_id: wayland_client::backend::ObjectId) -> bool {
         // First check pooled slots
         {
             let mut slots = self.slots.borrow_mut();
@@ -146,8 +149,7 @@ impl DmabufPool {
                 for slot in entry.slots.iter_mut() {
                     if slot.last_buffer_id.as_ref() == Some(&buffer_id) {
                         slot.available = true;
-                        slot.last_buffer_id = None;
-                        return;
+                        return true;
                     }
                 }
             }
@@ -162,6 +164,26 @@ impl DmabufPool {
                 );
                 self.fallback_count.set(self.fallback_count.get().saturating_sub(1));
             }
+        }
+        false
+    }
+
+    fn pooled_buffer(&self, key: (u32, u32), slot_index: usize) -> Option<WlBuffer> {
+        self.slots
+            .borrow()
+            .get(&key)
+            .and_then(|entry| entry.slots.get(slot_index))
+            .and_then(|slot| slot.buffer.clone())
+    }
+
+    fn store_pooled_buffer(&self, key: (u32, u32), slot_index: usize, buffer: WlBuffer) {
+        let mut slots = self.slots.borrow_mut();
+        if let Some(slot) = slots
+            .get_mut(&key)
+            .and_then(|entry| entry.slots.get_mut(slot_index))
+        {
+            slot.last_buffer_id = Some(buffer.id());
+            slot.buffer = Some(buffer);
         }
     }
 
@@ -211,13 +233,19 @@ impl DmabufPool {
         while self.current_memory_bytes.get() + needed_bytes > self.max_memory_bytes
             && !slots.is_empty()
         {
-            // Find the dimension with the lowest last_access (LRU)
+            // Only evict dimensions whose buffers have all been released by the compositor.
             let lru_key = slots
                 .iter()
+                .filter(|(_, entry)| entry.slots.iter().all(|slot| slot.available))
                 .min_by_key(|(_, entry)| entry.last_access)
                 .map(|((w, h), _)| (*w, *h));
             if let Some(key) = lru_key {
-                if let Some(entry) = slots.remove(&key) {
+                if let Some(mut entry) = slots.remove(&key) {
+                    for slot in &mut entry.slots {
+                        if let Some(buffer) = slot.buffer.take() {
+                            buffer.destroy();
+                        }
+                    }
                     let freed: u64 = entry.slots.iter().map(|s| s.memory_bytes).sum();
                     self.current_memory_bytes.set(self.current_memory_bytes.get() - freed);
                 }
@@ -327,7 +355,15 @@ impl DmabufPool {
     /// Clear the pool, dropping all cached textures and buffers.
     /// Call this when the GPU context is being destroyed.
     pub fn clear(&self) {
-        self.slots.borrow_mut().clear();
+        let mut slots = self.slots.borrow_mut();
+        for entry in slots.values_mut() {
+            for slot in &mut entry.slots {
+                if let Some(buffer) = slot.buffer.take() {
+                    buffer.destroy();
+                }
+            }
+        }
+        slots.clear();
         self.current_memory_bytes.set(0);
         self.fallback_memory_bytes.set(0);
         self.fallback_count.set(0);
@@ -397,6 +433,7 @@ fn create_dmabuf_slot(
     Ok(DmabufSlot {
         texture,
         export_info: info,
+        buffer: None,
         available: false,
         last_buffer_id: None,
         memory_bytes,
@@ -486,6 +523,34 @@ pub fn create_buffer_from_export(
     );
 
     Ok(buffer)
+}
+
+/// Reuse a pooled Wayland buffer proxy after the compositor has released it.
+///
+/// Fallback render targets are not persistent, so they receive a new buffer each time.
+///
+/// # Ownership
+/// The pool retains pooled proxies until eviction or `clear`; callers may attach the
+/// returned proxy but must not destroy it. Fallback proxies are not retained by the
+/// pool and are destroyed by the release handler.
+pub fn create_or_reuse_buffer_from_export(
+    dmabuf_pool: &DmabufPool,
+    slot_handle: Option<((u32, u32), usize)>,
+    dmabuf_state: &DmabufState,
+    qh: &QueueHandle<AppState>,
+    export_info: &DmabufExportInfo,
+) -> Result<WlBuffer, Box<dyn std::error::Error>> {
+    if let Some((key, slot_index)) = slot_handle {
+        if let Some(buffer) = dmabuf_pool.pooled_buffer(key, slot_index) {
+            return Ok(buffer);
+        }
+
+        let buffer = create_buffer_from_export(dmabuf_state, qh, export_info)?;
+        dmabuf_pool.store_pooled_buffer(key, slot_index, buffer.clone());
+        return Ok(buffer);
+    }
+
+    create_buffer_from_export(dmabuf_state, qh, export_info)
 }
 
 /// Export a wgpu texture to a Wayland dmabuf buffer.

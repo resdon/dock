@@ -1,13 +1,13 @@
 //! Dashed block surface management.
 //!
 //! Renders a configurable dashed border block as a separate floating layer surface
-//! positioned to the right of the dock. The surface is created in init.rs
+//! positioned to the left of the dock. The surface is created in init.rs
 //! and this module handles per-frame rendering and commit.
 //!
 //! # Configuration
 //!
-//! All visual parameters (dimensions, colors, font sizes, positions, icon sizes)
-//! are read from `DockConfig` fields prefixed with `dashed_block_`.
+//! Visual parameters are read from `DockConfig` fields prefixed with
+//! `dashed_block_`; the keyboard layout comes from the live system-bar snapshot.
 //! The block is shown only when `dashed_block_enabled` is true.
 
 use crate::state::AppState;
@@ -16,8 +16,14 @@ use wayland_client::Proxy;
 use wayland_client::QueueHandle;
 
 use crate::config::DockConfig;
+use crate::models::SystemBarSnapshot;
 use crate::types::DockInstance;
 use wgpu_api::Renderer as WgpuRenderer;
+
+fn active_keyboard_layout(layout: &str) -> Option<&str> {
+    let layout = layout.trim();
+    (!layout.is_empty() && layout != "--").then_some(layout)
+}
 
 /// Draws the dashed block widget and commits the buffer.
 ///
@@ -30,14 +36,15 @@ use wgpu_api::Renderer as WgpuRenderer;
 /// - `dock` — dock instance containing the dashed block layer surface
 /// - `pool` — shared memory buffer pool for allocating frame buffers
 /// - `alpha` — global alpha multiplier (0.0 = fully transparent, 1.0 = fully opaque)
-/// - `font_manager` — font cache for glyph rendering
 /// - `config` — dock configuration with all dashed_block_* settings
+/// - `system_bar` — current keyboard-layout snapshot from the background monitor
 pub fn draw_dashed_block(
     dock: &mut DockInstance,
     qh: &QueueHandle<AppState>,
     _pool: &mut SlotPool,
     alpha: f32,
     config: &DockConfig,
+    system_bar: &SystemBarSnapshot,
     mut gpu_context: Option<&mut WgpuRenderer>,
     dmabuf_state: &DmabufState,
     dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
@@ -59,12 +66,14 @@ pub fn draw_dashed_block(
     let phys_width = (block_width as f64 * scale).round().max(1.0) as i32;
     let phys_height = (block_height as f64 * scale).round().max(1.0) as i32;
     let a = alpha.clamp(0.0, 1.0);
+    let keyboard_layout = active_keyboard_layout(&system_bar.keyboard_layout);
 
-    // Skip rendering if alpha hasn't changed — the dashed block content is static.
-    if a == dock.last_dashed_block_alpha {
+    // Redraw when either the fade or active keyboard layout changes.
+    if a == dock.last_dashed_block_alpha
+        && keyboard_layout == dock.last_dashed_block_keyboard_layout.as_deref()
+    {
         return;
     }
-    dock.last_dashed_block_alpha = a;
 
     // Try GPU rendering via DMA-BUF first
     // FIX (v1.5.5): Use pooled DMABUF texture instead of allocating a new one.
@@ -198,26 +207,64 @@ pub fn draw_dashed_block(
             });
         }
 
-        // Keyboard layout text — positioned to the left of the bottom row icons.
-        let text_color = DockConfig::parse_hex_color(&config.dashed_block_text_color);
-        let tr = text_color.0 as f32 / 255.0;
-        let tg = text_color.1 as f32 / 255.0;
-        let tb = text_color.2 as f32 / 255.0;
-        let text_col = wgpu_api::Color::rgba(tr, tg, tb, a);
-        let kb_layout = &config.dashed_block_kb_layout;
-        let kb_font_size = config.dashed_block_kb_font_size as f32;
-        // Estimate text width as character count * font_size * 0.6 (average glyph width ratio)
-        let kb_text_width = kb_layout.len().max(1) as f32 * kb_font_size * 0.6;
-        let kb_text_x = row_start_x as f32 - kb_text_width - 4.0 - 4.0;
-        let kb_text_y = bottom_row_y as f32 + icon_size as f32 / 2.0 + kb_font_size / 3.0 - 10.0
-            + config.dashed_block_kb_text_offset_y as f32;
-        draw_commands.push(wgpu_api::DrawCommand::Text {
-            content: kb_layout.clone(),
-            position: wgpu_api::Point::new(kb_text_x, kb_text_y),
-            font_size: kb_font_size,
-            color: text_col,
-            align: 0.0,
-        });
+        // The SVG icon helper captures the renderer mutably; release it before
+        // loading the current keyboard-layout flag through the shared cache.
+        drop(render_svg_to_texture);
+        if let Some(kb_layout) = keyboard_layout {
+            let flag_area_width = row_start_x.saturating_sub(8);
+            let flag_width = (flag_area_width as f64 * scale).round().max(1.0) as u32;
+            let flag_height = (icon_size as f64 * scale).round().max(1.0) as u32;
+            let flag_texture = if flag_area_width > 0 {
+                super::side_bars::keyboard_flag_texture(
+                    renderer,
+                    kb_layout,
+                    flag_width,
+                    flag_height,
+                )
+            } else {
+                None
+            };
+
+            if let Some(texture) = flag_texture {
+                draw_commands.push(wgpu_api::DrawCommand::Image {
+                    dest_rect: wgpu_api::Rect::new(
+                        4.0,
+                        bottom_row_y as f32,
+                        flag_area_width as f32,
+                        icon_size as f32,
+                    ),
+                    texture,
+                    source_uv: wgpu_api::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                    },
+                    tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
+                });
+            } else {
+                let text_color = DockConfig::parse_hex_color(&config.dashed_block_text_color);
+                let text_col = wgpu_api::Color::rgba(
+                    text_color.0 as f32 / 255.0,
+                    text_color.1 as f32 / 255.0,
+                    text_color.2 as f32 / 255.0,
+                    a,
+                );
+                let kb_font_size = config.dashed_block_kb_font_size as f32;
+                let kb_text_width = kb_layout.len().max(1) as f32 * kb_font_size * 0.6;
+                let kb_text_x = row_start_x as f32 - kb_text_width - 4.0 - 4.0;
+                let kb_text_y = bottom_row_y as f32 + icon_size as f32 / 2.0 + kb_font_size / 3.0
+                    - 10.0
+                    + config.dashed_block_kb_text_offset_y as f32;
+                draw_commands.push(wgpu_api::DrawCommand::Text {
+                    content: kb_layout.to_string(),
+                    position: wgpu_api::Point::new(kb_text_x, kb_text_y),
+                    font_size: kb_font_size,
+                    color: text_col,
+                    align: 0.0,
+                });
+            }
+        }
 
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             if let Ok((texture, export_info, slot_handle)) = dmabuf_pool.acquire_texture(
@@ -227,8 +274,12 @@ pub fn draw_dashed_block(
                     &texture, phys_width as u32, phys_height as u32,
                     scale as f32, &draw_commands,
                 ).is_ok() {
-                    if let Ok(wl_buffer) = crate::render::dmabuf_export::create_buffer_from_export(
-                        dmabuf_state, qh, &export_info,
+                    if let Ok(wl_buffer) = crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                        dmabuf_pool,
+                        slot_handle,
+                        dmabuf_state,
+                        qh,
+                        &export_info,
                     ) {
                         match slot_handle {
                             Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
@@ -247,6 +298,8 @@ pub fn draw_dashed_block(
                             .wl_surface()
                             .damage_buffer(0, 0, phys_width, phys_height);
                         block.surface.wl_surface().commit();
+                        dock.last_dashed_block_alpha = a;
+                        dock.last_dashed_block_keyboard_layout = keyboard_layout.map(str::to_owned);
                         return;
                     }
                 }
@@ -278,4 +331,29 @@ pub fn bluetooth_icon_at(x: f64, y: f64, config: &DockConfig) -> bool {
 
     let (x, y) = (x.round() as i32, y.round() as i32);
     (bt_x..bt_x + icon_size).contains(&x) && (bt_y..bt_y + icon_size).contains(&y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::active_keyboard_layout;
+
+    #[test]
+    fn dashed_block_flag_uses_the_active_keyboard_layout() {
+        let layout = active_keyboard_layout(" US ");
+
+        assert_eq!(layout, Some("US"));
+        assert_eq!(
+            layout
+                .and_then(super::super::side_bars::keyboard_flag_asset_code)
+                .as_deref(),
+            Some("us")
+        );
+        assert_eq!(
+            active_keyboard_layout("EN")
+                .and_then(super::super::side_bars::keyboard_flag_asset_code)
+                .as_deref(),
+            Some("gb-eng")
+        );
+        assert_eq!(active_keyboard_layout("--"), None);
+    }
 }

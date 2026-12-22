@@ -118,6 +118,22 @@ High-level semantic operations that abstract away implementation details:
 - **Physics operations**: Logical pixels (world coordinates)
 - **Physical positions**: Device pixels (for high-DPI accuracy)
 
+## Running-App Grid Interaction
+
+The application-layer running-app grid has a separate Wayland layer surface and
+routes its pointer events independently of the main dock's icon hit-testing. It
+uses two rows: the collapsed 64-pixel block shows five app cells and a `<`
+control in the bottom row; expanding reveals a `>` control in the same bottom
+row and extends the content leftward to twice the width, revealing up to eleven
+arranged apps. Its border color, thickness, dash length, and dash gap are
+configured independently through `running_apps_block_*` settings. The fixed
+maximum-size surface keeps its compositor configuration stable, while its input
+region follows the visible block and the background remains transparent.
+Dragging an icon to an occupied cell swaps entries, while a drop on an empty
+app cell moves the icon there. A left click
+follows the dock's focus/minimize behavior, and a right click opens the shared
+application context menu after converting grid-local coordinates to the dock.
+
 ## Invariants
 
 1. **Input events are converted to interaction commands.** Application code should not directly manipulate physics.

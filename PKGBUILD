@@ -1,6 +1,6 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.5.5
+pkgver=1.5.6
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
@@ -52,6 +52,10 @@ package() {
   # Shared Assets
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"
   install -Dm644 "assets/font.ttf" "$pkgdir/usr/share/dock/font.ttf"
+
+  # Keyboard layout flag SVGs
+  install -d "$pkgdir/usr/share/dock/flags"
+  install -Dm644 assets/flags/*.svg -t "$pkgdir/usr/share/dock/flags/"
 
   # Animation Frame SVGs
   install -d "$pkgdir/usr/share/dock/24"

@@ -722,7 +722,13 @@ pub fn draw_main_dock(
                         tracing::warn!("GPU render_to_texture (pooled) failed");
                         false
                     } else {
-                        match crate::render::dmabuf_export::create_buffer_from_export(dmabuf_state, qh, &export_info) {
+                        match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                            dmabuf_pool,
+                            slot_handle,
+                            dmabuf_state,
+                            qh,
+                            &export_info,
+                        ) {
                             Ok(wl_buffer) => {
                                 // FIX (v1.5.5): Track buffer ID so the pool knows which slot to release
                                 match slot_handle {

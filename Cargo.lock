@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "1.5.5"
+version = "1.5.6"
 dependencies = [
  "anyhow",
  "base64",
@@ -720,6 +720,7 @@ dependencies = [
  "wgpu",
  "wgpu-api",
  "wgpu-dmabuf",
+ "xkbcommon",
  "zbus",
 ]
 

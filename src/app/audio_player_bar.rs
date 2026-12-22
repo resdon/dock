@@ -144,8 +144,12 @@ pub fn draw_audio_player_bar(
                     ).is_err() {
                         false
                     } else {
-                        match crate::render::dmabuf_export::create_buffer_from_export(
-                            dmabuf_state, qh, &export_info,
+                        match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                            dmabuf_pool,
+                            slot_handle,
+                            dmabuf_state,
+                            qh,
+                            &export_info,
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {

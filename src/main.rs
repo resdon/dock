@@ -234,6 +234,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             latest_system_bar = Some(snapshot);
         }
         if let Some(snapshot) = latest_system_bar {
+            let mut snapshot = snapshot;
+            if state.keyboard_layout_from_wayland {
+                snapshot.keyboard_layout = state.system_bar.keyboard_layout.clone();
+            }
             if state.system_bar != snapshot {
                 state.system_bar = snapshot;
                 for dock in &mut state.docks {
@@ -245,6 +249,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // This is a sidecar-only invalidation; don't rerender app icons.
                 status_sidebars_only = true;
             }
+        }
+        if state.keyboard_layout_changed {
+            state.keyboard_layout_changed = false;
+            status_sidebars_only = true;
         }
 
         let mut latest_audio = None;
@@ -357,11 +365,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // --- HOVER & MENU STATE / TARGET UPDATE --- Re-enabled for clicks
-        let apps_in_dock = state.take_apps_in_dock_cache();
-        if state.sync_dock_surface_width(apps_in_dock.len()) {
+        let total_items = state.apps_in_dock_len_cached() as i32;
+        if state.sync_dock_surface_width(total_items as usize) {
             status_sidebars_only = false;
         }
-        let running_by_app = state.take_running_by_app_cache();
 
         // Advance hide/show and popup lifecycle state transitions.
         state.update_animations(&qh);
@@ -392,8 +399,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dock_height = state.config.dock_height as i32;
         let box_size = state.config.icon_size as i32;
         let spacing = state.config.spacing as i32;
-        let total_items = apps_in_dock.len() as i32;
-
         let calculated_width = (total_items * box_size + (total_items + 1) * spacing).min(800);
         let start_offset_x = if screen_width > calculated_width {
             (screen_width - calculated_width) / 2
@@ -527,10 +532,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             library::services::resource_monitor::increment_frame_counter();
             let _ = state.connection.flush();
         }
-
-        // Return cached data to avoid rebuilding on next frame
-        state.put_apps_in_dock_back(apps_in_dock);
-        state.put_running_by_app_back(running_by_app);
 
         // 6. POLL: sleep until Wayland input, a timer, or the next actual
         // animation frame.  When idle, sleep longer to reduce CPU usage.

@@ -3,22 +3,27 @@
 //! Samples keyboard layout, network rates, and clock for the bottom status bar.
 
 use std::fs;
-use std::process::Command;
-use std::sync::mpsc::Sender;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
+use xkbcommon::xkb;
 
 use crate::models::SystemBarSnapshot;
 
 /// Starts a small, bounded sampler for the top status bar. It never runs in the
 /// Wayland callback/render path. Network counters are sampled every two seconds
 /// to keep the display current without forcing a full dock redraw each second;
-/// keyboard-layout discovery is refreshed less often because it may invoke a
-/// compositor IPC command.
+/// keyboard-layout changes are read from a live helper when available, with
+/// compositor/configuration queries used as a fallback.
 pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
     thread::Builder::new()
         .name("dock-system-bar".into())
         .spawn(move || {
+            let (keyboard_layout_tx, keyboard_layout_rx) = mpsc::channel();
+            spawn_keyboard_layout_monitor(keyboard_layout_tx);
+
             let mut previous_totals = read_network_totals();
             let mut previous_sample = Instant::now();
             let mut keyboard_layout = detect_keyboard_layout();
@@ -41,6 +46,7 @@ pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
                 return;
             }
             let mut last_sent: Option<SystemBarSnapshot> = Some(initial_snapshot);
+            let mut has_live_keyboard_layout = false;
 
             loop {
                 thread::sleep(Duration::from_secs(2));
@@ -55,7 +61,23 @@ pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
                 previous_totals = totals;
                 previous_sample = now;
 
-                if last_layout_check.elapsed() >= Duration::from_secs(8) {
+                loop {
+                    match keyboard_layout_rx.try_recv() {
+                        Ok(layout) => {
+                            keyboard_layout = layout;
+                            has_live_keyboard_layout = true;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            has_live_keyboard_layout = false;
+                            break;
+                        }
+                    }
+                }
+
+                if !has_live_keyboard_layout
+                    && last_layout_check.elapsed() >= Duration::from_secs(8)
+                {
                     let detected = detect_keyboard_layout();
                     if !detected.is_empty() {
                         keyboard_layout = detected;
@@ -83,6 +105,43 @@ pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
                     last_sent = Some(snapshot);
                 }
             }
+        })
+        .ok();
+}
+
+fn spawn_keyboard_layout_monitor(tx: Sender<String>) {
+    thread::Builder::new()
+        .name("dock-keyboard-layout".into())
+        .spawn(move || {
+            let Ok(mut child) = Command::new("xkb-monitor")
+                .arg("-n")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            };
+
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                let Some(layout) = normalize_layout_label(&line) else {
+                    continue;
+                };
+                if tx.send(layout).is_err() {
+                    break;
+                }
+            }
+
+            let _ = child.kill();
+            let _ = child.wait();
         })
         .ok();
 }
@@ -171,20 +230,14 @@ fn detect_keyboard_layout() -> String {
         }
     }
 
-    // Xwayland/setxkbmap can still report the current configured layout on
-    // sessions that expose the compatibility command.
+    // setxkbmap reports configured layouts rather than the active group. It is
+    // useful only when there is a single configured layout.
     if let Some(output) = command_output("setxkbmap", &["-query"]) {
         for line in output.lines() {
             if let Some((key, value)) = line.split_once(':') {
                 if key.trim() == "layout" {
-                    if let Some(layout) = value
-                        .trim()
-                        .split(',')
-                        .next()
-                        .and_then(normalize_layout_label)
-                    {
-                        return layout;
-                    }
+                    return normalize_configured_layout(value.trim())
+                        .unwrap_or_else(|| "--".to_string());
                 }
             }
         }
@@ -192,9 +245,7 @@ fn detect_keyboard_layout() -> String {
 
     for variable in ["XKB_DEFAULT_LAYOUT", "XKB_LAYOUT"] {
         if let Ok(value) = std::env::var(variable) {
-            if let Some(layout) = value.split(',').next().and_then(normalize_layout_label) {
-                return layout;
-            }
+            return normalize_configured_layout(&value).unwrap_or_else(|| "--".to_string());
         }
     }
 
@@ -210,9 +261,7 @@ fn detect_keyboard_layout() -> String {
             };
             if key.trim() == "XKBLAYOUT" || key.trim() == "KEYMAP" {
                 let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
-                if let Some(layout) = value.split(',').next().and_then(normalize_layout_label) {
-                    return layout;
-                }
+                return normalize_configured_layout(value).unwrap_or_else(|| "--".to_string());
             }
         }
     }
@@ -264,6 +313,35 @@ fn normalize_layout_label(label: &str) -> Option<String> {
             .collect::<String>()
             .to_ascii_uppercase(),
     )
+}
+
+fn normalize_configured_layout(layouts: &str) -> Option<String> {
+    let mut layouts = layouts.split(',');
+    let layout = layouts.next()?.trim();
+    if layouts.next().is_some() {
+        return None;
+    }
+    normalize_layout_label(layout)
+}
+
+pub(crate) fn keyboard_layout_names_from_keymap(keymap_text: &str) -> Vec<String> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let Some(keymap) = xkb::Keymap::new_from_string(
+        &context,
+        keymap_text.to_owned(),
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::COMPILE_NO_FLAGS,
+    ) else {
+        return Vec::new();
+    };
+
+    (0..keymap.num_layouts())
+        .map(|index| keymap.layout_get_name(index).to_owned())
+        .collect()
+}
+
+pub(crate) fn keyboard_layout_for_group(layouts: &[String], group: u32) -> Option<String> {
+    normalize_layout_label(layouts.get(group as usize)?)
 }
 
 fn known_layout_code(value: &str) -> Option<&'static str> {
@@ -354,5 +432,33 @@ mod tests {
             normalize_layout_label("English (Colemak)"),
             Some("EN".into())
         );
+        assert_eq!(normalize_layout_label("Russian"), Some("RU".into()));
+        assert_eq!(normalize_layout_label("ru"), Some("RU".into()));
+    }
+
+    #[test]
+    fn multiple_configured_layouts_do_not_claim_the_first_is_active() {
+        assert_eq!(normalize_configured_layout("us,ru"), None);
+        assert_eq!(normalize_configured_layout("ru"), Some("RU".into()));
+    }
+
+    #[test]
+    fn active_keyboard_group_selects_russian_layout() {
+        let layouts = vec!["English (US)".into(), "Russian".into()];
+
+        assert_eq!(keyboard_layout_for_group(&layouts, 1), Some("RU".into()));
+    }
+
+    #[test]
+    fn keymap_layout_groups_resolve_to_their_country_codes() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap =
+            xkb::Keymap::new_from_names(&context, "", "", "us,ru", "", None, xkb::COMPILE_NO_FLAGS)
+                .expect("XKB should compile the test layout pair");
+        let layouts =
+            keyboard_layout_names_from_keymap(&keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1));
+
+        assert_eq!(keyboard_layout_for_group(&layouts, 0), Some("US".into()));
+        assert_eq!(keyboard_layout_for_group(&layouts, 1), Some("RU".into()));
     }
 }

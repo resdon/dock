@@ -137,6 +137,12 @@ The `src/render/dmabuf_export.rs` module implements DMA-BUF **export** for wgpu 
 
 PipeWire buffers are returned/released correctly. Never retain a borrowed buffer beyond its valid lifetime unless explicitly acquired or copied safely.
 
+The capture callback requests `SPA_META_VideoCrop`, honors each SPA chunk's data offset and row stride, and stores the validated visible crop as tightly packed CPU-owned pixels. It then trims consecutive outer rows and columns whose RGB channels are all exactly zero; the alpha/padding byte is ignored. An entirely black frame is preserved, and preview dimensions track metadata and detected trimming.
+
+Each SPA format request prefers the size reported for its portal stream, with a 1920×1080 fallback. This portal value is only a negotiation preference; the actual frame dimensions come from PipeWire's negotiated `VideoInfoRaw` format.
+
+Window-list previews derive the frame block from the selected stream's effective captured dimensions and preserve the source aspect ratio. The preview content rectangle, configured border, and RGBA downscale limit use the same physical-pixel dimensions after output scaling; BGRx/BGRA frames keep their source resolution and are GPU-scaled into that rectangle. Dimension diagnostics flag a source/block aspect mismatch instead of silently hiding it. Opening the popup triggers an immediate monitor probe only when a known window has no stream; periodic retries remain as a fallback without adding continuous portal polling.
+
 ## Key Types
 
 | Type | Purpose |

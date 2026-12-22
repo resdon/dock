@@ -49,6 +49,26 @@ flowchart TD
 | Animations | **Dock (wgpu-api)** |
 | Video rendering | **Dock (wgpu-api)** |
 
+## Active Keyboard Layout
+
+The system-bar layout indicator reads the active group from `wl_keyboard` and
+resolves its index against the compositor-provided XKB keymap. Static XKB
+configuration such as `XKB_DEFAULT_LAYOUT` or `setxkbmap -query` cannot identify
+the active group when multiple layouts are configured, so it is only a startup
+fallback. If a compositor does not deliver live keyboard modifier/group events
+to the dock, the optional `xkb-monitor -n` helper can provide updates instead.
+Unknown active groups are not guessed from the first configured layout.
+
+## Running Application Grid
+
+Each output has a separate layer surface for a 3×3 grid of application icons,
+positioned beside the keyboard-layout block. The grid uses the dock's canonical
+app IDs and running-window cache, so pinned apps appear only while they have at
+least one open window; duplicate windows do not consume additional cells. It
+shows at most nine apps, reuses the renderer's cached icon textures, and unmaps
+its surface when no apps are running. Window discovery remains owned by the
+foreign-toplevel listener; the grid only presents its current state.
+
 ## Two Popup Concepts
 
 | Concept | Description | Use Case |

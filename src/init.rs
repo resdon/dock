@@ -212,6 +212,10 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         toplevel_manager: None,
         wl_seat: None,
         wl_pointer: None,
+        wl_keyboard: None,
+        keyboard_layout_names: Vec::new(),
+        keyboard_layout_from_wayland: false,
+        keyboard_layout_changed: false,
         system_registry: SystemRegistry::new(),
         window_handles: HashMap::new(),
         output_handles: HashMap::new(),
@@ -500,6 +504,58 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         }
         db_layer.wl_surface().commit();
 
+        // A transparent two-row grid shows running app icons and expands left.
+        // Its maximum-size layer surface stays fixed to avoid configure churn.
+        let running_apps_width = crate::app::running_apps_block::SURFACE_WIDTH;
+        let running_apps_height = crate::app::running_apps_block::BLOCK_HEIGHT;
+        let running_apps_raw = state.compositor_state.create_surface(&qh);
+        let running_apps_layer = state.layer_shell.create_layer_surface(
+            &qh,
+            running_apps_raw,
+            Layer::Top,
+            Some("running_apps_block"),
+            Some(&output),
+        );
+        running_apps_layer.set_keyboard_interactivity(
+            smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
+        );
+        running_apps_layer.set_size(running_apps_width, running_apps_height);
+        running_apps_layer.set_exclusive_zone(0);
+        running_apps_layer.set_anchor(block_anchor);
+        match state.config.anchor {
+            crate::config::DockAnchor::Bottom => {
+                let dock_left_edge = (output_width / 2) - ((dock_width as i32) / 2);
+                let left_margin =
+                    dock_left_edge - gap - db_width as i32 - gap - running_apps_width as i32;
+                running_apps_layer.set_margin(0, 0, margin, left_margin.max(0));
+            }
+            crate::config::DockAnchor::Top => {
+                let dock_left_edge = (output_width / 2) - ((dock_width as i32) / 2);
+                let left_margin =
+                    dock_left_edge - gap - db_width as i32 - gap - running_apps_width as i32;
+                running_apps_layer.set_margin(margin, 0, 0, left_margin.max(0));
+            }
+            crate::config::DockAnchor::Left => {
+                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
+                let bottom_margin =
+                    output_size.1 as i32 - dock_bottom_edge - gap + db_height as i32 + gap;
+                running_apps_layer.set_margin(0, 0, bottom_margin.max(0), margin);
+            }
+            crate::config::DockAnchor::Right => {
+                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
+                let bottom_margin =
+                    output_size.1 as i32 - dock_bottom_edge - gap + db_height as i32 + gap;
+                running_apps_layer.set_margin(0, margin, bottom_margin.max(0), 0);
+            }
+        }
+        crate::app::running_apps_block::configure_grid_input_region(
+            running_apps_layer.wl_surface(),
+            &state.compositor_state,
+            &qh,
+            false,
+        );
+        running_apps_layer.wl_surface().commit();
+
         // Create date/time block as a separate layer surface to the right of the dock.
         // The block displays time, day+month, and year.
         let dt_gap = state.config.date_time_block_gap_from_dock as i32;
@@ -562,6 +618,20 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             cached_phys_height: 0,
         };
 
+        let running_apps_block_surface = crate::types::RunningAppsBlockSurface {
+            surface: running_apps_layer,
+            app_slots: std::array::from_fn(|_| None),
+            expanded: false,
+            expand_pressed: false,
+            pressed_icon: None,
+            last_app_ids: std::array::from_fn(|_| None),
+            last_icon_sizes: [None; crate::types::RUNNING_APP_GRID_CAPACITY],
+            last_drag_visual: None,
+            last_expanded: false,
+            last_alpha: 0.0,
+            mapped: false,
+        };
+
         let date_time_block_surface = crate::types::DateTimeBlockSurface {
             surface: dt_layer,
             current_buffer: None,
@@ -595,6 +665,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             system_status_bar: None,
             date_time_block_surface: Some(date_time_block_surface),
             dashed_block_surface: Some(dashed_block_surface),
+            running_apps_block_surface: Some(running_apps_block_surface),
             configured: false,
             first_gpu_buffer_committed: false,
             status_strip_rendered: false,
@@ -610,6 +681,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             last_date_time_key: None,
             last_date_time_alpha: 0.0,
             last_dashed_block_alpha: 0.0,
+            last_dashed_block_keyboard_layout: None,
         });
     }
 

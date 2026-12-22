@@ -35,8 +35,9 @@ use smithay_client_toolkit::{
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{
     wl_data_device::WlDataDevice, wl_data_device_manager::WlDataDeviceManager,
-    wl_data_offer::WlDataOffer, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat,
-    wl_subcompositor::WlSubcompositor, wl_surface::WlSurface,
+    wl_data_offer::WlDataOffer, wl_keyboard::WlKeyboard, wl_output::WlOutput,
+    wl_pointer::WlPointer, wl_seat::WlSeat, wl_subcompositor::WlSubcompositor,
+    wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Proxy};
 
@@ -127,6 +128,14 @@ pub struct AppState {
     pub toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
     pub wl_seat: Option<WlSeat>,
     pub wl_pointer: Option<WlPointer>,
+    /// Wayland keyboard proxy that supplies keymap and active-group events.
+    pub wl_keyboard: Option<WlKeyboard>,
+    /// XKB layout names in the order advertised by the active Wayland keymap.
+    pub keyboard_layout_names: Vec<String>,
+    /// Whether a live Wayland keyboard group has superseded static layout detection.
+    pub keyboard_layout_from_wayland: bool,
+    /// Pending scheduler invalidation after a live keyboard layout change.
+    pub keyboard_layout_changed: bool,
 
     // Application & Dock State Management
     pub interaction: InteractionState,
@@ -282,23 +291,37 @@ impl AppState {
     }
 
     pub fn get_apps_in_dock_cached(&mut self) -> Vec<String> {
-        if self.cached_apps_in_dock.is_none() || self.cached_running_by_app.is_none() {
+        if self.cached_apps_in_dock.is_none() {
             self.refresh_dock_app_cache();
         }
         self.cached_apps_in_dock.clone().unwrap_or_default()
     }
 
     pub fn get_running_by_app_cached(&mut self) -> HashMap<String, Vec<ObjectId>> {
-        if self.cached_running_by_app.is_none() || self.cached_apps_in_dock.is_none() {
+        if self.cached_running_by_app.is_none() {
             self.refresh_dock_app_cache();
         }
         self.cached_running_by_app.clone().unwrap_or_default()
     }
 
+    /// Returns the cached dock app count without cloning the app IDs.
+    ///
+    /// The cache is refreshed when the app-list slot is empty; this method does
+    /// not invalidate or take ownership of either dock cache.
+    pub fn apps_in_dock_len_cached(&mut self) -> usize {
+        if self.cached_apps_in_dock.is_none() {
+            self.refresh_dock_app_cache();
+        }
+        self.cached_apps_in_dock
+            .as_ref()
+            .map(Vec::len)
+            .unwrap_or_default()
+    }
+
     /// Returns the cached dock app list by taking ownership, avoiding a clone.
     /// The caller must return the value via `put_apps_in_dock_back()` when done.
     pub fn take_apps_in_dock_cache(&mut self) -> Vec<String> {
-        if self.cached_apps_in_dock.is_none() || self.cached_running_by_app.is_none() {
+        if self.cached_apps_in_dock.is_none() {
             self.refresh_dock_app_cache();
         }
         self.cached_apps_in_dock.take().unwrap_or_default()
@@ -307,7 +330,7 @@ impl AppState {
     /// Returns the cached running-by-app map by taking ownership, avoiding a clone.
     /// The caller must return the value via `put_running_by_app_back()` when done.
     pub fn take_running_by_app_cache(&mut self) -> HashMap<String, Vec<ObjectId>> {
-        if self.cached_running_by_app.is_none() || self.cached_apps_in_dock.is_none() {
+        if self.cached_running_by_app.is_none() {
             self.refresh_dock_app_cache();
         }
         self.cached_running_by_app.take().unwrap_or_default()

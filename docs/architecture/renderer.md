@@ -66,8 +66,10 @@ The dock uses a **hybrid rendering approach**:
 - DMA-BUF widget rendering converts logical geometry and text to physical pixels before drawing. The scale-aware API takes physical target dimensions and a logical-to-physical scale factor.
 - Window-list rows have dashed separators; only the row under the pointer receives a dashed perimeter. When the pointer leaves, the list closes after the configured popup timeout, capped at two seconds.
 - Context-menu hover highlights use a dashed perimeter.
-- DMA-BUF `wl_buffer` objects are destroyed after the compositor releases them. Redraw invalidation is consumed after drawing rather than forcing an unbounded render loop; an open window-list popup refreshes its live capture at 30 Hz.
+- Pooled DMA-BUF `wl_buffer` proxies are retained and reused only after the compositor releases their slots; unpooled fallback proxies are destroyed on release. Redraw invalidation is consumed after drawing rather than forcing an unbounded render loop; an open window-list popup refreshes its live capture at 30 Hz.
 - Date/time, keyboard-layout, and context-menu text offsets are configurable. Defaults are +7, +6, and +6 logical pixels respectively; window-list title text is twice the configured popup font size and shifted down six logical pixels.
+- The date/time widget defaults to a 128×72 logical-pixel block and displays a larger 12-hour clock with an AM/PM suffix, the weekday, then the day/month followed by a two-digit year; long text is reduced to fit its configured width. Saved configurations with the prior 104×62 dimensions still receive the larger fitted clock.
+- The running-app grid has independent configurable dashed-border color, thickness, dash length, and gap settings.
 - Tray surfaces are rendered alongside the dock rather than being left disabled.
 
 **FemtoVG**: Removed. All FemtoVG rendering has been eliminated from the codebase.

@@ -233,6 +233,21 @@ impl AppState {
                 &mut self.pool,
                 self.hide_state.current_alpha,
                 &self.config,
+                &self.system_bar,
+                self.gpu_context.as_mut(),
+                &self.dmabuf_state,
+                &self.dmabuf_pool,
+            );
+
+            // Running app indicators sit to the left of the keyboard-layout block.
+            super::running_apps_block::draw_running_apps_block(
+                dock_instance,
+                qh,
+                &apps_in_dock,
+                &running_by_app,
+                &self.icon_cache,
+                self.hide_state.current_alpha,
+                &self.config,
                 self.gpu_context.as_mut(),
                 &self.dmabuf_state,
                 &self.dmabuf_pool,

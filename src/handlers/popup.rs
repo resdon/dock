@@ -58,91 +58,104 @@ pub fn open_context_menu(
         let hit_end_x = start_x + icon_base_size + icon_spacing / 2;
 
         if ptr_phys_x >= hit_start_x && ptr_phys_x < hit_end_x {
-            state.close_window_list_now();
-            state.hover_state.is_visible = false;
-            state.hover_state.app_id = None;
-            state.menu_state.target_app_id = Some(app_id.clone());
-            state.menu_state.target_tray_item = None;
-            state.menu_state.anchor_override = None;
-
-            let windows = get_windows_for_app(app_id, running_by_app);
-            state.menu_state.target_window = windows
-                .iter()
-                .find(|id| state.window_state(id).is_some_and(|w| w.focused))
-                .cloned()
-                .or_else(|| windows.first().cloned());
-
-            let is_running = !windows.is_empty();
-            let normalized_app = normalize_app_id(app_id);
-            let is_pinned = state.pinned_apps.iter().any(|pinned| {
-                pinned.eq_ignore_ascii_case(&normalized_app)
-                    || (normalized_app.to_ascii_lowercase().contains("amnezia")
-                        && pinned.eq_ignore_ascii_case("AmneziaVPN"))
-                    || (normalized_app.to_ascii_lowercase().contains("qbittorrent")
-                        && pinned.eq_ignore_ascii_case("org.qbittorrent.qBittorrent"))
-            });
-            let actions = crate::get_desktop_actions(app_id);
-
-            let mut items = Vec::new();
-            if is_running {
-                items.push(ContextMenuItem {
-                    label: "Focus".into(),
-                    item_type: MenuItemType::Focus,
-                });
-                items.push(ContextMenuItem {
-                    label: "New Instance".into(),
-                    item_type: MenuItemType::LaunchNew,
-                });
-                items.push(ContextMenuItem {
-                    label: "Minimize".into(),
-                    item_type: MenuItemType::Minimize,
-                });
-            } else {
-                items.push(ContextMenuItem {
-                    label: "Launch".into(),
-                    item_type: MenuItemType::LaunchNew,
-                });
-            }
-
-            for action in actions {
-                items.push(ContextMenuItem {
-                    label: action.name.clone(),
-                    item_type: MenuItemType::Action(action),
-                });
-            }
-
-            let pin_label = if is_pinned {
-                "Unpin from Dock"
-            } else {
-                "Pin to Dock"
-            };
-            items.push(ContextMenuItem {
-                label: pin_label.into(),
-                item_type: MenuItemType::TogglePin,
-            });
-
-            if is_running {
-                items.push(ContextMenuItem {
-                    label: "Quit Application".into(),
-                    item_type: MenuItemType::CloseApp,
-                });
-            }
-
-            state.menu_state.items = items;
-            state.menu_state.is_open = true;
-            state.menu_state.just_opened = true;
-            state.menu_state.opened_by_button = Some(273); // BTN_RIGHT
-            state.menu_state.waiting_for_initial_release = true;
-            state.needs_redraw = true;
-
-            for dock in &mut state.docks {
-                dock.menu_fade.show();
-            }
-
-            return true;
+            return open_context_menu_for_app(state, app_id, None, running_by_app);
         }
     }
     false
+}
+
+/// Opens the standard application context menu for a known app ID.
+///
+/// `anchor_override` is expressed in the parent dock surface's logical pixels;
+/// callers for sibling layer surfaces must convert their local coordinates.
+pub fn open_context_menu_for_app(
+    state: &mut AppState,
+    app_id: &str,
+    anchor_override: Option<(i32, i32)>,
+    running_by_app: &HashMap<String, Vec<ObjectId>>,
+) -> bool {
+    state.close_window_list_now();
+    state.hover_state.is_visible = false;
+    state.hover_state.app_id = None;
+    state.menu_state.target_app_id = Some(app_id.to_owned());
+    state.menu_state.target_tray_item = None;
+    state.menu_state.anchor_override = anchor_override;
+    state.menu_state.pointer_inside_popup = false;
+
+    let windows = get_windows_for_app(app_id, running_by_app);
+    state.menu_state.target_window = windows
+        .iter()
+        .find(|id| state.window_state(id).is_some_and(|window| window.focused))
+        .cloned()
+        .or_else(|| windows.first().cloned());
+
+    let is_running = !windows.is_empty();
+    let normalized_app = normalize_app_id(app_id);
+    let is_pinned = state.pinned_apps.iter().any(|pinned| {
+        pinned.eq_ignore_ascii_case(&normalized_app)
+            || (normalized_app.to_ascii_lowercase().contains("amnezia")
+                && pinned.eq_ignore_ascii_case("AmneziaVPN"))
+            || (normalized_app.to_ascii_lowercase().contains("qbittorrent")
+                && pinned.eq_ignore_ascii_case("org.qbittorrent.qBittorrent"))
+    });
+    let actions = crate::get_desktop_actions(app_id);
+
+    let mut items = Vec::new();
+    if is_running {
+        items.push(ContextMenuItem {
+            label: "Focus".into(),
+            item_type: MenuItemType::Focus,
+        });
+        items.push(ContextMenuItem {
+            label: "New Instance".into(),
+            item_type: MenuItemType::LaunchNew,
+        });
+        items.push(ContextMenuItem {
+            label: "Minimize".into(),
+            item_type: MenuItemType::Minimize,
+        });
+    } else {
+        items.push(ContextMenuItem {
+            label: "Launch".into(),
+            item_type: MenuItemType::LaunchNew,
+        });
+    }
+
+    for action in actions {
+        items.push(ContextMenuItem {
+            label: action.name.clone(),
+            item_type: MenuItemType::Action(action),
+        });
+    }
+
+    items.push(ContextMenuItem {
+        label: if is_pinned {
+            "Unpin from Dock".into()
+        } else {
+            "Pin to Dock".into()
+        },
+        item_type: MenuItemType::TogglePin,
+    });
+
+    if is_running {
+        items.push(ContextMenuItem {
+            label: "Quit Application".into(),
+            item_type: MenuItemType::CloseApp,
+        });
+    }
+
+    state.menu_state.items = items;
+    state.menu_state.is_open = true;
+    state.menu_state.just_opened = true;
+    state.menu_state.opened_by_button = Some(273); // BTN_RIGHT
+    state.menu_state.waiting_for_initial_release = true;
+    state.needs_redraw = true;
+
+    for dock in &mut state.docks {
+        dock.menu_fade.show();
+    }
+
+    true
 }
 
 /// Opens the shared context-menu popup for a tray item.

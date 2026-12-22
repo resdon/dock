@@ -252,6 +252,52 @@ pub struct DashedBlockSurface {
     pub cached_phys_height: i32,
 }
 
+/// Number of icon positions in the expanded running-app grid.
+pub const RUNNING_APP_GRID_CAPACITY: usize = 11;
+
+/// A pending left-button press on an icon in the running-app grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunningAppGridPress {
+    /// App ID being dragged or awaiting a click.
+    pub app_id: String,
+    /// Grid position where the press began.
+    pub source_slot: usize,
+    /// Surface-local logical coordinates where the press began.
+    pub start_x: f64,
+    /// Surface-local logical vertical coordinate where the press began.
+    pub start_y: f64,
+    /// Whether pointer motion crossed the drag threshold.
+    pub dragging: bool,
+    /// Cell currently under the pointer during a drag.
+    pub target_slot: Option<usize>,
+}
+
+/// A separate layer surface containing the expandable two-row running-app grid.
+pub struct RunningAppsBlockSurface {
+    /// Dedicated maximum-size layer surface used to render the grid.
+    pub surface: LayerSurface,
+    /// The app assigned to each of the eleven user-arrangeable grid positions.
+    pub app_slots: [Option<String>; RUNNING_APP_GRID_CAPACITY],
+    /// Whether the grid currently displays its full, double-width layout.
+    pub expanded: bool,
+    /// Whether a left-button press is currently held on the expand control.
+    pub expand_pressed: bool,
+    /// Current left-button interaction, if an icon press or drag is active.
+    pub pressed_icon: Option<RunningAppGridPress>,
+    /// App slots used by the last committed buffer.
+    pub last_app_ids: [Option<String>; RUNNING_APP_GRID_CAPACITY],
+    /// Icon dimensions used by the last committed buffer.
+    pub last_icon_sizes: [Option<u32>; RUNNING_APP_GRID_CAPACITY],
+    /// Drag source and target used by the last committed buffer.
+    pub last_drag_visual: Option<(usize, Option<usize>)>,
+    /// Expanded state used by the last committed buffer.
+    pub last_expanded: bool,
+    /// Alpha used by the last committed buffer, normalized to `[0, 1]`.
+    pub last_alpha: f32,
+    /// Whether a non-empty grid buffer is currently attached to the surface.
+    pub mapped: bool,
+}
+
 /// One dock instance per Wayland output (monitor).
 ///
 /// Contains the main layer surface, all popup subsurfaces, fade animations,
@@ -298,6 +344,8 @@ pub struct DockInstance {
     pub date_time_block_surface: Option<DateTimeBlockSurface>,
     /// Dashed border block widget as a separate layer surface to the left of the dock.
     pub dashed_block_surface: Option<DashedBlockSurface>,
+    /// Running application icons in a two-row expandable layer beside the dashed block.
+    pub running_apps_block_surface: Option<RunningAppsBlockSurface>,
     pub dock_state: Option<DockState>,
     pub hover_fade: FadeAnimation,
     pub menu_fade: FadeAnimation,
@@ -309,6 +357,8 @@ pub struct DockInstance {
     pub last_date_time_alpha: f32,
     /// Last alpha value for dashed block to skip rendering when unchanged.
     pub last_dashed_block_alpha: f32,
+    /// Last keyboard layout rendered in the dashed block.
+    pub last_dashed_block_keyboard_layout: Option<String>,
 }
 
 impl DockInstance {

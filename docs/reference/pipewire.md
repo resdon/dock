@@ -115,7 +115,7 @@ SPA (Simple Plugin API) is the underlying framework for PipeWire's buffer and fo
 - **Format negotiation**: `SPA_FORMAT_VIDEO` for video frame formats.
 - **Buffer types**: `SPA_DATA_MemFd` (SHM) and `SPA_DATA_DmaBuf` (DMA-BUF).
 - **Property dictionaries**: `SPA_POD` (Plain Old Data) for parameter passing.
-- **Buffer metadata**: Frame timestamps, dimensions, and stride information.
+- **Buffer metadata**: Frame timestamps, dimensions, stride, and optional video-crop information.
 
 #### Key SPA Types
 
@@ -145,6 +145,8 @@ SPA_FORMAT_VIDEO_modifier → SPA_CHOICE_Enum of DRM modifiers
 ```
 
 The server selects a modifier from the announced list. If no modifier is announced, the server may fall back to modifier-less buffers.
+
+Dock requests `SPA_META_VideoCrop` for captured streams and validates the crop rectangle against the negotiated frame before copying rows. After applying metadata, it removes consecutive outer rows and columns whose RGB channels are all exactly zero, ignoring alpha/padding; fully black frames and frames without black margins retain their dimensions. The effective cropped dimensions are used by both preview upload paths.
 
 ---
 

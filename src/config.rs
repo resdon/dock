@@ -27,7 +27,6 @@ pub enum DockAnchor {
     Right,
 }
 
-
 /// Popup border style
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -381,10 +380,10 @@ pub struct DockConfig {
     /// Date/time block date font size in points
     #[serde(default = "default_date_time_block_date_font_size")]
     pub date_time_block_date_font_size: u32,
-    /// Date/time block day+month text y-position in pixels (from top)
+    /// Weekday row y-position in pixels (legacy JSON key: date_time_block_day_month_y)
     #[serde(default = "default_date_time_block_day_month_y")]
     pub date_time_block_day_month_y: u32,
-    /// Date/time block year text y-position in pixels (from top)
+    /// Date and abbreviated-year row y-position in pixels (from top)
     #[serde(default = "default_date_time_block_year_y")]
     pub date_time_block_year_y: u32,
     /// Date/time block gap from the dock's right edge in pixels
@@ -448,6 +447,20 @@ pub struct DockConfig {
     /// Dashed block gap from the dock's left edge in pixels
     #[serde(default = "default_dashed_block_gap_from_dock")]
     pub dashed_block_gap_from_dock: u32,
+
+    // ── Running-app grid dashed border ──
+    /// Running-app grid border color in hex format.
+    #[serde(default = "default_running_apps_block_border_color")]
+    pub running_apps_block_border_color: String,
+    /// Running-app grid border thickness in logical pixels.
+    #[serde(default = "default_running_apps_block_border_thickness")]
+    pub running_apps_block_border_thickness: u32,
+    /// Running-app grid dash segment length in logical pixels.
+    #[serde(default = "default_running_apps_block_dash_length")]
+    pub running_apps_block_dash_length: u32,
+    /// Running-app grid gap between dash segments in logical pixels.
+    #[serde(default = "default_running_apps_block_gap_length")]
+    pub running_apps_block_gap_length: u32,
 }
 
 fn default_dock_height() -> u32 {
@@ -730,13 +743,13 @@ fn default_date_time_block_enabled() -> bool {
 fn default_date_time_block_border_enabled() -> bool {
     false
 }
-/// Default: 104px — wide enough for time and date text.
+/// Default: 128px — wide enough for a prominent 12-hour clock and date text.
 fn default_date_time_block_width() -> u32 {
-    104
+    128
 }
-/// Default: 62px — accommodates time, day+month, and year.
+/// Default: 72px — accommodates the larger clock and two date rows.
 fn default_date_time_block_height() -> u32 {
-    62
+    72
 }
 /// Default: #00FF00 (green) — matches the dock's text color scheme.
 fn default_date_time_block_border_color() -> String {
@@ -774,13 +787,13 @@ fn default_date_time_block_time_offset_y() -> i32 {
 fn default_date_time_block_date_font_size() -> u32 {
     16
 }
-/// Default: 43px — day+month text below the time.
+/// Default: 52px — weekday row below the time.
 fn default_date_time_block_day_month_y() -> u32 {
-    43
+    52
 }
-/// Default: 59px — year text below the day+month.
+/// Default: 68px — date and abbreviated year below the weekday.
 fn default_date_time_block_year_y() -> u32 {
-    59
+    68
 }
 /// Default: 4px — gap from the dock's right edge to the block.
 fn default_date_time_block_gap_from_dock() -> u32 {
@@ -856,6 +869,21 @@ fn default_dashed_block_kb_text_offset_y() -> i32 {
 /// Default: 4px — gap from the dock's left edge to the block.
 fn default_dashed_block_gap_from_dock() -> u32 {
     4
+}
+
+// === Running-app grid border defaults ===
+
+fn default_running_apps_block_border_color() -> String {
+    default_dashed_block_border_color()
+}
+fn default_running_apps_block_border_thickness() -> u32 {
+    default_dashed_block_border_thickness()
+}
+fn default_running_apps_block_dash_length() -> u32 {
+    default_dashed_block_dash_length()
+}
+fn default_running_apps_block_gap_length() -> u32 {
+    default_dashed_block_gap_length()
 }
 
 impl Default for DockConfig {
@@ -982,6 +1010,11 @@ impl Default for DockConfig {
             dashed_block_kb_layout: default_dashed_block_kb_layout(),
             dashed_block_kb_text_offset_y: default_dashed_block_kb_text_offset_y(),
             dashed_block_gap_from_dock: default_dashed_block_gap_from_dock(),
+            // Running-app grid border
+            running_apps_block_border_color: default_running_apps_block_border_color(),
+            running_apps_block_border_thickness: default_running_apps_block_border_thickness(),
+            running_apps_block_dash_length: default_running_apps_block_dash_length(),
+            running_apps_block_gap_length: default_running_apps_block_gap_length(),
         }
     }
 }
@@ -1542,6 +1575,33 @@ impl DockConfig {
             dashed_block_kb_layout: self.dashed_block_kb_layout,
             dashed_block_kb_text_offset_y: self.dashed_block_kb_text_offset_y,
             dashed_block_gap_from_dock: self.dashed_block_gap_from_dock,
+            // Running-app grid border
+            running_apps_block_border_color: Self::validate_color(
+                &self.running_apps_block_border_color,
+                "running_apps_block_border_color",
+                &default_cfg.running_apps_block_border_color,
+            ),
+            running_apps_block_border_thickness: Self::validate_size(
+                self.running_apps_block_border_thickness,
+                "running_apps_block_border_thickness",
+                1,
+                8,
+                default_cfg.running_apps_block_border_thickness,
+            ),
+            running_apps_block_dash_length: Self::validate_size(
+                self.running_apps_block_dash_length,
+                "running_apps_block_dash_length",
+                1,
+                20,
+                default_cfg.running_apps_block_dash_length,
+            ),
+            running_apps_block_gap_length: Self::validate_size(
+                self.running_apps_block_gap_length,
+                "running_apps_block_gap_length",
+                1,
+                20,
+                default_cfg.running_apps_block_gap_length,
+            ),
         }
     }
 
@@ -1565,7 +1625,7 @@ impl DockConfig {
         let _ = fs::create_dir_all(dir);
         if let Ok(data) = serde_json::to_string_pretty(self) {
             let _ = fs::write(path, data);
-        } 
+        }
     }
 }
 
@@ -1593,5 +1653,43 @@ mod tests {
         assert_eq!(loaded.context_menu_text_offset_y, 6);
         assert_eq!(loaded.date_time_block_time_offset_y, 7);
         assert_eq!(loaded.dashed_block_kb_text_offset_y, 6);
+    }
+
+    #[test]
+    fn running_apps_grid_border_config_defaults_and_loads_older_configs() {
+        let defaults = DockConfig::default();
+        assert_eq!(defaults.running_apps_block_border_color, "#00FF00");
+        assert_eq!(defaults.running_apps_block_border_thickness, 2);
+        assert_eq!(defaults.running_apps_block_dash_length, 6);
+        assert_eq!(defaults.running_apps_block_gap_length, 4);
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("running_apps_block_border_color");
+        fields.remove("running_apps_block_border_thickness");
+        fields.remove("running_apps_block_dash_length");
+        fields.remove("running_apps_block_gap_length");
+
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load config without grid border fields");
+        assert_eq!(loaded.running_apps_block_border_color, "#00FF00");
+        assert_eq!(loaded.running_apps_block_border_thickness, 2);
+        assert_eq!(loaded.running_apps_block_dash_length, 6);
+        assert_eq!(loaded.running_apps_block_gap_length, 4);
+
+        let validated = DockConfig {
+            running_apps_block_border_color: "#123456".to_owned(),
+            running_apps_block_border_thickness: 3,
+            running_apps_block_dash_length: 8,
+            running_apps_block_gap_length: 5,
+            ..defaults
+        }
+        .validate();
+        assert_eq!(validated.running_apps_block_border_color, "#123456");
+        assert_eq!(validated.running_apps_block_border_thickness, 3);
+        assert_eq!(validated.running_apps_block_dash_length, 8);
+        assert_eq!(validated.running_apps_block_gap_length, 5);
     }
 }

@@ -41,6 +41,9 @@ impl PointerHandler for AppState {
         // Step 2: State Retrieval & Layout Metrics
         let running_by_app = self.get_running_by_app_cached();
         let apps_in_dock = self.get_apps_in_dock_cached();
+        let has_running_apps_surface_event = events.iter().any(|event| {
+            crate::app::running_apps_block::is_running_apps_block_surface(self, &event.surface)
+        });
 
         let dock_height = self.config.dock_height as i32;
         let box_size = self.config.icon_size as i32;
@@ -64,9 +67,18 @@ impl PointerHandler for AppState {
         };
         let layout = (dock_height, box_size, spacing, start_offset_x);
 
+        // The grid has its own surface-local hit-testing and app-slot state.
+        layer_changed |= crate::app::running_apps_block::handle_pointer_events(
+            self,
+            events,
+            &apps_in_dock,
+            &running_by_app,
+        );
+
         // Step 3: Hover & Proximity Checks
-        layer_changed |=
-            interaction::update(self, scale_factor, layout);
+        if !has_running_apps_surface_event {
+            layer_changed |= interaction::update(self, scale_factor, layout);
+        }
 
         // Step 4: Scroll Events
         layer_changed |= scroll::handle_scroll_events(

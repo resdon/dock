@@ -1,6 +1,6 @@
 [package]
 name = "dock"
-version = "1.5.5"
+version = "1.5.6"
 edition = "2021"
 default-run = "dock"
 
@@ -21,6 +21,7 @@ wgpu-api = { path = "wgpu-api" }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 smithay-client-toolkit = { version = "0.20.0" }
+xkbcommon = "0.8.0"
 
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
@@ -100,7 +101,6 @@ strip = false
 
 [profile.profiling]
 inherits = "release"
-debug = true
-strip = false
+debug = "line-tables-only"
 
 

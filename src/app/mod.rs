@@ -26,4 +26,5 @@ pub mod system_bar;
 
 pub mod dashed_block;
 pub mod date_time_block;
+pub mod running_apps_block;
 pub mod side_bars;

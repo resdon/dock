@@ -254,39 +254,39 @@ pub fn draw_window_list_popup(
                 let popup_row_height = frame.config.popup_row_height as i32;
                 let popup_frame_height = frame.config.popup_frame_height as i32;
 
-                // Calculate the frame height based on the first matched stream's aspect ratio.
-                // Use the first stream's dimensions so the popup geometry stays stable when
-                // hovering between rows — only the capture image changes, not the layout.
-                let frame_logical_h = if let Some(service) = pipewire_capture {
-                    // Find the first stream index from matched windows to use for frame sizing
-                    let first_stream_idx = matched_windows
-                        .iter()
-                        .find_map(|(_, idx)| *idx)
-                        .unwrap_or(0);
-                    if let Some((orig_w, orig_h)) = service.get_stream_dimensions(first_stream_idx)
-                    {
-                        let frame_border = 8.0; // 4px on each side
-                        let frame_inner_w = popup_width as f32 - frame_border;
-                        let aspect = orig_w as f32 / orig_h as f32;
-                        let frame_h = frame_inner_w / aspect + frame_border;
-                        frame_h as i32
-                    } else {
-                        popup_frame_height
-                    }
-                } else {
-                    popup_frame_height
-                };
+                let total_phys_w = (popup_width as f32 * scale).round() as i32;
+                let max_x = (frame.phys_width as i32 - total_phys_w).max(0);
+                let menu_x = (anchor_x - total_phys_w / 2).clamp(0, max_x);
+                let popup_x_logical = menu_x as f64 / frame.dock_scale;
+                let anchor_y_logical = anchor_y as f64 / frame.dock_scale;
+                let layout_row = hovered_row_for_popup(
+                    interaction.pointer_position.x,
+                    interaction.pointer_position.y,
+                    popup_x_logical,
+                    popup_width as f64,
+                    anchor_y_logical,
+                    popup_row_height as f64,
+                    item_count as usize,
+                );
+                let layout_stream_idx = matched_windows
+                    .get(layout_row)
+                    .and_then(|(_, stream_idx)| *stream_idx);
+                let frame_dimensions = layout_stream_idx.and_then(|stream_idx| {
+                    pipewire_capture.and_then(|service| service.get_stream_dimensions(stream_idx))
+                });
+                let frame_logical_h = frame_height_for_dimensions(
+                    popup_width,
+                    frame.config.popup_frame_border as f32 * 2.0,
+                    frame_dimensions,
+                    popup_frame_height,
+                );
 
                 // Total popup height: frame + fixed row heights
-                let scale = frame.dock_scale as f32;
                 let total_logical_h = frame_logical_h + item_count * popup_row_height;
                 let total_phys_h = (total_logical_h as f32 * scale).round() as i32;
-                let total_phys_w = (popup_width as f32 * scale).round() as i32;
 
                 // Position the popup above the dock
                 let menu_y = anchor_y - total_phys_h;
-                let max_x = (frame.phys_width as i32 - total_phys_w).max(0);
-                let menu_x = (anchor_x - total_phys_w / 2).clamp(0, max_x);
 
                 let geom = crate::geometry::popup::SurfaceGeometry {
                     x: menu_x,
@@ -414,12 +414,14 @@ pub fn draw_window_list_popup(
                         };
                     let has_valid_stream = hovered_stream_idx.is_some();
 
-                    // Calculate the target frame display dimensions (inner area, excluding border).
-                    // These are passed to get_active_frame() so it can downscale the capture
-                    // to match the display size exactly, instead of using a fixed scale factor.
-                    let frame_border_val = 8.0; // 4px on each side, matches popup.rs
-                    let target_frame_w = (popup_width as f32 - frame_border_val).max(1.0) as u32;
-                    let target_frame_h = (frame_logical_h as f32 - frame_border_val).max(1.0) as u32;
+                    // Resolve the preview content rectangle once in physical pixels. The
+                    // PipeWire conversion limit and the renderer destination must use the same
+                    // dimensions, including output scaling and the configured border.
+                    let frame_border = frame.config.popup_frame_border as f32 * scale;
+                    let frame_phys_h = frame_logical_h as f32 * scale;
+                    let frame_rect =
+                        preview_frame_rect(geom.phys_width as f32, frame_phys_h, frame_border);
+                    let (target_frame_w, target_frame_h) = frame_target_dimensions(frame_rect);
 
                     // Capture frame data will be fetched below when rendering.
                     let mut capture_frame_data: Option<CaptureFrameData> = None;
@@ -520,8 +522,6 @@ pub fn draw_window_list_popup(
                         DockConfig::parse_hex_color(&config.popup_close_button_color);
 
                     // Calculate frame and rows area
-                    let frame_border = config.popup_frame_border as f32 * scale;
-                    let frame_phys_h = frame_logical_h as f32 * scale;
                     let rows_area_y = frame_phys_h;
                     let phys_item_h = config.popup_row_height as f32 * scale;
 
@@ -873,16 +873,79 @@ pub fn draw_window_list_popup(
                             // frame retries. The content hash check below will also skip
                             // committing last_content_hash when capture_pending is true.
                         }
+                        let (source_w, source_h) = capture_frame_data
+                            .as_ref()
+                            .map(|capture| (capture.original_width, capture.original_height))
+                            .filter(|(width, height)| *width > 0 && *height > 0)
+                            .or_else(|| {
+                                hovered_stream_idx.and_then(|idx| {
+                                    pipewire_capture
+                                        .and_then(|service| service.get_stream_dimensions(idx))
+                                })
+                            })
+                            .unwrap_or((0, 0));
+                        let image_rect = aspect_fit_rect(frame_rect, source_w, source_h);
+                        let image_fills_preview_block =
+                            image_matches_preview_block(frame_rect, image_rect, 1.0);
+                        if let Some(stream_idx) = hovered_stream_idx {
+                            tracing::debug!(
+                                target: "dock::app::window_list",
+                                stream_idx,
+                                source_frame_dimensions_px = ?(source_w, source_h),
+                                fetched_frame_dimensions_px = ?capture_frame_data
+                                    .as_ref()
+                                    .map(|capture| (capture.width, capture.height)),
+                                preview_target_dimensions_px = ?(target_frame_w, target_frame_h),
+                                popup_surface_logical_px = ?(geom.logical_width, geom.logical_height),
+                                popup_surface_physical_px = ?(geom.phys_width, geom.phys_height),
+                                popup_frame_block_physical_px = ?(
+                                    frame_rect.x,
+                                    frame_rect.y,
+                                    frame_rect.width,
+                                    frame_rect.height,
+                                ),
+                                displayed_image_physical_px = ?(
+                                    image_rect.x,
+                                    image_rect.y,
+                                    image_rect.width,
+                                    image_rect.height,
+                                ),
+                                image_fills_preview_block,
+                                texture_available = texture_id.is_some(),
+                                "PipeWire window-list preview dimensions"
+                            );
+                            if !image_fills_preview_block && source_w > 0 && source_h > 0 {
+                                tracing::warn!(
+                                    target: "dock::app::window_list",
+                                    stream_idx,
+                                    source_frame_dimensions_px = ?(source_w, source_h),
+                                    preview_block_physical_px = ?(
+                                        frame_rect.width,
+                                        frame_rect.height,
+                                    ),
+                                    displayed_image_physical_px = ?(
+                                        image_rect.width,
+                                        image_rect.height,
+                                    ),
+                                    "PipeWire frame aspect does not match its window-list preview block"
+                                );
+                            }
+                        }
                         if let Some(texture_id) = texture_id {
-                            let frame_inner_w = width - frame_border * 2.0;
-                            let frame_inner_h = frame_phys_h - frame_border * 2.0;
-                            draw_commands.push(wgpu_api::DrawCommand::Image {
-                                dest_rect: wgpu_api::Rect {
-                                    x: frame_border,
-                                    y: frame_border / 2.0,
-                                    width: frame_inner_w,
-                                    height: frame_inner_h,
+                            draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+                                rect: frame_rect,
+                                color: wgpu_api::Color {
+                                    r: 0.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: 1.0,
                                 },
+                                radius: 0.0,
+                                stroke: None,
+                                stroke_width: 0.0,
+                            });
+                            draw_commands.push(wgpu_api::DrawCommand::Image {
+                                dest_rect: image_rect,
                                 texture: texture_id,
                                 source_uv: wgpu_api::Rect {
                                     x: 0.0,
@@ -914,8 +977,12 @@ pub fn draw_window_list_popup(
                                     ).is_err() {
                                         false
                                     } else {
-                                        match crate::render::dmabuf_export::create_buffer_from_export(
-                                            dmabuf_state, qh, &export_info,
+                                        match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                                            dmabuf_pool,
+                                            slot_handle,
+                                            dmabuf_state,
+                                            qh,
+                                            &export_info,
                                         ) {
                                             Ok(wl_buffer) => {
                                                 match slot_handle {
@@ -978,5 +1045,193 @@ pub fn draw_window_list_popup(
     } else if let Some(popup) = dock.window_list_popup.take() {
         popup.surface.attach(None, 0, 0);
         popup.surface.commit();
+    }
+}
+
+fn aspect_fit_rect(
+    container: wgpu_api::Rect,
+    source_width: u32,
+    source_height: u32,
+) -> wgpu_api::Rect {
+    if source_width == 0
+        || source_height == 0
+        || container.width <= 0.0
+        || container.height <= 0.0
+    {
+        return container;
+    }
+
+    let scale = (container.width / source_width as f32)
+        .min(container.height / source_height as f32);
+    let width = source_width as f32 * scale;
+    let height = source_height as f32 * scale;
+
+    wgpu_api::Rect {
+        x: container.x + (container.width - width) / 2.0,
+        y: container.y + (container.height - height) / 2.0,
+        width,
+        height,
+    }
+}
+
+fn preview_frame_rect(width: f32, height: f32, border: f32) -> wgpu_api::Rect {
+    let border = border.max(0.0);
+    wgpu_api::Rect {
+        x: border,
+        y: border,
+        width: (width - border * 2.0).max(1.0),
+        height: (height - border * 2.0).max(1.0),
+    }
+}
+
+fn frame_target_dimensions(frame_rect: wgpu_api::Rect) -> (u32, u32) {
+    (
+        frame_rect.width.ceil().max(1.0) as u32,
+        frame_rect.height.ceil().max(1.0) as u32,
+    )
+}
+
+fn image_matches_preview_block(
+    frame_rect: wgpu_api::Rect,
+    image_rect: wgpu_api::Rect,
+    tolerance_px: f32,
+) -> bool {
+    (frame_rect.width - image_rect.width).abs() <= tolerance_px
+        && (frame_rect.height - image_rect.height).abs() <= tolerance_px
+}
+
+fn hovered_row_for_popup(
+    pointer_x: f64,
+    pointer_y: f64,
+    popup_x: f64,
+    popup_width: f64,
+    anchor_y: f64,
+    row_height: f64,
+    item_count: usize,
+) -> usize {
+    if item_count == 0 || row_height <= 0.0 {
+        return 0;
+    }
+
+    let last_row = item_count - 1;
+    let rows_top = anchor_y - row_height * item_count as f64;
+    let pointer_inside_x = pointer_x >= popup_x && pointer_x < popup_x + popup_width;
+
+    if pointer_inside_x && pointer_y >= rows_top && pointer_y < anchor_y {
+        (((pointer_y - rows_top) / row_height).floor() as usize).min(last_row)
+    } else if pointer_y < rows_top {
+        0
+    } else {
+        last_row
+    }
+}
+
+fn frame_height_for_dimensions(
+    popup_width: i32,
+    border: f32,
+    dimensions: Option<(u32, u32)>,
+    fallback_height: i32,
+) -> i32 {
+    let Some((width, height)) = dimensions.filter(|(width, height)| *width > 0 && *height > 0)
+    else {
+        return fallback_height;
+    };
+
+    let frame_inner_width = (popup_width as f32 - border).max(1.0);
+    let aspect = width as f32 / height as f32;
+    (frame_inner_width / aspect + border).ceil() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        aspect_fit_rect, frame_height_for_dimensions, frame_target_dimensions,
+        hovered_row_for_popup, image_matches_preview_block, preview_frame_rect,
+    };
+    use wgpu_api::Rect;
+
+    #[test]
+    fn preview_fits_entire_source_without_cropping() {
+        let fitted = aspect_fit_rect(
+            Rect {
+                x: 4.0,
+                y: 8.0,
+                width: 160.0,
+                height: 90.0,
+            },
+            4,
+            3,
+        );
+
+        assert_eq!(fitted.x, 24.0);
+        assert_eq!(fitted.y, 8.0);
+        assert_eq!(fitted.width, 120.0);
+        assert_eq!(fitted.height, 90.0);
+    }
+
+    #[test]
+    fn preview_uses_full_rectangle_when_source_dimensions_are_unknown() {
+        let container = Rect {
+            x: 4.0,
+            y: 8.0,
+            width: 160.0,
+            height: 90.0,
+        };
+
+        assert_eq!(aspect_fit_rect(container, 0, 0), container);
+    }
+
+    #[test]
+    fn hovered_popup_row_does_not_depend_on_preview_frame_height() {
+        let row_height = 40.0;
+        let item_count = 3;
+        let anchor_y = 0.0;
+        let rows_top = anchor_y - row_height * item_count as f64;
+        let pointer_y = rows_top + row_height * 1.5;
+
+        assert_eq!(
+            hovered_row_for_popup(100.0, pointer_y, 0.0, 200.0, anchor_y, row_height, item_count),
+            1
+        );
+    }
+
+    #[test]
+    fn preview_frame_height_uses_the_selected_stream_aspect_ratio() {
+        let width = 420;
+        let border = 8.0;
+        let selected_dimensions = Some((1200, 900));
+        let frame_height = frame_height_for_dimensions(width, border, selected_dimensions, 240);
+        let container = Rect {
+            x: 4.0,
+            y: 8.0,
+            width: width as f32 - border,
+            height: frame_height as f32 - border,
+        };
+
+        assert_eq!(frame_height, 317);
+        let fitted = aspect_fit_rect(container, 1200, 900);
+        assert!((fitted.x - container.x).abs() < 0.01);
+        assert!((fitted.y - container.y).abs() < 0.01);
+        assert!((fitted.width - container.width).abs() < 0.01);
+        assert!((fitted.height - container.height).abs() < 0.01);
+    }
+
+    #[test]
+    fn preview_target_dimensions_use_physical_block_size_at_output_scale() {
+        let logical_block = preview_frame_rect(320.0, 184.0, 4.0);
+        let physical_block = preview_frame_rect(640.0, 368.0, 8.0);
+
+        assert_eq!(frame_target_dimensions(logical_block), (312, 176));
+        assert_eq!(frame_target_dimensions(physical_block), (624, 352));
+    }
+
+    #[test]
+    fn preview_image_matches_block_when_block_uses_source_aspect_ratio() {
+        let dimensions = Some((1920, 1080));
+        let frame_height = frame_height_for_dimensions(320, 8.0, dimensions, 240);
+        let block = preview_frame_rect(320.0, frame_height as f32, 4.0);
+        let image = aspect_fit_rect(block, 1920, 1080);
+
+        assert!(image_matches_preview_block(block, image, 1.0));
     }
 }

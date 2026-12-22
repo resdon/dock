@@ -303,6 +303,7 @@ impl AppState {
         if changed {
             // Reposition both blocks to follow the dock's new width.
             self.sync_dashed_block_position();
+            self.sync_running_apps_block_position();
             self.sync_date_time_block_position();
             self.needs_redraw = true;
         }
@@ -356,6 +357,62 @@ impl AppState {
                 }
             }
             db.surface.wl_surface().commit();
+        }
+    }
+
+    /// Keep the expandable running-app grid outside the keyboard-layout block.
+    pub fn sync_running_apps_block_position(&mut self) {
+        let config = &self.config;
+        let gap = config.dashed_block_gap_from_dock as i32;
+        let margin = config.margin;
+        let grid_width = crate::app::running_apps_block::SURFACE_WIDTH as i32;
+
+        for dock in &mut self.docks {
+            let Some(ref mut block) = dock.running_apps_block_surface else {
+                continue;
+            };
+            let output_size = self
+                .output_state
+                .info(&dock.output)
+                .and_then(|info| info.logical_size)
+                .unwrap_or((1920, 1080));
+            let output_width = output_size.0;
+            let dock_width = dock.width as i32;
+            let surface_height = dock.height as i32;
+            let dashed_width = config.dashed_block_width as i32;
+            let dashed_height = config.dashed_block_height as i32;
+
+            match config.anchor {
+                crate::config::DockAnchor::Bottom => {
+                    let dock_left_edge = (output_width / 2) - (dock_width / 2);
+                    let left_margin = dock_left_edge - gap - dashed_width - gap - grid_width;
+                    block
+                        .surface
+                        .set_margin(0, 0, margin, left_margin.max(0));
+                }
+                crate::config::DockAnchor::Top => {
+                    let dock_left_edge = (output_width / 2) - (dock_width / 2);
+                    let left_margin = dock_left_edge - gap - dashed_width - gap - grid_width;
+                    block
+                        .surface
+                        .set_margin(margin, 0, 0, left_margin.max(0));
+                }
+                crate::config::DockAnchor::Left => {
+                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
+                    let bottom_margin = output_size.1 - dock_bottom_edge - gap + dashed_height + gap;
+                    block
+                        .surface
+                        .set_margin(0, 0, bottom_margin.max(0), margin);
+                }
+                crate::config::DockAnchor::Right => {
+                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
+                    let bottom_margin = output_size.1 - dock_bottom_edge - gap + dashed_height + gap;
+                    block
+                        .surface
+                        .set_margin(0, margin, bottom_margin.max(0), 0);
+                }
+            }
+            block.surface.wl_surface().commit();
         }
     }
 

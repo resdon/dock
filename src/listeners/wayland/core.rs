@@ -11,7 +11,10 @@ use smithay_client_toolkit::{
     dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
-    seat::{Capability, SeatHandler, SeatState},
+    seat::{
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
+        Capability, SeatHandler, SeatState,
+    },
     shell::{
         wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         WaylandSurface,
@@ -251,9 +254,10 @@ impl DmabufHandler for AppState {
         _qh: &QueueHandle<Self>,
         buffer: &wayland_client::protocol::wl_buffer::WlBuffer,
     ) {
-        // Mark the released buffer's slot as available in the pool
-        self.dmabuf_pool.on_buffer_release(buffer.id());
-        buffer.destroy();
+        // Keep pooled proxies alive for reuse; dispose of unpooled fallbacks.
+        if !self.dmabuf_pool.on_buffer_release(buffer.id()) {
+            buffer.destroy();
+        }
     }
 }
 
@@ -285,6 +289,16 @@ impl SeatHandler for AppState {
                     tracing::warn!("Failed to secure pointer handle: {}", e);
                 }
             }
+        } else if cap == Capability::Keyboard {
+            match self.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(keyboard) => {
+                    self.wl_keyboard = Some(keyboard);
+                    self.wl_seat = Some(seat);
+                }
+                Err(error) => {
+                    tracing::warn!("Failed to secure keyboard handle: {}", error);
+                }
+            }
         }
     }
 
@@ -298,7 +312,110 @@ impl SeatHandler for AppState {
         if cap == Capability::Pointer {
             self.wl_pointer = None;
             self.data_device = None;
+        } else if cap == Capability::Keyboard {
+            self.wl_keyboard = None;
+            self.keyboard_layout_names.clear();
+            self.keyboard_layout_from_wayland = false;
         }
+    }
+}
+
+impl KeyboardHandler for AppState {
+    fn enter(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _surface: &wayland_client::protocol::wl_surface::WlSurface,
+        _serial: u32,
+        _raw: &[u32],
+        _keysyms: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _surface: &wayland_client::protocol::wl_surface::WlSurface,
+        _serial: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn repeat_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn release_key(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _modifiers: Modifiers,
+        _raw_modifiers: RawModifiers,
+        group: u32,
+    ) {
+        let Some(layout) =
+            crate::app::system_bar::keyboard_layout_for_group(&self.keyboard_layout_names, group)
+        else {
+            return;
+        };
+
+        self.keyboard_layout_from_wayland = true;
+        if self.system_bar.keyboard_layout == layout {
+            return;
+        }
+
+        tracing::debug!(layout, group, "Active keyboard layout changed");
+        self.system_bar.keyboard_layout = layout;
+        self.keyboard_layout_changed = true;
+        self.needs_redraw = true;
+        for dock in &mut self.docks {
+            dock.status_strip_rendered = false;
+        }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        self.keyboard_layout_names =
+            crate::app::system_bar::keyboard_layout_names_from_keymap(&keymap.as_string());
+        tracing::debug!(
+            layouts = ?self.keyboard_layout_names,
+            "Loaded active keyboard keymap"
+        );
     }
 }
 
@@ -307,6 +424,7 @@ smithay_client_toolkit::delegate_compositor!(AppState);
 smithay_client_toolkit::delegate_layer!(AppState);
 smithay_client_toolkit::delegate_output!(AppState);
 smithay_client_toolkit::delegate_seat!(AppState);
+smithay_client_toolkit::delegate_keyboard!(AppState);
 smithay_client_toolkit::delegate_pointer!(AppState);
 smithay_client_toolkit::delegate_shm!(AppState);
 smithay_client_toolkit::delegate_dmabuf!(AppState);
