@@ -92,10 +92,11 @@ tracy = ["dep:tracy-client"]
 dhat-heap = ["dep:dhat"]
 
 [profile.release]
+debug = 2
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = true
+strip = false
 
 [profile.profiling]
 inherits = "release"
