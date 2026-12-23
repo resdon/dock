@@ -412,6 +412,9 @@ pub fn draw_window_list_popup(
                         } else {
                             None
                         };
+                    if let Some(service) = pipewire_capture {
+                        service.set_selected_stream(hovered_stream_idx);
+                    }
                     let has_valid_stream = hovered_stream_idx.is_some();
 
                     // Resolve the preview content rectangle once in physical pixels. The

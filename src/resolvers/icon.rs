@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 pub use super::desktop::find_desktop_file_by_exec;
-use super::steam::resolve_steam_game_details;
+use super::steam::resolve_steam_icon_name;
 
 /// Resolves default path for generated icon_list.txt
 pub fn get_icon_list_path() -> PathBuf {
@@ -200,18 +200,8 @@ pub fn search_icon_list_file(query: &str) -> Option<PathBuf> {
 }
 
 pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
-    if app_id.starts_with("steam_icon_") {
-        // FIX (v1.5.5): Use minimal specifics instead of System::new() to avoid
-        // loading all process metadata. Steam lookup only needs process names.
-        let sys_scanner = sysinfo::System::new_with_specifics(
-            sysinfo::RefreshKind::nothing()
-                .with_processes(sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory()),
-        )
-        .expect("Failed to create sysinfo System");
-        if let Some((_, _, icon_path)) = resolve_steam_game_details(app_id, "", &sys_scanner, None)
-        {
-            return Some(icon_path);
-        }
+    if let Some(icon_path) = resolve_steam_icon_name(app_id) {
+        return Some(icon_path);
     }
 
     // The bluetooth-widget-complete app has no .desktop file, so the XDG icon
@@ -258,5 +248,65 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         }
     }
 
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut theme_roots = Vec::new();
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        theme_roots.push(data_home.join("icons"));
+    } else if let Some(home) = home.as_deref() {
+        theme_roots.push(home.join(".local/share/icons"));
+    }
+    if let Some(home) = home.as_deref() {
+        theme_roots.push(home.join(".icons"));
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    theme_roots.extend(
+        data_dirs
+            .split(':')
+            .filter(|directory| !directory.is_empty())
+            .map(|directory| Path::new(directory).join("icons")),
+    );
+    if let Some(found) = find_icon_in_theme_roots(&name, theme_roots) {
+        return Some(found);
+    }
+
     search_icon_list_file(&name)
+}
+
+fn find_icon_in_theme_roots(
+    name: &str,
+    theme_roots: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    theme_roots
+        .into_iter()
+        .find_map(|root| find_icon_path(&root.to_string_lossy(), name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_icon_in_theme_roots;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn named_icons_are_found_in_nested_xdg_theme_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "dock-icon-theme-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let icon_path = root.join("Papirus/48x48/apps/custom-launcher.svg");
+        fs::create_dir_all(icon_path.parent().unwrap()).unwrap();
+        fs::write(&icon_path, "<svg/>").unwrap();
+
+        assert_eq!(
+            find_icon_in_theme_roots("custom-launcher", [root.clone()]),
+            Some(icon_path)
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

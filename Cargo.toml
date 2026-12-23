@@ -1,6 +1,6 @@
 [package]
 name = "dock"
-version = "1.5.6"
+version = "1.5.7"
 edition = "2021"
 default-run = "dock"
 
@@ -91,6 +91,7 @@ dhat = { version = "0.3", optional = true }
 [features]
 tracy = ["dep:tracy-client"]
 dhat-heap = ["dep:dhat"]
+cpu-profiler = []
 
 [profile.release]
 debug = 2

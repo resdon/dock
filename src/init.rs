@@ -73,6 +73,8 @@ pub struct AppContext {
     pub rclone_rx: std::sync::mpsc::Receiver<crate::models::RcloneSnapshot>,
     /// Receiver for top process snapshots (CPU, memory)
     pub process_rx: std::sync::mpsc::Receiver<crate::models::ProcessSnapshot>,
+    /// Receiver for detected background application icon snapshots.
+    pub background_apps_rx: std::sync::mpsc::Receiver<Vec<crate::models::BackgroundApp>>,
 }
 
 /// Initialize the entire dock application and return the ready-to-run context.
@@ -166,6 +168,9 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
     let (process_monitor_tx, process_monitor_rx) = std::sync::mpsc::channel();
     crate::app::process_monitor::spawn_process_monitor(process_tx, process_monitor_rx);
 
+    let (background_apps_tx, background_apps_rx) = std::sync::mpsc::channel();
+    crate::app::background_app_monitor::spawn_background_app_monitor(background_apps_tx);
+
     let conn = Connection::connect_to_env().expect("Failed to connect to Wayland display");
     let (globals, mut event_queue) = registry_queue_init::<AppState>(&conn)
         .expect("Failed to initialize Wayland registry queue");
@@ -194,6 +199,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
     let (icon_tx, icon_rx) = std::sync::mpsc::channel();
     let icon_loader = crate::app::icon_load::IconLoader::new(icon_tx.clone());
+    let desktop_file_grid = crate::app::desktop_files::DesktopFileGrid::start();
 
     let mut state = AppState {
         qh: qh.clone(),
@@ -284,6 +290,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         last_process_scan: Instant::now() - std::time::Duration::from_secs(1),
         current_output: None,
         docks: Vec::new(),
+        desktop_file_grid,
         fractional_scale_manager: None,
         fractional_scale_notifier: None,
         scale_factor: 1.0,
@@ -307,6 +314,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         data_device: None,
         badges: HashMap::new(),
         tray_items: Vec::new(),
+        registered_tray_items: Vec::new(),
         tray_action_tx: tray_action_tx.clone(),
         system_bar: crate::models::SystemBarSnapshot::default(),
         audio_snapshot: crate::models::AudioSnapshot::default(),
@@ -326,6 +334,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         process_panel_open: false,
         process_page: 0,
         process_sort: crate::models::ProcessSort::Cpu,
+        background_apps: Vec::new(),
         subcompositor: Some(subcompositor),
         icon_load: icon_loader,
         animations: HashMap::new(),
@@ -393,7 +402,11 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         // four utility widgets are independent sidecar subsurfaces, while the
         // network/keyboard/clock strip is attached below the app row.
         let app_count = state.get_apps_in_dock().len();
-        let dock_width = { let app_count = app_count.max(1) as i32; let app_row_width = app_count * (48 + 8) - 8; (app_row_width + 24).max(72) as u32 };
+        let dock_width = {
+            let app_count = app_count.max(1) as i32;
+            let app_row_width = app_count * (48 + 8) - 8;
+            (app_row_width + 24).max(72) as u32
+        };
         let dock_height = state.config.dock_height;
         // Side bars are disabled; surface height equals dock height only.
         let surface_height = dock_height;
@@ -556,8 +569,45 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         );
         running_apps_layer.wl_surface().commit();
 
-        // Create date/time block as a separate layer surface to the right of the dock.
-        // The block displays time, day+month, and year.
+        // Create a transparent full-output desktop grid below normal application windows.
+        let (grid_width, grid_height) = crate::app::screen_grid::output_dimensions(output_size);
+        let screen_grid_raw = state.compositor_state.create_surface(&qh);
+        let screen_grid_layer = state.layer_shell.create_layer_surface(
+            &qh,
+            screen_grid_raw,
+            Layer::Bottom,
+            Some("screen_grid"),
+            Some(&output),
+        );
+        screen_grid_layer.set_keyboard_interactivity(
+            smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
+        );
+        screen_grid_layer.set_size(0, 0);
+        screen_grid_layer.set_exclusive_zone(0);
+        screen_grid_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        screen_grid_layer.set_margin(0, 0, 0, 0);
+        crate::app::screen_grid::configure_input_region(
+            screen_grid_layer.wl_surface(),
+            &state.compositor_state,
+            &qh,
+            grid_width,
+            grid_height,
+        );
+        screen_grid_layer.wl_surface().commit();
+        let screen_grid_surface = crate::types::ScreenGridSurface {
+            surface: screen_grid_layer,
+            width: grid_width,
+            height: grid_height,
+            current_buffer: None,
+            cached_phys_width: 0,
+            cached_phys_height: 0,
+            cached_color: None,
+            cached_style: None,
+            cached_revision: 0,
+        };
+
+        // Create the date/time block to the right of the dock.
+        // The block displays time, weekday, and date/year.
         let dt_gap = state.config.date_time_block_gap_from_dock as i32;
         let dt_anchor = match state.config.anchor {
             crate::config::DockAnchor::Bottom => Anchor::BOTTOM | Anchor::RIGHT,
@@ -583,7 +633,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         dt_layer.set_exclusive_zone(0);
         dt_layer.set_anchor(dt_anchor);
 
-        // Position the block to the right of the dock
+        // Position the block to the right of the dock.
         match state.config.anchor {
             crate::config::DockAnchor::Bottom => {
                 let dock_right_edge = (output_width / 2) + ((dock_width as i32) / 2);
@@ -620,12 +670,12 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
         let running_apps_block_surface = crate::types::RunningAppsBlockSurface {
             surface: running_apps_layer,
-            app_slots: std::array::from_fn(|_| None),
+            item_slots: std::array::from_fn(|_| None),
             expanded: false,
             expand_pressed: false,
             pressed_icon: None,
-            last_app_ids: std::array::from_fn(|_| None),
-            last_icon_sizes: [None; crate::types::RUNNING_APP_GRID_CAPACITY],
+            last_item_keys: std::array::from_fn(|_| None),
+            last_icon_dimensions: [None; crate::types::RUNNING_APP_GRID_CAPACITY],
             last_drag_visual: None,
             last_expanded: false,
             last_alpha: 0.0,
@@ -666,6 +716,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             date_time_block_surface: Some(date_time_block_surface),
             dashed_block_surface: Some(dashed_block_surface),
             running_apps_block_surface: Some(running_apps_block_surface),
+            screen_grid_surface: Some(screen_grid_surface),
             configured: false,
             first_gpu_buffer_committed: false,
             status_strip_rendered: false,
@@ -707,5 +758,6 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         bluetooth_rx,
         rclone_rx,
         process_rx,
+        background_apps_rx,
     })
 }

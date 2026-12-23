@@ -171,7 +171,33 @@ pub fn open_tray_context_menu(
     let Some(item) = state.tray_items.get(tray_index).cloned() else {
         return false;
     };
+    open_tray_context_menu_for_item(state, item, anchor_x, anchor_y)
+}
 
+/// Opens the shared context menu for a registered background tray item.
+pub fn open_tray_context_menu_for_key(
+    state: &mut AppState,
+    key: &str,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> bool {
+    let Some(item) = state
+        .registered_tray_items
+        .iter()
+        .find(|item| item.key == key)
+        .cloned()
+    else {
+        return false;
+    };
+    open_tray_context_menu_for_item(state, item, anchor_x, anchor_y)
+}
+
+fn open_tray_context_menu_for_item(
+    state: &mut AppState,
+    item: crate::models::TrayItem,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> bool {
     state.close_window_list_now();
     state.close_context_menu_now();
 

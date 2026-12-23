@@ -141,6 +141,19 @@ The capture callback requests `SPA_META_VideoCrop`, honors each SPA chunk's data
 
 Each SPA format request prefers the size reported for its portal stream, with a 1920×1080 fallback. This portal value is only a negotiation preference; the actual frame dimensions come from PipeWire's negotiated `VideoInfoRaw` format.
 
+When built with `cpu-profiler`, the CPU profile reports PipeWire buffer acquisition,
+copy/packing and crop normalization, RGBA conversion, frame publication to shared
+state, and frame reads delivered to the UI/render path as separate exclusive
+scopes. Conversion is measured only when the RGBA cache misses or cannot be read;
+direct BGRx/BGRA delivery is accounted for by the delivery scope.
+
+Only the currently hovered preview stream copies and retains frames. Other active
+PipeWire sessions dequeue and release incoming buffers without pixel copying; when
+the popup closes, retained CPU frame and RGBA cache data are cleared. This bounds
+Dock-owned preview pixels to the visible stream (plus transient reader references),
+but leaves capture sessions alive for responsive switching and does not guarantee
+that unrelated application memory or CPU usage can never grow.
+
 Window-list previews derive the frame block from the selected stream's effective captured dimensions and preserve the source aspect ratio. The preview content rectangle, configured border, and RGBA downscale limit use the same physical-pixel dimensions after output scaling; BGRx/BGRA frames keep their source resolution and are GPU-scaled into that rectangle. Dimension diagnostics flag a source/block aspect mismatch instead of silently hiding it. Opening the popup triggers an immediate monitor probe only when a known window has no stream; periodic retries remain as a fallback without adding continuous portal polling.
 
 ## Key Types

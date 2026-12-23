@@ -74,7 +74,27 @@ impl TrayItem {
 
 #[derive(Debug, Clone)]
 pub struct TraySnapshot {
+    /// Non-passive items shown in the conventional system-tray panel.
     pub items: Vec<TrayItem>,
+    /// All registered StatusNotifier items, including passive background apps.
+    pub registered_items: Vec<TrayItem>,
+}
+
+/// A process-discovered background application shown in the expandable app grid.
+///
+/// These entries are identified from a small set of known background-client
+/// processes and are not StatusNotifier registrations, so they have no D-Bus
+/// action endpoint.
+#[derive(Debug, Clone)]
+pub struct BackgroundApp {
+    /// Stable grid key, independent of process IDs and process count.
+    pub key: String,
+    /// Desktop application ID used to launch the application.
+    pub app_id: String,
+    /// Human-readable application name.
+    pub name: String,
+    /// Resolved desktop icon pixels, when an installed icon is available.
+    pub icon: Option<TrayIcon>,
 }
 
 #[derive(Debug, Clone)]

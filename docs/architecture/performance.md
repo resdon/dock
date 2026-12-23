@@ -73,6 +73,14 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 - Cache lookups refresh only the requested value when its slot is empty; temporarily taking the other cache must not trigger a recomputation.
 - The main loop reads the cached dock item count without cloning app IDs.
 
+### Desktop Grid Selection
+
+- The full-output Desktop grid skips rendering when its visual revision is unchanged.
+- During marquee movement, rectangle fills use clipped scanlines and directly write
+  premultiplied color over transparent pixels, avoiding per-channel alpha math for
+  the mostly transparent desktop background. Filename glyph buffers are reused
+  across cells within a frame to avoid per-file temporary allocations.
+
 ## Optimization Techniques
 
 ### 1. Batch GPU Commands
@@ -168,6 +176,35 @@ world.step(dt);
 ```
 
 Set `RUST_LOG=dock=trace,wgpu_api=debug` for detailed logging.
+
+## CPU Creep Monitor and Scoped Attribution
+
+Build and run with `cargo run --features cpu-profiler` to enable the optional
+10-second CPU profiler. It samples process CPU-time deltas against monotonic
+wall time, establishes a median baseline from the first six windows, and emits
+one warning after the median CPU level stays at least 35% (and at least one
+percentage point) above baseline for three windows. A single high-CPU interval
+does not trigger an alert. The warning includes the baseline, recent CPU level,
+short-term slope, and the scoped phases whose CPU share rose from baseline.
+
+`[CPU-PROFILE]` lines report process CPU, exclusive CPU time for instrumented
+phases, unscoped CPU, and event counts for DMA-BUF proxy creation and dock-cache
+rebuilds. Current scopes cover Wayland dispatch, domain/background updates,
+interaction/animation, application drawing, main-dock drawing, GPU texture
+render submission, DMA-BUF proxy creation, dock-cache refresh, and the event-loop
+poll. The `pipewire=[...]` field always reports acquisition, pixel packing/copy,
+RGBA conversion, frame publication, and frame delivery separately; conversion
+time only increases on conversion/cache-miss paths. Nested phase times are
+exclusive to avoid double-counting parents, including PipeWire conversion nested
+inside a frame getter.
+
+The monitor does not automatically attribute arbitrary functions. Process CPU
+includes worker threads, while the initial scoped phases are mostly on the main
+thread; therefore `unscoped` includes worker CPU and code without a scope. Add a
+`cpu_profiler::scope(Phase::...)` around additional regions to extend attribution.
+If an alert shows rising unscoped CPU or no rising scoped phase, use a sampling
+profiler such as `perf record -g` or the existing Tracy feature to locate
+uninstrumented functions. Compare runs with similar workloads.
 
 ## Performance Invariants
 

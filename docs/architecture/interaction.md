@@ -118,21 +118,122 @@ High-level semantic operations that abstract away implementation details:
 - **Physics operations**: Logical pixels (world coordinates)
 - **Physical positions**: Device pixels (for high-DPI accuracy)
 
-## Running-App Grid Interaction
+## Background Tray-App Grid Interaction
 
-The application-layer running-app grid has a separate Wayland layer surface and
-routes its pointer events independently of the main dock's icon hit-testing. It
-uses two rows: the collapsed 64-pixel block shows five app cells and a `<`
+The expandable background tray-app grid has a separate Wayland layer surface
+and routes its pointer events independently of the main dock's icon hit-testing.
+Its entries come from all registered StatusNotifier items, including `Passive`
+items, not from applications that happen to have open windows; only explicit
+`SystemServices` and `Hardware` categories are excluded, since some clients
+omit or use nonstandard categories, except that Steam is retained even if it
+reports an unexpected category. Steam can also be discovered by its D-Bus
+service name when the watcher registry omits it. The separate conventional tray
+panel is not rendered. The tray item's own icon pixels and stable key are used
+for rendering and slot reconciliation. The grid remains independent of the
+keyboard block's enabled setting. Its dashed outline stays visible when no
+eligible tray items are registered; only the icons disappear. The surface is
+unmapped while the dock itself is fully hidden.
+The grid also discovers a bounded set of known background clients by process
+name (Steam, qBittorrent, Transmission, Deluge, Fragments, KTorrent, and
+rTorrent) on a four-second worker scan. It resolves their installed desktop
+icons and merges them with registered tray apps, preferring the tray entry when
+the same app is present in both sources. Ordinary foreground/window processes
+are not added. Process-backed icons launch their desktop app on left click and
+use the shared app context menu on right click.
+It uses two rows: the collapsed 64-pixel block shows five item cells and a `<`
 control in the bottom row; expanding reveals a `>` control in the same bottom
 row and extends the content leftward to twice the width, revealing up to eleven
-arranged apps. Its border color, thickness, dash length, and dash gap are
+arranged items. Its border color, thickness, dash length, and dash gap are
 configured independently through `running_apps_block_*` settings. The fixed
 maximum-size surface keeps its compositor configuration stable, while its input
 region follows the visible block and the background remains transparent.
 Dragging an icon to an occupied cell swaps entries, while a drop on an empty
-app cell moves the icon there. A left click
-follows the dock's focus/minimize behavior, and a right click opens the shared
-application context menu after converting grid-local coordinates to the dock.
+item cell moves the icon there. A left click sends the item's StatusNotifier
+`Activate` action (or its context-menu action when the item is menu-only); a
+right click opens the shared tray context menu after converting grid-local
+coordinates to the dock. Apps that do not register a StatusNotifier item are
+not inferred from their processes or windows and will not appear here.
+Set `DOCK_TRAY_DEBUG=1` to log watcher discovery counts and whether the grid
+surface was mapped or which rendering stage failed; normal runs stay quiet.
+
+## Desktop-File Screen Grid
+
+The independent transparent bottom-layer surface scans visible regular files
+and directories directly inside `~/Desktop`, then lays out at most 260 entries
+in a 20×13 grid spanning the full output. Its dimensions and input region follow
+the output's logical size, while cells, icons, labels, drag thumbnails, and the
+context menu scale from a 480×270 reference layout. File icons are rendered
+larger than their compact two-line labels, with both sized to fit their cell.
+Desktop launchers use the `Icon=` value from their `[Desktop Entry]` section,
+resolving absolute icon files or XDG icon-theme names; common document, media,
+code, archive, package, and disk-image extensions use matching theme icons.
+Steam launchers with `steam_icon_<appid>` values resolve the matching game's
+cached icon first, preferring its icon artwork over library artwork.
+Filename labels and inline rename/create text support Russian Cyrillic letters
+in the compact bitmap font; other unsupported scripts retain the fallback glyph.
+Desktop-grid appearance is configurable with `desktop_grid_lines_enabled`,
+`desktop_grid_line_color`, `desktop_grid_line_alpha`, and
+`desktop_grid_icon_size`. Marquee and drag-destination rectangles use dashed
+borders configured by `desktop_grid_selection_border_color`,
+`desktop_grid_selection_border_alpha`, `desktop_grid_drop_border_color`,
+`desktop_grid_drop_border_alpha`, `desktop_grid_rectangle_border_thickness`,
+`desktop_grid_rectangle_dash_length`, and `desktop_grid_rectangle_dash_gap`.
+The marquee fill uses `desktop_grid_selection_fill_color` and
+`desktop_grid_selection_fill_alpha`. Border thickness, dash length, and dash
+gap are reference logical pixels and scale with the grid contents; color and
+fill opacity values use the range 0–255. Cell boundary lines are disabled by
+default, while selection and drag feedback remain visible. Enabled cell
+boundary lines are temporarily hidden during file or marquee drags, leaving
+the dashed drag-target or selection rectangle visible.
+The bottom layer keeps
+normal application windows above the desktop surface. Directory scanning and
+icon decoding run on a worker; pointer events use surface-local
+logical coordinates and are kept separate from dock hit-testing. Left-dragging
+an entry to an empty cell moves it, while dropping
+onto an occupied cell swaps the two entries. The path-to-cell index persists in
+`$XDG_CACHE_HOME/dock/desktop_grid_index.json` (using the default user cache
+directory when `XDG_CACHE_HOME` is unset); removed files are pruned and new
+files take the first free cell. Hidden entries are excluded. A single left click
+selects a file, and a second click on that same file within 400 ms opens it with
+`xdg-open`, honoring its configured XDG default application; dragging remains a
+separate gesture and does not open the file. The context menu uses a compact
+56×40 reference-pixel layout. A right click on a file offers `Open`, `Open with`,
+`Open folder`, `Rename`,
+and `Move to Trash` actions. Moving to Trash applies to every currently selected
+file when the menu target is selected; otherwise it applies to the clicked file.
+Each path is attempted independently through `gio trash` on the scanner worker.
+The chooser uses the XDG OpenURI portal (`OpenFile` with `ask=true`); the file
+menu requests on-demand keyboard focus before Rename and releases it when the
+menu is dismissed or another action is chosen. Rename input is handled by the
+focused grid surface and rendered inline beneath the target file's thumbnail,
+with a visible caret and entry underline. Press Enter to save or Escape to
+cancel; the filesystem operation runs on the scanner worker. Rename refuses
+invalid names and never overwrites
+an existing item. An empty-cell context menu offers `Open Desktop`, `New File`,
+`New Folder`, and `New Symlink`. The creation prompt is
+rendered in the clicked cell and uses the grid's on-demand keyboard focus; Enter
+creates the item and Escape cancels. New names must be single valid path
+components, and existing entries are never overwritten. A symlink prompt asks
+for its target path and names the link after the target's basename; relative
+targets are relative to the Desktop directory. New entries prefer the clicked
+cell when it is available, otherwise they use the first free cell. All creation
+operations run on the scanner worker. Paths are passed as process arguments or
+file descriptors, without shell expansion. Left-dragging from an empty cell draws a translucent selection box;
+files whose cell centers fall inside it are highlighted and remain selected
+after release. Clicking an empty cell clears the current selection. Dragging an
+item that is part of a multi-selection moves the selected items together while
+preserving their relative row and column offsets; dragging an unselected item
+moves only that item. If the translated group overlaps unselected files, those
+files move into the selected group's vacated cells. A group move that would
+place any selected item outside the grid is rejected without changing slots.
+During a drag, each selected item is outlined at its prospective destination
+cell, using the same row/column translation as the drop operation; outlines are
+shown only when the whole group remains within the grid. Pointer motion updates
+the preview even within the same cell. The dragged file's icon is rendered as a
+translucent thumbnail centered on the surface-local pointer coordinates, and
+disappears on release or leave. The selection rectangle and selected-cell
+highlights are drawn in the full-output grid surface using surface-local
+coordinates.
 
 ## Invariants
 

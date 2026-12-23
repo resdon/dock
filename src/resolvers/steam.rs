@@ -40,6 +40,12 @@ pub fn resolve_steam_game_details(
     Some((appid, game_name, icon_path))
 }
 
+/// Resolves a Steam launcher's icon identifier to its cached game artwork.
+pub(super) fn resolve_steam_icon_name(icon_name: &str) -> Option<PathBuf> {
+    let appid = steam_app_id_from_icon_name(icon_name)?;
+    find_steam_icon(&get_steam_roots(), appid)
+}
+
 // --- Internal Helpers ---
 
 fn get_steam_roots() -> Vec<PathBuf> {
@@ -136,6 +142,10 @@ fn find_appid_by_manifest(
     target_app: &str,
     window_title: &str,
 ) -> Option<String> {
+    if let Some(appid) = steam_app_id_from_icon_name(target_app) {
+        return Some(appid.to_string());
+    }
+
     let target_lower = target_app.to_lowercase();
     let title_lower = window_title.to_lowercase();
 
@@ -205,55 +215,143 @@ fn get_game_name_from_manifest(steam_roots: &[PathBuf], appid: &str) -> Option<S
 }
 
 fn find_steam_icon(steam_roots: &[PathBuf], appid: &str) -> Option<PathBuf> {
-    // Check library cache first
+    find_steam_icon_in_cache(steam_roots, appid).or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let theme_dirs = vec![
+            PathBuf::from(home).join(".local/share/icons/hicolor"),
+            PathBuf::from("/usr/share/icons/hicolor"),
+        ];
+        let target_icon_key = format!("steam_icon_{}", appid);
+
+        for theme_dir in theme_dirs {
+            if !theme_dir.exists() {
+                continue;
+            }
+            for entry in WalkDir::new(&theme_dir)
+                .max_depth(6)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&target_icon_key))
+                {
+                    return Some(path.to_path_buf());
+                }
+            }
+        }
+
+        None
+    })
+}
+
+fn steam_app_id_from_icon_name(icon_name: &str) -> Option<&str> {
+    let appid = icon_name.strip_prefix("steam_icon_")?;
+    (!appid.is_empty() && appid.bytes().all(|byte| byte.is_ascii_digit())).then_some(appid)
+}
+
+fn find_steam_icon_in_cache(steam_roots: &[PathBuf], appid: &str) -> Option<PathBuf> {
     for root in steam_roots {
         let cache_dir = root.join("appcache/librarycache");
-        if cache_dir.exists() {
-            if let Ok(entries) = fs::read_dir(&cache_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if let Some(file_name) = p.file_name().and_then(|n| n.to_str()) {
-                        let lower = file_name.to_lowercase();
-                        if lower.starts_with(appid)
-                            && (lower.contains("icon")
-                                || lower.contains("logo")
-                                || lower.contains("library"))
-                        {
-                            return Some(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Fallback: hicolor system theme
-    let home = std::env::var("HOME").unwrap_or_default();
-    let theme_dirs = vec![
-        PathBuf::from(home).join(".local/share/icons/hicolor"),
-        PathBuf::from("/usr/share/icons/hicolor"),
-    ];
-    let target_icon_key = format!("steam_icon_{}", appid);
-
-    for theme_dir in theme_dirs {
-        if !theme_dir.exists() {
+        let Ok(entries) = fs::read_dir(cache_dir) else {
             continue;
-        }
-        for entry in WalkDir::new(&theme_dir)
-            .max_depth(6)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.to_lowercase().contains(&target_icon_key) {
-                        return Some(path.to_path_buf());
-                    }
+        };
+        let mut candidates = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !path.is_file() {
+                    return None;
                 }
-            }
+                let file_name = path.file_name()?.to_str()?;
+                let priority = steam_cache_icon_priority(file_name, appid)?;
+                Some((priority, file_name.to_ascii_lowercase(), path))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        if let Some((_, _, path)) = candidates.into_iter().next() {
+            return Some(path);
         }
     }
 
     None
+}
+
+fn steam_cache_icon_priority(file_name: &str, appid: &str) -> Option<u8> {
+    let lower = file_name.to_ascii_lowercase();
+    let suffix = lower.strip_prefix(appid)?;
+    if !matches!(suffix.as_bytes().first(), Some(b'_' | b'-' | b'.')) {
+        return None;
+    }
+    if suffix.contains("icon") {
+        Some(0)
+    } else if suffix.contains("logo") {
+        Some(1)
+    } else if suffix.contains("library") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        find_appid_by_manifest, find_steam_icon, find_steam_icon_in_cache,
+        steam_app_id_from_icon_name,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_steam_root() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "dock-steam-icon-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn steam_icon_name_is_parsed_as_an_app_id() {
+        assert_eq!(
+            find_appid_by_manifest(&[], "steam_icon_730", ""),
+            Some("730".to_string())
+        );
+    }
+
+    #[test]
+    fn steam_icon_lookup_rejects_app_id_prefix_collisions() {
+        let root = temp_steam_root();
+        let cache_dir = root.join("appcache/librarycache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let wrong_game_icon = cache_dir.join("7300_icon.jpg");
+        fs::write(&wrong_game_icon, b"icon").unwrap();
+
+        assert_eq!(find_steam_icon_in_cache(&[root.clone()], "730"), None);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn steam_icon_name_resolves_exact_game_art_before_library_art() {
+        let root = temp_steam_root();
+        let cache_dir = root.join("appcache/librarycache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let library_art = cache_dir.join("730_library_600x900.jpg");
+        let game_icon = cache_dir.join("730_icon.jpg");
+        fs::write(&library_art, b"library art").unwrap();
+        fs::write(&game_icon, b"game icon").unwrap();
+
+        let appid = steam_app_id_from_icon_name("steam_icon_730").unwrap();
+        assert_eq!(find_steam_icon(&[root.clone()], appid), Some(game_icon));
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

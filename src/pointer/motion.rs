@@ -18,6 +18,9 @@ pub fn handle_motion_events(
     let mut layer_changed = false;
 
     for event in events {
+        if crate::app::screen_grid::is_screen_grid_surface(state, &event.surface) {
+            continue;
+        }
         let mut is_context_menu_surface = false;
         let mut is_window_list_surface = false;
         let mut is_hover_popup_surface = false;

@@ -120,6 +120,9 @@ pub fn handle_click_events(
         if crate::app::running_apps_block::is_running_apps_block_surface(state, &event.surface) {
             continue;
         }
+        if crate::app::screen_grid::is_screen_grid_surface(state, &event.surface) {
+            continue;
+        }
         match event.kind {
             PointerEventKind::Leave { .. } => {}
             PointerEventKind::Press { button, .. } => {

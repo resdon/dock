@@ -500,6 +500,9 @@ pub fn create_buffer_from_export(
     qh: &QueueHandle<AppState>,
     export_info: &DmabufExportInfo,
 ) -> Result<WlBuffer, Box<dyn std::error::Error>> {
+    let _cpu_scope = crate::services::cpu_profiler::scope(
+        crate::services::cpu_profiler::Phase::DmabufBufferCreate,
+    );
     let params = dmabuf_state
         .create_params(qh)
         .map_err(|e| format!("Failed to create dmabuf params: {}", e))?;
@@ -522,6 +525,9 @@ pub fn create_buffer_from_export(
         qh,
     );
 
+    crate::services::cpu_profiler::record_event(
+        crate::services::cpu_profiler::Event::DmabufBufferCreated,
+    );
     Ok(buffer)
 }
 

@@ -319,6 +319,7 @@ impl AppState {
         }
 
         if was_closed {
+            self.invalidate_dock_app_cache();
             if let Some(app_id) = closed_app_id.clone() {
                 if let Some(app) = self.system_registry.application_record(&app_id) {
                     if let Some(live) = self.applications.get_mut(&app_id) {

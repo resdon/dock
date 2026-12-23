@@ -1,22 +1,24 @@
-//! Running-application icon grid beside the keyboard-layout block.
+//! Background tray-application icon grid beside the keyboard-layout block.
 //!
-//! Shows running applications in a two-row, expandable grid. The independently
-//! anchored layer surface is unmapped when there are no running applications.
+//! Shows registered StatusNotifier items and detected background clients in a
+//! two-row, expandable grid.
+//! Its dashed outline stays visible while the dock is visible, even without tray items.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::{
     compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
 };
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{backend::ObjectId, Proxy, QueueHandle};
+use wayland_client::{Proxy, QueueHandle};
 
 use crate::config::DockConfig;
+use crate::models::{BackgroundApp, TrayActionKind, TrayIcon, TrayItem};
 use crate::state::AppState;
 use crate::types::{
-    DockInstance, RunningAppGridPress, RunningAppsBlockSurface, RUNNING_APP_GRID_CAPACITY,
+    DockInstance, RUNNING_APP_GRID_CAPACITY, RunningAppGridPress, RunningAppsBlockSurface,
 };
 
 /// Logical-pixel width of the collapsed running-app block.
@@ -34,26 +36,140 @@ const ICON_SIZE: f32 = 16.0;
 const GRID_PADDING: f32 = 4.0;
 const GRID_CELL_SIZE: f64 = 20.0;
 const DRAG_THRESHOLD_SQUARED: f64 = 36.0;
+const GRID_DEBUG_NO_ITEMS: u8 = 1;
+const GRID_DEBUG_HIDDEN: u8 = 2;
+const GRID_DEBUG_NO_RENDERER: u8 = 3;
+const GRID_DEBUG_NO_ADAPTER: u8 = 4;
+const GRID_DEBUG_TEXTURE_ACQUIRE_FAILED: u8 = 5;
+const GRID_DEBUG_RENDER_FAILED: u8 = 6;
+const GRID_DEBUG_EXPORT_FAILED: u8 = 7;
+const GRID_DEBUG_MAPPED: u8 = 8;
+static GRID_DEBUG_ENABLED: OnceLock<bool> = OnceLock::new();
+static LAST_GRID_DEBUG_STATE: AtomicU8 = AtomicU8::new(0);
 
-fn reconcile_grid_slots(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridDisplayState {
+    Hidden,
+    Empty,
+    Populated,
+}
+
+fn grid_display_state(item_count: usize, alpha: f32) -> GridDisplayState {
+    if alpha <= 0.0 {
+        GridDisplayState::Hidden
+    } else if item_count == 0 {
+        GridDisplayState::Empty
+    } else {
+        GridDisplayState::Populated
+    }
+}
+
+fn debug_grid_state(state: u8, message: impl FnOnce() -> String) {
+    if !*GRID_DEBUG_ENABLED.get_or_init(|| std::env::var_os("DOCK_TRAY_DEBUG").is_some()) {
+        return;
+    }
+    if LAST_GRID_DEBUG_STATE.swap(state, Ordering::Relaxed) != state {
+        eprintln!("[TRAY-DEBUG] grid {}", message());
+    }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|candidate| candidate.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn is_steam_item(item: &TrayItem) -> bool {
+    [
+        item.service_name.as_str(),
+        item.object_path.as_str(),
+        item.id.as_str(),
+        item.title.as_str(),
+    ]
+    .iter()
+    .any(|identity| contains_ascii_case_insensitive(identity, "steam"))
+}
+
+fn is_background_app_item(item: &TrayItem) -> bool {
+    is_steam_item(item) || !matches!(item.category.as_str(), "SystemServices" | "Hardware")
+}
+
+fn background_tray_item_keys<'a>(
+    tray_items: &'a [TrayItem],
+) -> impl Iterator<Item = &'a str> + Clone {
+    tray_items
+        .iter()
+        .filter(|item| is_background_app_item(item))
+        .map(|item| item.key.as_str())
+}
+
+fn process_app_has_tray_item(app: &BackgroundApp, tray_items: &[TrayItem]) -> bool {
+    let process_key = app.key.strip_prefix("process:").unwrap_or(&app.key);
+    tray_items.iter().any(|item| {
+        [
+            item.service_name.as_str(),
+            item.object_path.as_str(),
+            item.id.as_str(),
+            item.title.as_str(),
+            item.icon_name.as_str(),
+        ]
+        .iter()
+        .any(|identity| contains_ascii_case_insensitive(identity, process_key))
+    })
+}
+
+fn background_grid_item_keys<'a>(
+    tray_items: &'a [TrayItem],
+    background_apps: &'a [BackgroundApp],
+) -> impl Iterator<Item = &'a str> + Clone {
+    background_tray_item_keys(tray_items).chain(
+        background_apps
+            .iter()
+            .filter(|app| !process_app_has_tray_item(app, tray_items))
+            .map(|app| app.key.as_str()),
+    )
+}
+
+fn grid_item_icon<'a>(
+    item_key: &str,
+    tray_items: &'a [TrayItem],
+    background_apps: &'a [BackgroundApp],
+) -> Option<&'a TrayIcon> {
+    tray_items
+        .iter()
+        .find(|item| item.key == item_key)
+        .and_then(|item| item.icon.as_ref())
+        .or_else(|| {
+            background_apps
+                .iter()
+                .find(|app| app.key == item_key)
+                .and_then(|app| app.icon.as_ref())
+        })
+}
+
+fn reconcile_grid_slots<'a>(
     slots: &mut [Option<String>; GRID_CAPACITY],
-    apps_in_dock: &[String],
-    mut is_running: impl FnMut(&str) -> bool,
+    tray_item_keys: impl Iterator<Item = &'a str> + Clone,
 ) -> bool {
     let mut changed = false;
     for slot in slots.iter_mut() {
-        if slot.as_deref().is_some_and(|app_id| !is_running(app_id)) {
+        if slot
+            .as_deref()
+            .is_some_and(|key| !tray_item_keys.clone().any(|tray_key| tray_key == key))
+        {
             *slot = None;
             changed = true;
         }
     }
 
-    for app_id in apps_in_dock {
-        if !is_running(app_id) || slots.iter().flatten().any(|existing| existing == app_id) {
+    for tray_key in tray_item_keys {
+        if slots.iter().flatten().any(|existing| existing == tray_key) {
             continue;
         }
         if let Some(empty_slot) = slots.iter_mut().find(|slot| slot.is_none()) {
-            *empty_slot = Some(app_id.clone());
+            *empty_slot = Some(tray_key.to_owned());
             changed = true;
         } else {
             break;
@@ -153,14 +269,10 @@ fn expand_control_position(expanded: bool) -> (f32, f32) {
 }
 
 fn expand_toggle_label(expanded: bool) -> &'static str {
-    if expanded {
-        ">"
-    } else {
-        "<"
-    }
+    if expanded { ">" } else { "<" }
 }
 
-fn move_grid_app(
+fn move_grid_item(
     slots: &mut [Option<String>; GRID_CAPACITY],
     source_slot: usize,
     target_slot: usize,
@@ -302,52 +414,70 @@ fn update_grid_input_region(state: &AppState, dock_index: usize, expanded: bool)
     surface.commit();
 }
 
-fn activate_app(
-    state: &mut AppState,
-    app_id: &str,
-    running_by_app: &HashMap<String, Vec<ObjectId>>,
-) {
+fn activate_grid_item(state: &mut AppState, item_key: &str, x: i32, y: i32) {
+    if let Some(action) = state
+        .registered_tray_items
+        .iter()
+        .find(|item| item.key == item_key)
+        .map(|item| {
+            if item.item_is_menu {
+                TrayActionKind::ContextMenu
+            } else {
+                TrayActionKind::Activate
+            }
+        })
+    {
+        state.close_context_menu_now();
+        state.close_window_list_now();
+        let _ = state.send_tray_action_for_key(item_key, action, x, y);
+        state.needs_redraw = true;
+        return;
+    }
+
+    let Some(app_id) = state
+        .background_apps
+        .iter()
+        .find(|app| app.key == item_key)
+        .map(|app| app.app_id.clone())
+    else {
+        return;
+    };
     state.close_context_menu_now();
     state.close_window_list_now();
-    state.click_app_id = Some(app_id.to_owned());
-
-    let windows = crate::handlers::dock::get_windows_for_app(app_id, running_by_app);
-    if windows.is_empty() {
-        crate::handlers::dock::launch_app(app_id);
-        state.bounce_app_id = Some(app_id.to_owned());
-    } else if let Some(target) = windows
-        .iter()
-        .find(|window| {
-            state
-                .window_state(window)
-                .is_some_and(|window| window.focused)
-        })
-        .or_else(|| windows.first())
-    {
-        if state
-            .window_state(target)
-            .is_some_and(|window| window.focused)
-        {
-            if let Some(window) = state.window_handle(target) {
-                window.set_minimized();
-                state.minimize_app_id = Some(app_id.to_owned());
-            }
-        } else if let (Some(seat), Some(window)) =
-            (&state.wl_seat, state.window_handles.get(target).cloned())
-        {
-            window.activate(seat);
-        }
-    }
+    crate::handlers::dock::launch_app(&app_id);
     state.needs_redraw = true;
 }
 
-/// Route pointer events delivered to a running-app grid surface.
-pub fn handle_pointer_events(
-    state: &mut AppState,
-    events: &[PointerEvent],
-    apps_in_dock: &[String],
-    running_by_app: &HashMap<String, Vec<ObjectId>>,
-) -> bool {
+fn open_grid_context_menu(state: &mut AppState, item_key: &str, x: i32, y: i32) -> bool {
+    if state
+        .registered_tray_items
+        .iter()
+        .any(|item| item.key == item_key)
+    {
+        return crate::handlers::popup::open_tray_context_menu_for_key(state, item_key, x, y);
+    }
+
+    let Some(app_id) = state
+        .background_apps
+        .iter()
+        .find(|app| app.key == item_key)
+        .map(|app| app.app_id.clone())
+    else {
+        return false;
+    };
+    let running_by_app = state.take_running_by_app_cache();
+    let opened = crate::handlers::popup::open_context_menu_for_app(
+        state,
+        &app_id,
+        Some((x, y)),
+        &running_by_app,
+    );
+    state.put_running_by_app_back(running_by_app);
+    opened
+}
+
+/// Route pointer events delivered to a background tray-app grid surface.
+pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> bool {
     const BTN_LEFT: u32 = 272;
     const BTN_RIGHT: u32 = 273;
     let mut changed = false;
@@ -375,12 +505,12 @@ pub fn handle_pointer_events(
         state.interaction.pointer_position.x = dock_x as f64;
         state.interaction.pointer_position.y = dock_y as f64;
 
+        let tray_items = state.registered_tray_items.as_slice();
         if let Some(block) = state.docks[dock_index].running_apps_block_surface.as_mut() {
-            reconcile_grid_slots(&mut block.app_slots, apps_in_dock, |app_id| {
-                running_by_app
-                    .get(app_id)
-                    .is_some_and(|windows| !windows.is_empty())
-            });
+            reconcile_grid_slots(
+                &mut block.item_slots,
+                background_grid_item_keys(tray_items, &state.background_apps),
+            );
         }
 
         match event.kind {
@@ -404,11 +534,11 @@ pub fn handle_pointer_events(
                 let Some(slot) = slot_at_pointer else {
                     continue;
                 };
-                let Some(app_id) = block.app_slots[slot].clone() else {
+                let Some(item_key) = block.item_slots[slot].clone() else {
                     continue;
                 };
                 block.pressed_icon = Some(RunningAppGridPress {
-                    app_id,
+                    item_key,
                     source_slot: slot,
                     start_x: x,
                     start_y: y,
@@ -420,18 +550,13 @@ pub fn handle_pointer_events(
                 let Some(slot) = slot_at_pointer else {
                     continue;
                 };
-                let app_id = state.docks[dock_index]
+                let item_key = state.docks[dock_index]
                     .running_apps_block_surface
                     .as_ref()
-                    .and_then(|block| block.app_slots[slot].clone());
-                if let Some(app_id) = app_id {
+                    .and_then(|block| block.item_slots[slot].clone());
+                if let Some(item_key) = item_key {
                     let anchor = context_menu_anchor(state, dock_index, x, y);
-                    changed |= crate::handlers::popup::open_context_menu_for_app(
-                        state,
-                        &app_id,
-                        Some(anchor),
-                        running_by_app,
-                    );
+                    changed |= open_grid_context_menu(state, &item_key, anchor.0, anchor.1);
                 }
             }
             PointerEventKind::Motion { .. } => {
@@ -488,15 +613,19 @@ pub fn handle_pointer_events(
                             if let Some(block) =
                                 state.docks[dock_index].running_apps_block_surface.as_mut()
                             {
-                                changed |=
-                                    move_grid_app(&mut block.app_slots, press.source_slot, target);
+                                changed |= move_grid_item(
+                                    &mut block.item_slots,
+                                    press.source_slot,
+                                    target,
+                                );
                             }
                         }
                         if changed {
                             state.needs_redraw = true;
                         }
                     } else if slot_at_pointer == Some(press.source_slot) {
-                        activate_app(state, &press.app_id, running_by_app);
+                        let anchor = context_menu_anchor(state, dock_index, x, y);
+                        activate_grid_item(state, &press.item_key, anchor.0, anchor.1);
                         changed = true;
                     }
                 }
@@ -584,25 +713,34 @@ fn unmap_block(block: &mut RunningAppsBlockSurface) {
     }
 }
 
-fn append_app_icon(
+fn tray_icon_cache_key(item_key: &str) -> String {
+    format!("running-app-grid-tray:{item_key}")
+}
+
+fn append_grid_item_icon(
     renderer: &mut wgpu_api::Renderer,
     commands: &mut Vec<wgpu_api::DrawCommand>,
-    icon_cache: &HashMap<String, (Arc<[u8]>, u32)>,
-    app_id: &str,
+    tray_items: &[TrayItem],
+    background_apps: &[BackgroundApp],
+    item_key: &str,
     slot: usize,
     expanded: bool,
     alpha: f32,
+    refresh_cache: bool,
 ) {
     let Some((x, y)) = app_slot_position(slot, expanded) else {
         return;
     };
-    let Some((pixels, icon_size)) = icon_cache.get(app_id) else {
+    let Some(icon) = grid_item_icon(item_key, tray_items, background_apps) else {
         return;
     };
-    let cache_key = format!("running-app-grid:{app_id}:{icon_size}x{icon_size}");
-    let Some(texture) =
-        renderer.upload_texture_from_pixels_cached(&cache_key, pixels, *icon_size, *icon_size)
-    else {
+    let cache_key = tray_icon_cache_key(item_key);
+    let texture = if refresh_cache {
+        renderer.replace_cached_texture_from_pixels(&cache_key, &icon.rgba, icon.width, icon.height)
+    } else {
+        renderer.upload_texture_from_pixels_cached(&cache_key, &icon.rgba, icon.width, icon.height)
+    };
+    let Some(texture) = texture else {
         return;
     };
     commands.push(wgpu_api::DrawCommand::Image {
@@ -618,11 +756,14 @@ fn append_app_icon(
     });
 }
 
-/// Render running app icons in a two-row expandable grid, hiding it when no app has a window.
+/// Render registered tray items and supported background applications in the grid.
 ///
 /// # Coordinate Space
 /// Draw-command rectangles use logical pixels; the output buffer is scaled to
 /// the dock's physical pixel density before it is attached to the Wayland surface.
+///
+/// The grid does not infer entries from open windows. In addition to
+/// StatusNotifier items, it accepts a small set of process-discovered clients.
 ///
 /// # Ownership
 /// The dock instance owns the layer surface, while the renderer and DMA-BUF pool
@@ -630,9 +771,8 @@ fn append_app_icon(
 pub fn draw_running_apps_block(
     dock: &mut DockInstance,
     qh: &QueueHandle<AppState>,
-    apps_in_dock: &[String],
-    running_by_app: &HashMap<String, Vec<ObjectId>>,
-    icon_cache: &HashMap<String, (Arc<[u8]>, u32)>,
+    tray_items: &[TrayItem],
+    background_apps: &[BackgroundApp],
     alpha: f32,
     config: &DockConfig,
     mut gpu_context: Option<&mut wgpu_api::Renderer>,
@@ -642,45 +782,71 @@ pub fn draw_running_apps_block(
     let Some(block) = dock.running_apps_block_surface.as_mut() else {
         return;
     };
-    reconcile_grid_slots(&mut block.app_slots, apps_in_dock, |app_id| {
-        running_by_app
-            .get(app_id)
-            .is_some_and(|windows| !windows.is_empty())
-    });
+    reconcile_grid_slots(
+        &mut block.item_slots,
+        background_grid_item_keys(tray_items, background_apps),
+    );
     if block.pressed_icon.as_ref().is_some_and(|press| {
-        block.app_slots[press.source_slot].as_deref() != Some(press.app_id.as_str())
+        block.item_slots[press.source_slot].as_deref() != Some(press.item_key.as_str())
     }) {
         block.pressed_icon = None;
     }
     let alpha = alpha.clamp(0.0, 1.0);
-    let app_count = block.app_slots.iter().flatten().count();
+    let item_count = block.item_slots.iter().flatten().count();
     let expanded = block.expanded;
     let drag_visual = block
         .pressed_icon
         .as_ref()
         .filter(|press| press.dragging)
         .map(|press| (press.source_slot, press.target_slot));
-    let icon_sizes = std::array::from_fn(|index| {
-        block.app_slots[index]
+    let icon_dimensions = std::array::from_fn(|index| {
+        app_slot_cell(index, expanded)?;
+        block.item_slots[index]
             .as_ref()
-            .and_then(|app_id| icon_cache.get(app_id).map(|(_, size)| *size))
+            .and_then(|key| grid_item_icon(key, tray_items, background_apps))
+            .map(|icon| (icon.width, icon.height))
     });
+    let refresh_icon_cache = block.last_icon_dimensions != icon_dimensions;
 
-    if !config.dashed_block_enabled || app_count == 0 || alpha <= 0.0 {
-        unmap_block(block);
-        if app_count == 0 || !config.dashed_block_enabled {
-            block.last_app_ids = std::array::from_fn(|_| None);
-            block.last_icon_sizes = [None; GRID_CAPACITY];
-            block.last_drag_visual = None;
-            block.pressed_icon = None;
+    if let Some(renderer) = gpu_context.as_deref_mut() {
+        for old_key in block.last_item_keys.iter().flatten() {
+            if !block
+                .item_slots
+                .iter()
+                .flatten()
+                .any(|current_key| current_key == old_key)
+            {
+                renderer.remove_cached_texture(&tray_icon_cache_key(old_key));
+            }
         }
-        block.last_alpha = alpha;
-        return;
+    }
+
+    match grid_display_state(item_count, alpha) {
+        GridDisplayState::Hidden => {
+            unmap_block(block);
+            debug_grid_state(GRID_DEBUG_HIDDEN, || {
+                "unmapped: dock visibility alpha is zero".to_owned()
+            });
+            if item_count == 0 {
+                block.last_item_keys = std::array::from_fn(|_| None);
+                block.last_icon_dimensions = [None; GRID_CAPACITY];
+                block.last_drag_visual = None;
+                block.pressed_icon = None;
+            }
+            block.last_alpha = alpha;
+            return;
+        }
+        GridDisplayState::Empty => {
+            debug_grid_state(GRID_DEBUG_NO_ITEMS, || {
+                "rendering empty dashed outline: no background apps detected".to_owned()
+            });
+        }
+        GridDisplayState::Populated => {}
     }
 
     if block.mapped
-        && block.last_app_ids == block.app_slots
-        && block.last_icon_sizes == icon_sizes
+        && block.last_item_keys == block.item_slots
+        && block.last_icon_dimensions == icon_dimensions
         && block.last_drag_visual == drag_visual
         && block.last_expanded == expanded
         && block.last_alpha == alpha
@@ -689,6 +855,9 @@ pub fn draw_running_apps_block(
     }
 
     let Some(renderer) = gpu_context.as_deref_mut() else {
+        debug_grid_state(GRID_DEBUG_NO_RENDERER, || {
+            "not rendered: GPU renderer is unavailable".to_owned()
+        });
         return;
     };
     let scale = dock.scale_factor.max(0.25);
@@ -720,19 +889,21 @@ pub fn draw_running_apps_block(
     );
     append_expand_toggle(&mut commands, expanded, border_color);
 
-    for (slot, app_id) in block.app_slots.iter().enumerate() {
+    for (slot, item_key) in block.item_slots.iter().enumerate() {
         if drag_visual.is_some_and(|(source, target)| slot == source || target == Some(slot)) {
             continue;
         }
-        if let Some(app_id) = app_id {
-            append_app_icon(
+        if let Some(item_key) = item_key {
+            append_grid_item_icon(
                 renderer,
                 &mut commands,
-                icon_cache,
-                app_id,
+                tray_items,
+                background_apps,
+                item_key,
                 slot,
                 expanded,
                 alpha,
+                refresh_icon_cache,
             );
         }
     }
@@ -746,53 +917,70 @@ pub fn draw_running_apps_block(
                 stroke: None,
                 stroke_width: 0.0,
             });
-            if let Some(app_id) = block.app_slots[source].as_deref() {
-                append_app_icon(
+            if let Some(item_key) = block.item_slots[source].as_deref() {
+                append_grid_item_icon(
                     renderer,
                     &mut commands,
-                    icon_cache,
-                    app_id,
+                    tray_items,
+                    background_apps,
+                    item_key,
                     target,
                     expanded,
                     alpha * 0.8,
+                    refresh_icon_cache,
                 );
             }
         }
     }
 
     let Some((adapter, device)) = renderer.adapter().zip(renderer.device()) else {
+        debug_grid_state(GRID_DEBUG_NO_ADAPTER, || {
+            "not rendered: GPU adapter or device is unavailable".to_owned()
+        });
         return;
     };
-    let Ok((texture, export_info, slot_handle)) = dmabuf_pool.acquire_texture(
+    let (texture, export_info, slot_handle) = match dmabuf_pool.acquire_texture(
         adapter,
         device,
         qh,
         dmabuf_state,
         physical_width,
         physical_height,
-    ) else {
-        return;
+    ) {
+        Ok(texture) => texture,
+        Err(error) => {
+            debug_grid_state(GRID_DEBUG_TEXTURE_ACQUIRE_FAILED, || {
+                format!("not rendered: DMA-BUF texture acquisition failed: {error:?}")
+            });
+            return;
+        }
     };
-    if renderer
-        .render_to_texture(
-            &texture,
-            physical_width,
-            physical_height,
-            scale as f32,
-            &commands,
-        )
-        .is_err()
-    {
+    if let Err(error) = renderer.render_to_texture(
+        &texture,
+        physical_width,
+        physical_height,
+        scale as f32,
+        &commands,
+    ) {
+        debug_grid_state(GRID_DEBUG_RENDER_FAILED, || {
+            format!("not rendered: GPU command rendering failed: {error:?}")
+        });
         return;
     }
-    let Ok(wl_buffer) = crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+    let wl_buffer = match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
         dmabuf_pool,
         slot_handle,
         dmabuf_state,
         qh,
         &export_info,
-    ) else {
-        return;
+    ) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            debug_grid_state(GRID_DEBUG_EXPORT_FAILED, || {
+                format!("not rendered: Wayland DMA-BUF export failed: {error:?}")
+            });
+            return;
+        }
     };
     match slot_handle {
         Some((key, index)) => dmabuf_pool.set_buffer_id(key, index, wl_buffer.id()),
@@ -811,43 +999,160 @@ pub fn draw_running_apps_block(
         .wl_surface()
         .damage_buffer(0, 0, physical_width as i32, physical_height as i32);
     block.surface.wl_surface().commit();
-    block.last_app_ids = block.app_slots.clone();
-    block.last_icon_sizes = icon_sizes;
+    block.last_item_keys = block.item_slots.clone();
+    block.last_icon_dimensions = icon_dimensions;
     block.last_drag_visual = drag_visual;
     block.last_expanded = expanded;
     block.last_alpha = alpha;
     block.mapped = true;
+    debug_grid_state(GRID_DEBUG_MAPPED, || {
+        format!(
+            "mapped with {item_count} item(s) at {physical_width}x{physical_height} physical pixels"
+        )
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        app_slot_position, expand_control_position, expand_toggle_label, grid_target_at,
-        move_grid_app, reconcile_grid_slots, GridTarget, COLLAPSED_APP_CAPACITY, GRID_CAPACITY,
+        COLLAPSED_APP_CAPACITY, GRID_CAPACITY, GridDisplayState, GridTarget, app_slot_position,
+        background_grid_item_keys, background_tray_item_keys, expand_control_position,
+        expand_toggle_label, grid_display_state, grid_target_at, move_grid_item,
+        reconcile_grid_slots,
     };
+    use crate::models::{BackgroundApp, TrayItem, TrayStatus};
 
     fn empty_slots() -> [Option<String>; GRID_CAPACITY] {
         std::array::from_fn(|_| None)
     }
 
-    #[test]
-    fn grid_slots_only_include_apps_with_windows() {
-        let apps = vec!["pinned".into(), "running".into(), "other".into()];
-        let mut slots = empty_slots();
-        reconcile_grid_slots(&mut slots, &apps, |app| app == "running");
+    fn tray_item(key: &str, category: &str) -> TrayItem {
+        TrayItem {
+            key: key.into(),
+            service_name: format!("{key}.service"),
+            object_path: format!("/{key}"),
+            interface_name: "org.freedesktop.StatusNotifierItem".into(),
+            id: key.into(),
+            title: key.into(),
+            category: category.into(),
+            status: TrayStatus::Active,
+            icon_name: String::new(),
+            icon_theme_path: None,
+            icon: None,
+            tooltip: String::new(),
+            item_is_menu: false,
+            menu_path: None,
+        }
+    }
 
-        assert_eq!(slots[0].as_deref(), Some("running"));
-        assert!(slots[1..].iter().all(Option::is_none));
+    fn background_app(key: &str, app_id: &str) -> BackgroundApp {
+        BackgroundApp {
+            key: key.into(),
+            app_id: app_id.into(),
+            name: key.into(),
+            icon: None,
+        }
     }
 
     #[test]
-    fn grid_slots_preserve_user_order_and_fill_new_running_apps() {
-        let apps = vec!["first".into(), "second".into(), "third".into()];
+    fn grid_slots_show_tray_registered_apps_not_open_window_apps() {
+        let tray_items = [
+            tray_item("steam", "ApplicationStatus"),
+            tray_item("qbittorrent", "ApplicationStatus"),
+            tray_item("chat", "Communications"),
+            tray_item("network", "SystemServices"),
+        ];
+        let mut slots = empty_slots();
+        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
+
+        assert_eq!(slots[0].as_deref(), Some("steam"));
+        assert_eq!(slots[1].as_deref(), Some("qbittorrent"));
+        assert_eq!(slots[2].as_deref(), Some("chat"));
+        assert!(
+            slots
+                .iter()
+                .flatten()
+                .all(|key| key != "network" && key != "firefox")
+        );
+    }
+
+    #[test]
+    fn grid_slots_merge_detected_background_apps_and_suppress_registered_duplicates() {
+        let tray_items = [tray_item("Steam Client", "Hardware")];
+        let background_apps = [
+            background_app("process:steam", "steam"),
+            background_app("process:qbittorrent", "org.qbittorrent.qBittorrent"),
+        ];
+        let mut slots = empty_slots();
+        reconcile_grid_slots(
+            &mut slots,
+            background_grid_item_keys(&tray_items, &background_apps),
+        );
+
+        assert_eq!(slots[0].as_deref(), Some("Steam Client"));
+        assert_eq!(slots[1].as_deref(), Some("process:qbittorrent"));
+        assert_eq!(slots.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn empty_grid_outline_remains_visible_until_the_dock_hides() {
+        assert_eq!(grid_display_state(0, 1.0), GridDisplayState::Empty);
+        assert_eq!(grid_display_state(2, 1.0), GridDisplayState::Populated);
+        assert_eq!(grid_display_state(0, 0.0), GridDisplayState::Hidden);
+        assert_eq!(grid_display_state(2, 0.0), GridDisplayState::Hidden);
+    }
+
+    #[test]
+    fn grid_slots_include_passive_registered_background_apps() {
+        let mut steam = tray_item("steam", "ApplicationStatus");
+        steam.status = TrayStatus::Passive;
+        let tray_items = [steam];
+        let mut slots = empty_slots();
+
+        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
+
+        assert_eq!(slots[0].as_deref(), Some("steam"));
+    }
+
+    #[test]
+    fn grid_slots_accept_unspecified_categories_but_exclude_system_indicators() {
+        let tray_items = [
+            tray_item("steam", ""),
+            tray_item("torrent", "Other"),
+            tray_item("network", "SystemServices"),
+            tray_item("battery", "Hardware"),
+        ];
+        let mut slots = empty_slots();
+        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
+
+        assert_eq!(slots[0].as_deref(), Some("steam"));
+        assert_eq!(slots[1].as_deref(), Some("torrent"));
+        assert!(
+            slots
+                .iter()
+                .flatten()
+                .all(|key| key != "network" && key != "battery")
+        );
+    }
+
+    #[test]
+    fn grid_includes_steam_even_if_its_category_looks_like_hardware() {
+        let steam = tray_item("Steam Client", "Hardware");
+        let mut slots = empty_slots();
+
+        reconcile_grid_slots(&mut slots, background_tray_item_keys(&[steam]));
+
+        assert_eq!(slots[0].as_deref(), Some("Steam Client"));
+    }
+
+    #[test]
+    fn grid_slots_preserve_user_order_and_fill_new_tray_items() {
+        let tray_apps = vec!["first".to_owned(), "second".to_owned(), "third".to_owned()];
         let mut slots = empty_slots();
         slots[0] = Some("second".into());
         slots[1] = Some("first".into());
 
-        reconcile_grid_slots(&mut slots, &apps, |_| true);
+        reconcile_grid_slots(&mut slots, tray_apps.iter().map(String::as_str));
 
         assert_eq!(slots[0].as_deref(), Some("second"));
         assert_eq!(slots[1].as_deref(), Some("first"));
@@ -855,21 +1160,21 @@ mod tests {
     }
 
     #[test]
-    fn grid_slots_remove_stopped_apps_and_cap_at_eleven_unique_apps() {
-        let mut apps: Vec<String> = (0..12).map(|index| format!("app-{index}")).collect();
-        apps.push("app-0".into());
+    fn grid_slots_remove_unregistered_tray_items_and_cap_at_eleven_unique_items() {
+        let mut tray_apps: Vec<String> = (0..12).map(|index| format!("tray-{index}")).collect();
+        tray_apps.push("tray-0".into());
         let mut slots = empty_slots();
-        reconcile_grid_slots(&mut slots, &apps, |_| true);
+        reconcile_grid_slots(&mut slots, tray_apps.iter().map(String::as_str));
 
-        assert_eq!(slots[10].as_deref(), Some("app-10"));
-        assert!(slots.iter().flatten().all(|app| app != "app-11"));
+        assert_eq!(slots[10].as_deref(), Some("tray-10"));
+        assert!(slots.iter().flatten().all(|key| key != "tray-11"));
 
-        let still_running = ["app-0", "app-2", "app-3"];
-        reconcile_grid_slots(&mut slots, &apps, |app| still_running.contains(&app));
+        let still_registered = ["tray-0", "tray-2", "tray-3"];
+        reconcile_grid_slots(&mut slots, still_registered.iter().copied());
 
-        assert_eq!(slots[0].as_deref(), Some("app-0"));
-        assert_eq!(slots[2].as_deref(), Some("app-2"));
-        assert_eq!(slots[3].as_deref(), Some("app-3"));
+        assert_eq!(slots[0].as_deref(), Some("tray-0"));
+        assert_eq!(slots[2].as_deref(), Some("tray-2"));
+        assert_eq!(slots[3].as_deref(), Some("tray-3"));
         assert_eq!(slots[1], None);
         assert!(slots[4..].iter().all(Option::is_none));
     }
@@ -881,7 +1186,7 @@ mod tests {
 
         let mut slots = empty_slots();
         slots[0] = Some("first".into());
-        assert!(move_grid_app(&mut slots, 0, 9));
+        assert!(move_grid_item(&mut slots, 0, 9));
         assert_eq!(slots[0], None);
         assert_eq!(slots.get(9).and_then(|slot| slot.as_deref()), Some("first"));
     }
@@ -935,13 +1240,13 @@ mod tests {
         slots[0] = Some("first".into());
         slots[1] = Some("second".into());
 
-        assert!(move_grid_app(&mut slots, 0, 1));
+        assert!(move_grid_item(&mut slots, 0, 1));
         assert_eq!(slots[0].as_deref(), Some("second"));
         assert_eq!(slots[1].as_deref(), Some("first"));
 
-        assert!(move_grid_app(&mut slots, 1, 4));
+        assert!(move_grid_item(&mut slots, 1, 4));
         assert_eq!(slots[1], None);
         assert_eq!(slots[4].as_deref(), Some("first"));
-        assert!(!move_grid_app(&mut slots, 4, 4));
+        assert!(!move_grid_item(&mut slots, 4, 4));
     }
 }

@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod audio_player_bar;
 pub mod audio_popup;
+pub mod background_app_monitor;
 pub mod bluetooth;
 pub mod bluetooth_popup;
 pub mod context_menu;
@@ -26,5 +27,7 @@ pub mod system_bar;
 
 pub mod dashed_block;
 pub mod date_time_block;
+pub mod desktop_files;
 pub mod running_apps_block;
+pub mod screen_grid;
 pub mod side_bars;

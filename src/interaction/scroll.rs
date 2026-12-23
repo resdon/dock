@@ -30,6 +30,9 @@ pub fn handle_scroll_events(
         if crate::app::running_apps_block::is_running_apps_block_surface(state, &event.surface) {
             continue;
         }
+        if crate::app::screen_grid::is_screen_grid_surface(state, &event.surface) {
+            continue;
+        }
         if let PointerEventKind::Axis {
             vertical,
             horizontal,

@@ -326,11 +326,12 @@ impl KeyboardHandler for AppState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
-        _surface: &wayland_client::protocol::wl_surface::WlSurface,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
         _serial: u32,
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        crate::app::desktop_files::handle_keyboard_focus(self, surface, true);
     }
 
     fn leave(
@@ -338,9 +339,10 @@ impl KeyboardHandler for AppState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
-        _surface: &wayland_client::protocol::wl_surface::WlSurface,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
         _serial: u32,
     ) {
+        crate::app::desktop_files::handle_keyboard_focus(self, surface, false);
     }
 
     fn press_key(
@@ -349,8 +351,9 @@ impl KeyboardHandler for AppState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        crate::app::desktop_files::handle_keyboard_event(self, &event);
     }
 
     fn repeat_key(
@@ -359,8 +362,9 @@ impl KeyboardHandler for AppState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        crate::app::desktop_files::handle_keyboard_event(self, &event);
     }
 
     fn release_key(

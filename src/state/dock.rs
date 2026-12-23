@@ -419,8 +419,7 @@ impl AppState {
     /// Reposition the date/time block layer surface when the dock's width changes.
     ///
     /// The date/time block is anchored to BOTTOM|RIGHT (for bottom dock), so we
-    /// recalculate the right margin to keep it immediately beside the dock's
-    /// right edge.
+    /// recalculate the right margin to keep it beside the dock.
     pub fn sync_date_time_block_position(&mut self) {
         let config = &self.config;
         let gap = config.date_time_block_gap_from_dock as i32;

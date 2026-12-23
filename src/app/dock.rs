@@ -91,6 +91,9 @@ pub fn draw_main_dock(
     minimize_app_id: Option<&String>,
     config: &crate::config::DockConfig,
 ) {
+    let _cpu_scope = crate::services::cpu_profiler::scope(
+        crate::services::cpu_profiler::Phase::MainDockDraw,
+    );
     let dock_height: u32 = frame.dock_height;
     let dock_scale = dock.scale_factor;
     let phys_width = frame.phys_width;
@@ -718,6 +721,9 @@ pub fn draw_main_dock(
             match dmabuf_pool.acquire_texture(adapter, device, qh, dmabuf_state, phys_width, phys_height) {
                 Ok((texture, export_info, slot_handle)) => {
                     // Track the buffer ID for release tracking
+                    let _render_cpu = crate::services::cpu_profiler::scope(
+                        crate::services::cpu_profiler::Phase::WgpuTextureRender,
+                    );
                     if gpu_renderer.render_to_texture(&texture, phys_width, phys_height, 1.0, &draw_commands).is_err() {
                         tracing::warn!("GPU render_to_texture (pooled) failed");
                         false

@@ -20,6 +20,7 @@ Covers: **zbus**, **zvariant**, **sysinfo**, **libc**, **serde**, **serde_json**
 
 zbus provides D-Bus client and server functionality. Dock uses it for:
 - Communicating with the ScreenCast portal for screen capture
+- Requesting an XDG OpenURI portal app chooser for Desktop-grid files
 - System service integration (network, Bluetooth, power)
 - Exposing Dock's own D-Bus interface for external control
 
@@ -33,6 +34,7 @@ zbus provides D-Bus client and server functionality. Dock uses it for:
 #### Usage in Dock
 
 - **ScreenCast portal**: Proxy to `org.freedesktop.portal.Desktop` for screen capture.
+- **OpenURI portal**: `OpenFile` with `ask=true` lets the desktop choose an application for a local file; Dock passes the file descriptor rather than constructing a `file://` URI.
 - **System services**: Proxies for network, Bluetooth, and power management.
 - **Dock interface**: Exported D-Bus service for external control.
 

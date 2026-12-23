@@ -167,6 +167,8 @@ pub struct AppState {
     pub last_process_scan: std::time::Instant,
     pub current_output: Option<WlOutput>,
     pub docks: Vec<DockInstance>,
+    /// Desktop files, saved cell positions, and input state for the screen grid.
+    pub desktop_file_grid: crate::app::desktop_files::DesktopFileGrid,
 
     /// Cached dock app ordering and running-window grouping to avoid per-frame
     /// rebuilds in the main loop. Invalidated on pinned/window state changes.
@@ -202,6 +204,8 @@ pub struct AppState {
     // App Integrations & DBus Badges
     pub badges: HashMap<String, BadgeUpdate>,
     pub tray_items: Vec<crate::models::TrayItem>,
+    pub registered_tray_items: Vec<crate::models::TrayItem>,
+    pub background_apps: Vec<crate::models::BackgroundApp>,
     pub tray_action_tx: tokio::sync::mpsc::UnboundedSender<crate::models::TrayAction>,
     pub system_bar: crate::models::SystemBarSnapshot,
     pub audio_snapshot: crate::models::AudioSnapshot,
@@ -286,6 +290,12 @@ impl AppState {
     }
 
     pub fn refresh_dock_app_cache(&mut self) {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::DockCacheRefresh,
+        );
+        crate::services::cpu_profiler::record_event(
+            crate::services::cpu_profiler::Event::DockCacheRebuilt,
+        );
         self.cached_apps_in_dock = Some(self.compute_apps_in_dock_uncached());
         self.cached_running_by_app = Some(self.compute_running_by_app_uncached());
     }
@@ -347,19 +357,19 @@ impl AppState {
     }
 
     pub fn apply_tray_snapshot(&mut self, snapshot: crate::models::TraySnapshot) -> bool {
-        let changed = self.tray_items.len() != snapshot.items.len()
-            || self
-                .tray_items
-                .iter()
-                .zip(snapshot.items.iter())
-                .any(|(a, b)| {
+        let lists_differ = |current: &[crate::models::TrayItem], next: &[crate::models::TrayItem]| {
+            current.len() != next.len()
+                || current.iter().zip(next.iter()).any(|(a, b)| {
                     a.key != b.key
                         || a.service_name != b.service_name
                         || a.object_path != b.object_path
                         || a.interface_name != b.interface_name
+                        || a.id != b.id
                         || a.title != b.title
+                        || a.category != b.category
                         || a.status != b.status
                         || a.icon_name != b.icon_name
+                        || a.icon_theme_path != b.icon_theme_path
                         || a.tooltip != b.tooltip
                         || a.item_is_menu != b.item_is_menu
                         || a.menu_path != b.menu_path
@@ -369,12 +379,54 @@ impl AppState {
                             != b.icon
                                 .as_ref()
                                 .map(|i| (i.width, i.height, i.rgba.as_slice()))
-                });
+                })
+        };
+        let changed = lists_differ(&self.tray_items, &snapshot.items)
+            || lists_differ(&self.registered_tray_items, &snapshot.registered_items);
 
         self.tray_items = snapshot.items;
+        self.registered_tray_items = snapshot.registered_items;
         if changed {
             for dock in &mut self.docks {
                 dock.status_strip_rendered = false;
+                if let Some(block) = dock.running_apps_block_surface.as_mut() {
+                    // A key can retain its identity while the tray client updates its icon.
+                    // Force a redraw and texture refresh from the new snapshot pixels.
+                    block.last_icon_dimensions =
+                        [None; crate::types::RUNNING_APP_GRID_CAPACITY];
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn apply_background_apps(
+        &mut self,
+        apps: Vec<crate::models::BackgroundApp>,
+    ) -> bool {
+        let changed = self.background_apps.len() != apps.len()
+            || self
+                .background_apps
+                .iter()
+                .zip(&apps)
+                .any(|(current, next)| {
+                    current.key != next.key
+                        || current.app_id != next.app_id
+                        || current.name != next.name
+                        || current.icon.as_ref().map(|icon| {
+                            (icon.width, icon.height, icon.rgba.as_slice())
+                        }) != next.icon.as_ref().map(|icon| {
+                            (icon.width, icon.height, icon.rgba.as_slice())
+                        })
+                });
+
+        self.background_apps = apps;
+        if changed {
+            for dock in &mut self.docks {
+                if let Some(block) = dock.running_apps_block_surface.as_mut() {
+                    block.last_icon_dimensions =
+                        [None; crate::types::RUNNING_APP_GRID_CAPACITY];
+                }
             }
         }
         changed
@@ -504,10 +556,26 @@ impl AppState {
         x: i32,
         y: i32,
     ) -> bool {
-        let Some(index) = self.tray_items.iter().position(|item| item.key == key) else {
+        let Some(item) = self
+            .registered_tray_items
+            .iter()
+            .find(|item| item.key == key)
+            .or_else(|| self.tray_items.iter().find(|item| item.key == key))
+        else {
             return false;
         };
-        self.send_tray_action(index, kind, x, y)
+        self.tray_action_tx
+            .send(crate::models::TrayAction {
+                key: item.key.clone(),
+                service_name: item.service_name.clone(),
+                object_path: item.object_path.clone(),
+                interface_name: item.interface_name.clone(),
+                menu_path: item.menu_path.clone(),
+                kind,
+                x,
+                y,
+            })
+            .is_ok()
     }
 
     fn widget_button_at_surface(&self, surface: &WlSurface, x: f64, y: f64, index: usize) -> bool {

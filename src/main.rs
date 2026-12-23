@@ -20,9 +20,8 @@ use std::sync::Arc;
 /// 4. Background monitor task for dynamic window detection
 /// 5. Main event loop (~60 FPS)
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize tracing so that tracing::info!, tracing::warn!, etc. produce output.
-    // Can be overridden by RUST_LOG env var (e.g., RUST_LOG=info ./target/release/dock).
-    library::error::init_tracing("dock=info,wgpu_api=warn");
+    // Keep normal startup quiet; RUST_LOG can opt into additional diagnostics.
+    library::error::init_tracing("warn");
 
     // DHAT heap profiler — only active when built with `--features dhat-heap`.
     // **FIX (v1.5.5)**: Added DHAT profiler for allocation pattern analysis.
@@ -60,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bluetooth_rx,
         rclone_rx,
         process_rx,
+        background_apps_rx,
     } = context;
 
     // Keep the tokio runtime for GPU init, PipeWire and other async tasks
@@ -173,8 +173,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Resource monitor: prints CPU, RAM, VRAM, FPS usage every 2 seconds
-    library::services::resource_monitor::start_resource_monitor();
+    // Keep the legacy resource monitor available only when explicitly requested.
+    let resource_monitor_enabled = std::env::var_os("DOCK_RESOURCE_DEBUG").is_some();
+    if resource_monitor_enabled {
+        library::services::resource_monitor::start_resource_monitor();
+    }
+    library::services::cpu_profiler::start();
 
     // FIX (v1.5.5): Frame scheduler enforces 75 FPS animation limit and eliminates
     // unnecessary redraws by tracking whether visual content actually changed.
@@ -182,11 +186,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- MAIN EVENT LOOP ---
     loop {
+        let screen_grid_revision_before_dispatch = state.desktop_file_grid.revision;
         // 1. INPUT: Dispatch Wayland socket events from event queue
         #[cfg(feature = "tracy")]
         let _zone_wayland = tracy_client::span!("Wayland Events");
-        if let Err(_e) = event_queue.dispatch_pending(&mut state) {
-            break;
+        {
+            let _cpu_scope = library::services::cpu_profiler::scope(
+                library::services::cpu_profiler::Phase::WaylandDispatch,
+            );
+            if let Err(_e) = event_queue.dispatch_pending(&mut state) {
+                break;
+            }
+        }
+        if state.desktop_file_grid.revision != screen_grid_revision_before_dispatch {
+            state.needs_redraw = true;
+            frame_scheduler.mark_content_changed();
         }
 
         // 2. DOMAIN EVENTS: consume the queued listener events through the
@@ -194,9 +208,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // resolver -> registry pipeline.
         #[cfg(feature = "tracy")]
         let _zone_domain = tracy_client::span!("Domain Events");
-        if state.process_pending_events() {
-            state.needs_redraw = true;
-            frame_scheduler.mark_content_changed();
+        {
+            let _cpu_scope = library::services::cpu_profiler::scope(
+                library::services::cpu_profiler::Phase::DomainEvents,
+            );
+            if state.process_pending_events() {
+                state.needs_redraw = true;
+                frame_scheduler.mark_content_changed();
+            }
         }
         // If a Wayland/configure/domain event already requested a complete
         // frame, a simultaneous status update must not downgrade it to a
@@ -208,9 +227,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.interaction.is_pointer_near = is_near;
 
         // 4. STATE UPDATE: Drain background channels (Icons & DBus) & update flags
+        let background_updates_cpu = library::services::cpu_profiler::scope(
+            library::services::cpu_profiler::Phase::BackgroundUpdates,
+        );
         let mut state_changed = false;
         let mut status_sidebars_only = false;
         if state.process_loaded_icons() {
+            state_changed = true;
+        }
+        if state.desktop_file_grid.poll_updates() {
             state_changed = true;
         }
 
@@ -224,6 +249,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while let Ok(snapshot) = tray_rx.try_recv() {
             if state.apply_tray_snapshot(snapshot) {
                 status_sidebars_only = true;
+            }
+        }
+
+        let mut latest_background_apps = None;
+        while let Ok(snapshot) = background_apps_rx.try_recv() {
+            latest_background_apps = Some(snapshot);
+        }
+        if let Some(snapshot) = latest_background_apps {
+            if state.apply_background_apps(snapshot) {
+                state_changed = true;
             }
         }
 
@@ -320,6 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.process_page = state.process_page.min(page_count.saturating_sub(1));
             }
         }
+        drop(background_updates_cpu);
 
         if state_changed || status_sidebars_only {
             state.needs_redraw = true;
@@ -335,6 +371,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // then each animation clock is advanced exactly once.  Advancing fades
         // before interaction used to leave a newly-started fade waiting for the
         // next polling cycle and could make popups appear frozen.
+        let interaction_animation_cpu = library::services::cpu_profiler::scope(
+            library::services::cpu_profiler::Phase::InteractionAndAnimation,
+        );
         #[cfg(feature = "tracy")]
         let _zone_animation = tracy_client::span!("Animation Update");
         state.update_focus_timer();
@@ -406,11 +445,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             0
         };
 
-        let proximity_changed = library::interaction::update(
-            &mut state,
-            scale_factor,
-            (dock_height, box_size, spacing, start_offset_x),
-        );
+        let proximity_changed = {
+            let _cpu_scope = library::services::cpu_profiler::scope(
+                library::services::cpu_profiler::Phase::InteractionUpdate,
+            );
+            library::interaction::update(
+                &mut state,
+                scale_factor,
+                (dock_height, box_size, spacing, start_offset_x),
+            )
+        };
 
         if proximity_changed {
             // **FIX (v1.5.5)**: Only set needs_redraw for hover state changes
@@ -477,6 +521,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || state.click_app_id.is_some()
             || state.minimize_app_id.is_some();
         frame_scheduler.set_animations_active(animations_active);
+        drop(interaction_animation_cpu);
 
         // 6. RENDER: Pass visual snapshot to render functions.
         // The first committed buffer is mandatory for every configured surface;
@@ -529,7 +574,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // the render loop from spinning at ~9,440 FPS. The flag was only
             // ever set to true, never cleared, so once set it stayed true forever.
             state.needs_redraw = false;
-            library::services::resource_monitor::increment_frame_counter();
+            if resource_monitor_enabled {
+                library::services::resource_monitor::increment_frame_counter();
+            }
             let _ = state.connection.flush();
         }
 
@@ -537,6 +584,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // animation frame.  When idle, sleep longer to reduce CPU usage.
         // FIX (v1.5.5): Use frame scheduler to compute the optimal poll timeout.
         // This replaces the fixed 8ms timeout that allowed ~125 FPS spinning.
+        let _poll_cpu = library::services::cpu_profiler::scope(
+            library::services::cpu_profiler::Phase::Poll,
+        );
         #[cfg(feature = "tracy")]
         let _zone_poll = tracy_client::span!("Poll");
         let waiting_for_layer_configure =

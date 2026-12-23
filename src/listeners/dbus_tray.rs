@@ -251,6 +251,13 @@ pub async fn start_status_notifier_listener(
         }
     }
 
+    if std::env::var_os("DOCK_TRAY_DEBUG").is_some() {
+        eprintln!(
+            "[TRAY-DEBUG] watcher ready: local={using_local_watcher}, freedesktop_owner={fdo_owner}, kde_owner={kde_owner}, watcher_proxies={}",
+            watchers.len()
+        );
+    }
+
     let host_name = format!("org.freedesktop.StatusNotifierHost-{}", std::process::id());
     for watcher in &watchers {
         if let Err(_e) = watcher
@@ -317,9 +324,7 @@ async fn refresh_all_items(
         }
     }
 
-    if std::env::var_os("DOCK_TRAY_DEBUG").is_some() {
-        // Debug: sort and print registered refs
-    }
+    let registered_count = registered.len();
 
     let mut next = HashMap::with_capacity(registered.len());
     let mut loaded_services = HashSet::new();
@@ -363,6 +368,34 @@ async fn refresh_all_items(
             .then_with(|| a.service_name.cmp(&b.service_name))
             .then_with(|| a.object_path.cmp(&b.object_path))
     });
+
+    if std::env::var_os("DOCK_TRAY_DEBUG").is_some() {
+        let passive_count = ordered
+            .iter()
+            .filter(|item| item.status == TrayStatus::Passive)
+            .count();
+        let item_summary = ordered
+            .iter()
+            .map(|item| {
+                format!(
+                    "{} (category={}, status={:?}, icon={})",
+                    item.id,
+                    if item.category.is_empty() {
+                        "unspecified"
+                    } else {
+                        item.category.as_str()
+                    },
+                    item.status,
+                    item.icon.is_some()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        eprintln!(
+            "[TRAY-DEBUG] discovery: registered_refs={registered_count}, loaded_items={}, passive_items={passive_count}: {item_summary}",
+            ordered.len()
+        );
+    }
 
     let next: HashMap<String, TrayItem> = ordered
         .into_iter()
@@ -571,45 +604,32 @@ async fn load_tray_item(
             let item_is_menu = value_bool(&props, "ItemIsMenu").unwrap_or(false);
             let menu_path = value_object_path(&props, "Menu");
 
-            let icon = resolve_icon_by_name(&icon_name, icon_theme_path.as_deref())
-                .or_else(|| {
-                    value_pixmaps(&props, "IconPixmap")
-                        .as_deref()
-                        .and_then(select_pixmap)
-                })
-                .or_else(|| resolve_icon_by_name(&attention_icon_name, icon_theme_path.as_deref()))
-                .or_else(|| {
-                    value_pixmaps(&props, "AttentionIconPixmap")
-                        .as_deref()
-                        .and_then(select_pixmap)
-                })
-                .or_else(|| resolve_icon_by_name(&overlay_icon_name, icon_theme_path.as_deref()))
-                .or_else(|| resolve_icon_by_name(&id, icon_theme_path.as_deref()))
-                .or_else(|| {
-                    // Steam often registers a valid SNI item but provides no
-                    // usable IconName/IconPixmap. Reuse the desktop icon resolver
-                    // as a final visual fallback without affecting registration.
-                    let steam_like = service_name.to_ascii_lowercase().contains("steam")
-                        || id.to_ascii_lowercase().contains("steam")
-                        || title.to_ascii_lowercase().contains("steam")
-                        || object_path.to_ascii_lowercase().contains("steam");
-                    if steam_like {
-                        resolve_icon_by_name("steam", None)
-                            .or_else(|| resolve_icon_by_name("steam_tray", None))
-                    } else {
-                        let qbittorrent_like =
-                            service_name.to_ascii_lowercase().contains("qbittorrent")
-                                || id.to_ascii_lowercase().contains("qbittorrent")
-                                || title.to_ascii_lowercase().contains("qbittorrent")
-                                || object_path.to_ascii_lowercase().contains("qbittorrent");
-                        if qbittorrent_like {
-                            resolve_icon_by_name("qbittorrent", None)
-                                .or_else(|| resolve_icon_by_name("qbittorrent-tray", None))
-                        } else {
-                            None
-                        }
-                    }
-                });
+            let steam_like = service_name.to_ascii_lowercase().contains("steam")
+                || id.to_ascii_lowercase().contains("steam")
+                || title.to_ascii_lowercase().contains("steam")
+                || object_path.to_ascii_lowercase().contains("steam");
+            let qbittorrent_like = service_name.to_ascii_lowercase().contains("qbittorrent")
+                || id.to_ascii_lowercase().contains("qbittorrent")
+                || title.to_ascii_lowercase().contains("qbittorrent")
+                || object_path.to_ascii_lowercase().contains("qbittorrent");
+            let known_tray_fallback = if steam_like {
+                resolve_icon_by_name("steam", None)
+                    .or_else(|| resolve_icon_by_name("steam_tray", None))
+            } else if qbittorrent_like {
+                resolve_icon_by_name("qbittorrent", None)
+                    .or_else(|| resolve_icon_by_name("qbittorrent-tray", None))
+            } else {
+                None
+            };
+            let icon = resolve_tray_icon(
+                &icon_name,
+                icon_theme_path.as_deref(),
+                value_pixmaps(&props, "IconPixmap").as_deref(),
+                &attention_icon_name,
+                value_pixmaps(&props, "AttentionIconPixmap").as_deref(),
+                &overlay_icon_name,
+                known_tray_fallback,
+            );
 
             let key = format!("{}{}", service_name, object_path);
             return Some(TrayItem {
@@ -632,6 +652,23 @@ async fn load_tray_item(
     }
 
     None
+}
+
+fn resolve_tray_icon(
+    icon_name: &str,
+    icon_theme_path: Option<&str>,
+    icon_pixmaps: Option<&[(i32, i32, Vec<u8>)]>,
+    attention_icon_name: &str,
+    attention_icon_pixmaps: Option<&[(i32, i32, Vec<u8>)]>,
+    overlay_icon_name: &str,
+    known_tray_fallback: Option<TrayIcon>,
+) -> Option<TrayIcon> {
+    resolve_icon_by_name(icon_name, icon_theme_path)
+        .or_else(|| icon_pixmaps.and_then(select_pixmap))
+        .or_else(|| resolve_icon_by_name(attention_icon_name, icon_theme_path))
+        .or_else(|| attention_icon_pixmaps.and_then(select_pixmap))
+        .or_else(|| resolve_icon_by_name(overlay_icon_name, icon_theme_path))
+        .or(known_tray_fallback)
 }
 
 async fn perform_action(connection: &Connection, action: &TrayAction) {
@@ -766,7 +803,6 @@ async fn discover_sni_object_paths(connection: &Connection, service_name: &str) 
     }
     discovered.sort();
     discovered.dedup();
-    let _ = std::env::var_os("DOCK_TRAY_DEBUG").is_some() && !discovered.is_empty();
     discovered
 }
 
@@ -1017,19 +1053,78 @@ fn publish_snapshot(
     tx: &tokio::sync::mpsc::UnboundedSender<TraySnapshot>,
     items: &HashMap<String, TrayItem>,
 ) {
-    let mut snapshot = items.values().cloned().collect::<Vec<_>>();
-    snapshot.sort_by(|a, b| {
+    let mut registered_items = items.values().cloned().collect::<Vec<_>>();
+    registered_items.sort_by(|a, b| {
         a.category
             .cmp(&b.category)
             .then_with(|| a.id.cmp(&b.id))
             .then_with(|| a.service_name.cmp(&b.service_name))
     });
-    let _ = tx.send(TraySnapshot { items: snapshot });
+    let items = registered_items
+        .iter()
+        .filter(|item| item.status != TrayStatus::Passive)
+        .cloned()
+        .collect();
+    let _ = tx.send(TraySnapshot {
+        items,
+        registered_items,
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_tray_item(status: TrayStatus) -> TrayItem {
+        TrayItem {
+            key: "service/path".into(),
+            service_name: "service".into(),
+            object_path: "/path".into(),
+            interface_name: ITEM_IFACE.into(),
+            id: "test-app".into(),
+            title: "Test App".into(),
+            category: "ApplicationStatus".into(),
+            status,
+            icon_name: String::new(),
+            icon_theme_path: None,
+            icon: None,
+            tooltip: String::new(),
+            item_is_menu: false,
+            menu_path: None,
+        }
+    }
+
+    #[test]
+    fn passive_status_notifier_items_remain_available_to_background_grid_only() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let items = HashMap::from([("service/path".into(), test_tray_item(TrayStatus::Passive))]);
+
+        publish_snapshot(&tx, &items);
+
+        let snapshot = rx.try_recv().unwrap();
+        assert!(snapshot.items.is_empty());
+        assert_eq!(snapshot.registered_items.len(), 1);
+        assert_eq!(snapshot.registered_items[0].status, TrayStatus::Passive);
+    }
+
+    #[test]
+    fn missing_tray_icon_fields_do_not_use_the_item_id_as_an_icon_name() {
+        assert!(resolve_tray_icon("", None, None, "", None, "", None).is_none());
+    }
+
+    #[test]
+    fn active_and_attention_status_notifier_items_remain_visible() {
+        for status in [TrayStatus::Active, TrayStatus::NeedsAttention] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let items = HashMap::from([("service/path".into(), test_tray_item(status))]);
+
+            publish_snapshot(&tx, &items);
+
+            let snapshot = rx.try_recv().unwrap();
+            assert_eq!(snapshot.items.len(), 1);
+            assert_eq!(snapshot.registered_items.len(), 1);
+        }
+    }
 
     #[test]
     fn explicit_and_default_item_paths_are_ordered() {
@@ -1039,11 +1134,12 @@ mod tests {
     }
 
     #[test]
-    fn known_qbittorrent_and_sni_bus_names_are_fallback_candidates() {
+    fn known_steam_qbittorrent_and_sni_bus_names_are_fallback_candidates() {
         assert!(is_sni_service_candidate(
             "org.kde.StatusNotifierItem-1234-1"
         ));
         assert!(is_sni_service_candidate("org.qbittorrent.qBittorrent"));
+        assert!(is_sni_service_candidate("com.steampowered.steam"));
         assert!(!is_sni_service_candidate("org.freedesktop.Notifications"));
     }
 

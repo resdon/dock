@@ -67,16 +67,15 @@ impl PointerHandler for AppState {
         };
         let layout = (dock_height, box_size, spacing, start_offset_x);
 
-        // The grid has its own surface-local hit-testing and app-slot state.
-        layer_changed |= crate::app::running_apps_block::handle_pointer_events(
-            self,
-            events,
-            &apps_in_dock,
-            &running_by_app,
-        );
+        // The tray-app grid has its own surface-local hit testing and slot state.
+        layer_changed |= crate::app::running_apps_block::handle_pointer_events(self, events);
+        layer_changed |= crate::app::screen_grid::handle_pointer_events(self, events);
+        let has_screen_grid_surface_event = events.iter().any(|event| {
+            crate::app::screen_grid::is_screen_grid_surface(self, &event.surface)
+        });
 
         // Step 3: Hover & Proximity Checks
-        if !has_running_apps_surface_event {
+        if !has_running_apps_surface_event && !has_screen_grid_surface_event {
             layer_changed |= interaction::update(self, scale_factor, layout);
         }
 

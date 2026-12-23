@@ -48,6 +48,7 @@ pub enum PopupBorderStyle {
 /// - **Icon Badge**: notification indicators
 /// - **Time Box**: date/time display (right side of dock)
 /// - **Tray Box**: status icons and keyboard layout (left side of dock)
+/// - **Desktop Grid**: Desktop-file grid line and icon appearance
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DockConfig {
     // ═══════════════════════════════════════════════════════════
@@ -386,7 +387,7 @@ pub struct DockConfig {
     /// Date and abbreviated-year row y-position in pixels (from top)
     #[serde(default = "default_date_time_block_year_y")]
     pub date_time_block_year_y: u32,
-    /// Date/time block gap from the dock's right edge in pixels
+    /// Date/time block gap from the dock's right edge in pixels.
     #[serde(default = "default_date_time_block_gap_from_dock")]
     pub date_time_block_gap_from_dock: u32,
 
@@ -461,6 +462,47 @@ pub struct DockConfig {
     /// Running-app grid gap between dash segments in logical pixels.
     #[serde(default = "default_running_apps_block_gap_length")]
     pub running_apps_block_gap_length: u32,
+
+    // ── Desktop-file grid ──
+    /// Show cell boundary lines on the full-screen Desktop grid.
+    #[serde(default = "default_desktop_grid_lines_enabled")]
+    pub desktop_grid_lines_enabled: bool,
+    /// Desktop-grid line color in hex format.
+    #[serde(default = "default_desktop_grid_line_color")]
+    pub desktop_grid_line_color: String,
+    /// Desktop-grid line opacity in the range 0–255.
+    #[serde(default = "default_desktop_grid_line_alpha")]
+    pub desktop_grid_line_alpha: u32,
+    /// Base Desktop-file icon size in reference logical pixels.
+    #[serde(default = "default_desktop_grid_icon_size")]
+    pub desktop_grid_icon_size: u32,
+    /// Marquee selection rectangle border color in hex format.
+    #[serde(default = "default_desktop_grid_selection_border_color")]
+    pub desktop_grid_selection_border_color: String,
+    /// Marquee selection rectangle border opacity in the range 0–255.
+    #[serde(default = "default_desktop_grid_selection_border_alpha")]
+    pub desktop_grid_selection_border_alpha: u32,
+    /// Drag destination rectangle border color in hex format.
+    #[serde(default = "default_desktop_grid_drop_border_color")]
+    pub desktop_grid_drop_border_color: String,
+    /// Drag destination rectangle border opacity in the range 0–255.
+    #[serde(default = "default_desktop_grid_drop_border_alpha")]
+    pub desktop_grid_drop_border_alpha: u32,
+    /// Shared marquee and drag destination border thickness in reference logical pixels.
+    #[serde(default = "default_desktop_grid_rectangle_border_thickness")]
+    pub desktop_grid_rectangle_border_thickness: u32,
+    /// Shared rectangle dash length in reference logical pixels.
+    #[serde(default = "default_desktop_grid_rectangle_dash_length")]
+    pub desktop_grid_rectangle_dash_length: u32,
+    /// Shared rectangle dash gap in reference logical pixels.
+    #[serde(default = "default_desktop_grid_rectangle_dash_gap")]
+    pub desktop_grid_rectangle_dash_gap: u32,
+    /// Marquee selection fill color in hex format.
+    #[serde(default = "default_desktop_grid_selection_fill_color")]
+    pub desktop_grid_selection_fill_color: String,
+    /// Marquee selection fill opacity in the range 0–255.
+    #[serde(default = "default_desktop_grid_selection_fill_alpha")]
+    pub desktop_grid_selection_fill_alpha: u32,
 }
 
 fn default_dock_height() -> u32 {
@@ -795,7 +837,7 @@ fn default_date_time_block_day_month_y() -> u32 {
 fn default_date_time_block_year_y() -> u32 {
     68
 }
-/// Default: 4px — gap from the dock's right edge to the block.
+/// Default: 4px — gap from the dock's right edge to the date/time block.
 fn default_date_time_block_gap_from_dock() -> u32 {
     4
 }
@@ -884,6 +926,46 @@ fn default_running_apps_block_dash_length() -> u32 {
 }
 fn default_running_apps_block_gap_length() -> u32 {
     default_dashed_block_gap_length()
+}
+
+fn default_desktop_grid_lines_enabled() -> bool {
+    false
+}
+fn default_desktop_grid_line_color() -> String {
+    "#00FF00".to_string()
+}
+fn default_desktop_grid_line_alpha() -> u32 {
+    150
+}
+fn default_desktop_grid_icon_size() -> u32 {
+    12
+}
+fn default_desktop_grid_selection_border_color() -> String {
+    "#69B1FF".to_string()
+}
+fn default_desktop_grid_selection_border_alpha() -> u32 {
+    220
+}
+fn default_desktop_grid_drop_border_color() -> String {
+    "#FFDC50".to_string()
+}
+fn default_desktop_grid_drop_border_alpha() -> u32 {
+    150
+}
+fn default_desktop_grid_rectangle_border_thickness() -> u32 {
+    1
+}
+fn default_desktop_grid_rectangle_dash_length() -> u32 {
+    6
+}
+fn default_desktop_grid_rectangle_dash_gap() -> u32 {
+    4
+}
+fn default_desktop_grid_selection_fill_color() -> String {
+    "#488EE6".to_string()
+}
+fn default_desktop_grid_selection_fill_alpha() -> u32 {
+    48
 }
 
 impl Default for DockConfig {
@@ -1015,6 +1097,21 @@ impl Default for DockConfig {
             running_apps_block_border_thickness: default_running_apps_block_border_thickness(),
             running_apps_block_dash_length: default_running_apps_block_dash_length(),
             running_apps_block_gap_length: default_running_apps_block_gap_length(),
+            // Desktop-file grid appearance
+            desktop_grid_lines_enabled: default_desktop_grid_lines_enabled(),
+            desktop_grid_line_color: default_desktop_grid_line_color(),
+            desktop_grid_line_alpha: default_desktop_grid_line_alpha(),
+            desktop_grid_icon_size: default_desktop_grid_icon_size(),
+            desktop_grid_selection_border_color: default_desktop_grid_selection_border_color(),
+            desktop_grid_selection_border_alpha: default_desktop_grid_selection_border_alpha(),
+            desktop_grid_drop_border_color: default_desktop_grid_drop_border_color(),
+            desktop_grid_drop_border_alpha: default_desktop_grid_drop_border_alpha(),
+            desktop_grid_rectangle_border_thickness:
+                default_desktop_grid_rectangle_border_thickness(),
+            desktop_grid_rectangle_dash_length: default_desktop_grid_rectangle_dash_length(),
+            desktop_grid_rectangle_dash_gap: default_desktop_grid_rectangle_dash_gap(),
+            desktop_grid_selection_fill_color: default_desktop_grid_selection_fill_color(),
+            desktop_grid_selection_fill_alpha: default_desktop_grid_selection_fill_alpha(),
         }
     }
 }
@@ -1602,6 +1699,82 @@ impl DockConfig {
                 20,
                 default_cfg.running_apps_block_gap_length,
             ),
+            // Desktop-file grid appearance
+            desktop_grid_lines_enabled: self.desktop_grid_lines_enabled,
+            desktop_grid_line_color: Self::validate_color(
+                &self.desktop_grid_line_color,
+                "desktop_grid_line_color",
+                &default_cfg.desktop_grid_line_color,
+            ),
+            desktop_grid_line_alpha: Self::validate_size(
+                self.desktop_grid_line_alpha,
+                "desktop_grid_line_alpha",
+                0,
+                255,
+                default_cfg.desktop_grid_line_alpha,
+            ),
+            desktop_grid_icon_size: if self.desktop_grid_icon_size == 0 {
+                default_cfg.desktop_grid_icon_size
+            } else {
+                self.desktop_grid_icon_size.clamp(4, 48)
+            },
+            desktop_grid_selection_border_color: Self::validate_color(
+                &self.desktop_grid_selection_border_color,
+                "desktop_grid_selection_border_color",
+                &default_cfg.desktop_grid_selection_border_color,
+            ),
+            desktop_grid_selection_border_alpha: Self::validate_size(
+                self.desktop_grid_selection_border_alpha,
+                "desktop_grid_selection_border_alpha",
+                0,
+                255,
+                default_cfg.desktop_grid_selection_border_alpha,
+            ),
+            desktop_grid_drop_border_color: Self::validate_color(
+                &self.desktop_grid_drop_border_color,
+                "desktop_grid_drop_border_color",
+                &default_cfg.desktop_grid_drop_border_color,
+            ),
+            desktop_grid_drop_border_alpha: Self::validate_size(
+                self.desktop_grid_drop_border_alpha,
+                "desktop_grid_drop_border_alpha",
+                0,
+                255,
+                default_cfg.desktop_grid_drop_border_alpha,
+            ),
+            desktop_grid_rectangle_border_thickness: Self::validate_size(
+                self.desktop_grid_rectangle_border_thickness,
+                "desktop_grid_rectangle_border_thickness",
+                1,
+                8,
+                default_cfg.desktop_grid_rectangle_border_thickness,
+            ),
+            desktop_grid_rectangle_dash_length: Self::validate_size(
+                self.desktop_grid_rectangle_dash_length,
+                "desktop_grid_rectangle_dash_length",
+                1,
+                20,
+                default_cfg.desktop_grid_rectangle_dash_length,
+            ),
+            desktop_grid_rectangle_dash_gap: Self::validate_size(
+                self.desktop_grid_rectangle_dash_gap,
+                "desktop_grid_rectangle_dash_gap",
+                1,
+                20,
+                default_cfg.desktop_grid_rectangle_dash_gap,
+            ),
+            desktop_grid_selection_fill_color: Self::validate_color(
+                &self.desktop_grid_selection_fill_color,
+                "desktop_grid_selection_fill_color",
+                &default_cfg.desktop_grid_selection_fill_color,
+            ),
+            desktop_grid_selection_fill_alpha: Self::validate_size(
+                self.desktop_grid_selection_fill_alpha,
+                "desktop_grid_selection_fill_alpha",
+                0,
+                255,
+                default_cfg.desktop_grid_selection_fill_alpha,
+            ),
         }
     }
 
@@ -1691,5 +1864,88 @@ mod tests {
         assert_eq!(validated.running_apps_block_border_thickness, 3);
         assert_eq!(validated.running_apps_block_dash_length, 8);
         assert_eq!(validated.running_apps_block_gap_length, 5);
+    }
+
+    #[test]
+    fn desktop_grid_settings_default_hidden_and_load_older_configs() {
+        let defaults = DockConfig::default();
+        assert!(!defaults.desktop_grid_lines_enabled);
+        assert_eq!(defaults.desktop_grid_line_color, "#00FF00");
+        assert_eq!(defaults.desktop_grid_line_alpha, 150);
+        assert_eq!(defaults.desktop_grid_icon_size, 12);
+        assert_eq!(defaults.desktop_grid_selection_border_color, "#69B1FF");
+        assert_eq!(defaults.desktop_grid_selection_border_alpha, 220);
+        assert_eq!(defaults.desktop_grid_drop_border_color, "#FFDC50");
+        assert_eq!(defaults.desktop_grid_drop_border_alpha, 150);
+        assert_eq!(defaults.desktop_grid_rectangle_border_thickness, 1);
+        assert_eq!(defaults.desktop_grid_rectangle_dash_length, 6);
+        assert_eq!(defaults.desktop_grid_rectangle_dash_gap, 4);
+        assert_eq!(defaults.desktop_grid_selection_fill_color, "#488EE6");
+        assert_eq!(defaults.desktop_grid_selection_fill_alpha, 48);
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("desktop_grid_lines_enabled");
+        fields.remove("desktop_grid_line_color");
+        fields.remove("desktop_grid_line_alpha");
+        fields.remove("desktop_grid_icon_size");
+        fields.remove("desktop_grid_selection_border_color");
+        fields.remove("desktop_grid_selection_border_alpha");
+        fields.remove("desktop_grid_drop_border_color");
+        fields.remove("desktop_grid_drop_border_alpha");
+        fields.remove("desktop_grid_rectangle_border_thickness");
+        fields.remove("desktop_grid_rectangle_dash_length");
+        fields.remove("desktop_grid_rectangle_dash_gap");
+        fields.remove("desktop_grid_selection_fill_color");
+        fields.remove("desktop_grid_selection_fill_alpha");
+
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load config without Desktop-grid settings");
+        assert!(!loaded.desktop_grid_lines_enabled);
+        assert_eq!(loaded.desktop_grid_line_color, "#00FF00");
+        assert_eq!(loaded.desktop_grid_line_alpha, 150);
+        assert_eq!(loaded.desktop_grid_icon_size, 12);
+        assert_eq!(loaded.desktop_grid_selection_border_color, "#69B1FF");
+        assert_eq!(loaded.desktop_grid_selection_border_alpha, 220);
+        assert_eq!(loaded.desktop_grid_drop_border_color, "#FFDC50");
+        assert_eq!(loaded.desktop_grid_drop_border_alpha, 150);
+        assert_eq!(loaded.desktop_grid_rectangle_border_thickness, 1);
+        assert_eq!(loaded.desktop_grid_rectangle_dash_length, 6);
+        assert_eq!(loaded.desktop_grid_rectangle_dash_gap, 4);
+        assert_eq!(loaded.desktop_grid_selection_fill_color, "#488EE6");
+        assert_eq!(loaded.desktop_grid_selection_fill_alpha, 48);
+
+        let validated = DockConfig {
+            desktop_grid_lines_enabled: true,
+            desktop_grid_line_color: "#123456".to_owned(),
+            desktop_grid_line_alpha: 300,
+            desktop_grid_icon_size: 2,
+            desktop_grid_selection_border_color: "invalid".to_owned(),
+            desktop_grid_selection_border_alpha: 300,
+            desktop_grid_drop_border_color: "#123456".to_owned(),
+            desktop_grid_drop_border_alpha: 256,
+            desktop_grid_rectangle_border_thickness: 100,
+            desktop_grid_rectangle_dash_length: 0,
+            desktop_grid_rectangle_dash_gap: 30,
+            desktop_grid_selection_fill_color: "#654321".to_owned(),
+            desktop_grid_selection_fill_alpha: 0,
+            ..defaults
+        }
+        .validate();
+        assert!(validated.desktop_grid_lines_enabled);
+        assert_eq!(validated.desktop_grid_line_color, "#123456");
+        assert_eq!(validated.desktop_grid_line_alpha, 255);
+        assert_eq!(validated.desktop_grid_icon_size, 4);
+        assert_eq!(validated.desktop_grid_selection_border_color, "#69B1FF");
+        assert_eq!(validated.desktop_grid_selection_border_alpha, 255);
+        assert_eq!(validated.desktop_grid_drop_border_color, "#123456");
+        assert_eq!(validated.desktop_grid_drop_border_alpha, 255);
+        assert_eq!(validated.desktop_grid_rectangle_border_thickness, 8);
+        assert_eq!(validated.desktop_grid_rectangle_dash_length, 6);
+        assert_eq!(validated.desktop_grid_rectangle_dash_gap, 20);
+        assert_eq!(validated.desktop_grid_selection_fill_color, "#654321");
+        assert_eq!(validated.desktop_grid_selection_fill_alpha, 0);
     }
 }

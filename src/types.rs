@@ -238,6 +238,28 @@ pub struct DateTimeBlockSurface {
     pub cached_phys_height: i32,
 }
 
+/// A full-output layer surface containing the interactive Desktop-file grid.
+pub struct ScreenGridSurface {
+    /// Dedicated transparent bottom-layer surface behind ordinary application windows.
+    pub surface: LayerSurface,
+    /// Current output width in logical pixels.
+    pub width: u32,
+    /// Current output height in logical pixels.
+    pub height: u32,
+    /// Shared-memory buffer currently attached to the surface.
+    pub current_buffer: Option<Buffer>,
+    /// Physical width of the currently attached buffer.
+    pub cached_phys_width: i32,
+    /// Physical height of the currently attached buffer.
+    pub cached_phys_height: i32,
+    /// Border/grid color used for the currently attached buffer.
+    pub cached_color: Option<(u8, u8, u8)>,
+    /// Grid and rectangle appearance key used for the attached buffer.
+    pub cached_style: Option<[u32; 12]>,
+    /// File-grid revision used for the currently attached buffer.
+    pub cached_revision: u64,
+}
+
 /// A separate layer surface for the dashed block widget (left side of dock).
 ///
 /// Positioned to the left of the dock as a floating widget with dashed
@@ -252,14 +274,14 @@ pub struct DashedBlockSurface {
     pub cached_phys_height: i32,
 }
 
-/// Number of icon positions in the expanded running-app grid.
+/// Number of tray-item positions in the expanded background-app grid.
 pub const RUNNING_APP_GRID_CAPACITY: usize = 11;
 
-/// A pending left-button press on an icon in the running-app grid.
+/// A pending left-button press on a tray item in the expandable grid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunningAppGridPress {
-    /// App ID being dragged or awaiting a click.
-    pub app_id: String,
+    /// Stable StatusNotifier item key being dragged or clicked.
+    pub item_key: String,
     /// Grid position where the press began.
     pub source_slot: usize,
     /// Surface-local logical coordinates where the press began.
@@ -272,22 +294,22 @@ pub struct RunningAppGridPress {
     pub target_slot: Option<usize>,
 }
 
-/// A separate layer surface containing the expandable two-row running-app grid.
+/// A separate layer surface containing the expandable background tray-app grid.
 pub struct RunningAppsBlockSurface {
     /// Dedicated maximum-size layer surface used to render the grid.
     pub surface: LayerSurface,
-    /// The app assigned to each of the eleven user-arrangeable grid positions.
-    pub app_slots: [Option<String>; RUNNING_APP_GRID_CAPACITY],
+    /// The tray item assigned to each user-arrangeable grid position.
+    pub item_slots: [Option<String>; RUNNING_APP_GRID_CAPACITY],
     /// Whether the grid currently displays its full, double-width layout.
     pub expanded: bool,
     /// Whether a left-button press is currently held on the expand control.
     pub expand_pressed: bool,
     /// Current left-button interaction, if an icon press or drag is active.
     pub pressed_icon: Option<RunningAppGridPress>,
-    /// App slots used by the last committed buffer.
-    pub last_app_ids: [Option<String>; RUNNING_APP_GRID_CAPACITY],
-    /// Icon dimensions used by the last committed buffer.
-    pub last_icon_sizes: [Option<u32>; RUNNING_APP_GRID_CAPACITY],
+    /// Tray item keys used by the last committed buffer.
+    pub last_item_keys: [Option<String>; RUNNING_APP_GRID_CAPACITY],
+    /// Tray icon dimensions used by the last committed buffer.
+    pub last_icon_dimensions: [Option<(u32, u32)>; RUNNING_APP_GRID_CAPACITY],
     /// Drag source and target used by the last committed buffer.
     pub last_drag_visual: Option<(usize, Option<usize>)>,
     /// Expanded state used by the last committed buffer.
@@ -344,8 +366,10 @@ pub struct DockInstance {
     pub date_time_block_surface: Option<DateTimeBlockSurface>,
     /// Dashed border block widget as a separate layer surface to the left of the dock.
     pub dashed_block_surface: Option<DashedBlockSurface>,
-    /// Running application icons in a two-row expandable layer beside the dashed block.
+    /// Background tray application icons in a separate layer beside the dashed block.
     pub running_apps_block_surface: Option<RunningAppsBlockSurface>,
+    /// Interactive 20×13 Desktop-file grid in the lower-left screen corner.
+    pub screen_grid_surface: Option<ScreenGridSurface>,
     pub dock_state: Option<DockState>,
     pub hover_fade: FadeAnimation,
     pub menu_fade: FadeAnimation,

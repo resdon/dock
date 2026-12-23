@@ -76,7 +76,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -226,6 +226,16 @@ pub struct StreamBinding {
 /// - **Stream threads**: write raw frame data continuously
 /// - **Monitor task** (tokio): adds/removes streams incrementally
 /// - **Draw loop**: updates `window_ids` map for stream-to-window binding
+const NO_SELECTED_STREAM: u64 = u64::MAX;
+
+fn should_process_pipewire_frame(
+    popup_open: bool,
+    selected_node_id: u64,
+    stream_node_id: u32,
+) -> bool {
+    popup_open && selected_node_id == u64::from(stream_node_id)
+}
+
 pub struct PipewireCaptureService {
     /// Current capture state: file descriptors, node IDs, titles, and count.
     /// Updated on startup and during monitor cycles.
@@ -238,6 +248,10 @@ pub struct PipewireCaptureService {
     /// Updated by the window list popup on pointer motion; used by
     /// `get_active_frame()` to return the frame for the hovered row.
     pub active_row: Arc<Mutex<usize>>,
+    /// Stable PipeWire node ID for the one window whose preview is visible.
+    /// Stream workers discard frames for all other nodes and clear their
+    /// retained CPU frame payloads.
+    selected_stream_node_id: Arc<AtomicU64>,
     /// Set to `true` after `init_capture_service` completes successfully.
     /// Indicates that at least one stream thread is running.
     pub running: Arc<AtomicBool>,
@@ -271,14 +285,8 @@ pub struct PipewireCaptureService {
     /// Configured via `pipewire_scale_factor` in the dock config (`config.json`).
     /// Lower values reduce memory usage and rendering cost at the expense of quality.
     pub scale_factor: Arc<Mutex<f32>>,
-    /// Set to `true` when the window list popup is open, `false` when closed.
-    /// Stream threads check this flag to decide whether to process frames.
-    /// When the popup is closed, all streams skip frame copying entirely,
-    /// reducing CPU usage to near-zero for PipeWire capture.
-    ///
-    /// **FIX (v1.5.5)**: Added to eliminate unnecessary frame processing when
-    /// the window list popup is closed. Previously, all streams captured at
-    /// full FPS (~30fps per stream) regardless of visibility, wasting CPU.
+    /// Set to `true` only while the window-list preview is visible.
+    /// Workers drain but do not copy frames while it is closed.
     pub window_list_open: Arc<AtomicBool>,
 }
 
@@ -297,6 +305,7 @@ impl PipewireCaptureService {
             })),
             stream_frames: Arc::new(Mutex::new(Vec::new())),
             active_row: Arc::new(Mutex::new(0)),
+            selected_stream_node_id: Arc::new(AtomicU64::new(NO_SELECTED_STREAM)),
             running: Arc::new(AtomicBool::new(false)),
             probe_signal: Arc::new(tokio::sync::Notify::new()),
             last_probe_time: Arc::new(Mutex::new(Instant::now())),
@@ -346,16 +355,61 @@ impl PipewireCaptureService {
 
     /// Set whether the window list popup is currently open.
     ///
-    /// When `true`, streams process every delivered frame. When `false`, a
-    /// primed stream stores at most one frame every 500ms to keep thumbnails
-    /// reasonably fresh without full-rate CPU work.
+    /// While open, only the selected stream processes frames. When closed,
+    /// workers drain buffers without copying and all retained CPU frames are cleared.
     ///
     /// Opening the popup also wakes the monitor when any known window still
     /// lacks a PipeWire stream, rather than waiting for its periodic retry.
     pub fn set_window_list_open(&self, open: bool) {
+        if !open {
+            self.set_selected_node_id(None);
+        }
         self.window_list_open.store(open, Ordering::Release);
         if open && self.has_unbound_windows() {
             self.request_probe_immediate();
+        }
+    }
+
+    /// Select the stream whose PipeWire preview is currently displayed.
+    ///
+    /// # Ownership
+    /// Stream threads retain the selected stream's latest owned frame; frames
+    /// and converted caches for other streams are cleared. PipeWire buffers
+    /// remain borrowed only inside their callback and are still released there.
+    ///
+    /// # Threading
+    /// Intended for the popup/render thread. Stream-list locks are acquired
+    /// non-blockingly so selection changes do not stall drawing.
+    pub fn set_selected_stream(&self, stream_idx: Option<usize>) {
+        let selected_node_id = stream_idx
+            .and_then(|index| self.stream_frames.try_lock()?.get(index).map(|s| s.node_id));
+
+        self.set_selected_node_id(selected_node_id);
+    }
+
+    fn set_selected_node_id(&self, node_id: Option<u32>) {
+        let selected = node_id.map(u64::from).unwrap_or(NO_SELECTED_STREAM);
+        if self
+            .selected_stream_node_id
+            .swap(selected, Ordering::AcqRel)
+            == selected
+        {
+            return;
+        }
+
+        let Some(frames) = self.stream_frames.try_lock() else {
+            return;
+        };
+        for stream in frames
+            .iter()
+            .filter(|stream| Some(stream.node_id) != node_id)
+        {
+            if let Some(mut frame) = stream.frame.try_lock() {
+                *frame = None;
+            }
+            if let Some(mut cache) = stream.cached_rgba.try_lock() {
+                *cache = None;
+            }
         }
     }
 
@@ -733,6 +787,9 @@ impl PipewireCaptureService {
         target_w: Option<u32>,
         target_h: Option<u32>,
     ) -> Option<(u32, u32, Arc<[u8]>)> {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
+        );
         let row = match self
             .active_row
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
@@ -741,7 +798,7 @@ impl PipewireCaptureService {
             None => {
                 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                    eprintln!("[PIPEWIRE] get_active_frame: active_row lock timeout");
+                    tracing::debug!("PipeWire active-row lock timed out");
                 }
                 return None;
             }
@@ -764,7 +821,7 @@ impl PipewireCaptureService {
             else {
                 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                    eprintln!("[PIPEWIRE] get_active_frame: stream_frames lock timeout");
+                    tracing::debug!("PipeWire stream-list lock timed out");
                 }
                 return None;
             };
@@ -783,10 +840,7 @@ impl PipewireCaptureService {
             None => {
                 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                    eprintln!(
-                        "[PIPEWIRE] get_active_frame: per-stream frame lock timeout, row={}",
-                        row
-                    );
+                    tracing::debug!(row, "PipeWire frame lock timed out");
                 }
                 return None;
             }
@@ -879,6 +933,9 @@ impl PipewireCaptureService {
     pub fn get_active_frame_bgfx(
         &self,
     ) -> Option<(u32, u32, Arc<[u8]>)> {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
+        );
         let row = match self
             .active_row
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
@@ -932,6 +989,9 @@ impl PipewireCaptureService {
     /// the raw pixel data ready for direct GPU upload, or `None` if the stream
     /// is out of bounds, has no frame, or uses a non-BGRx/BGRA format.
     pub fn get_stream_frame_bgfx(&self, idx: usize) -> Option<(u32, u32, Arc<[u8]>)> {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
+        );
         // Non-blocking lock on render path — if contended, skip this frame.
         // At 60 FPS, a 50ms wait consumes three frame budgets.
         let stream = {
@@ -976,6 +1036,9 @@ impl PipewireCaptureService {
         target_w: Option<u32>,
         target_h: Option<u32>,
     ) -> Option<(u32, u32, Arc<[u8]>)> {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
+        );
         // Non-blocking locks on render path — if contended, skip this frame.
         let max_scale = self.scale_factor.try_lock().map(|g| *g).unwrap_or(1.0);
 
@@ -1606,8 +1669,7 @@ pub async fn init_capture_service(
         // frame processing when the popup is closed or the stream is inactive.
         let vis = StreamVisibility {
             window_list_open: Arc::clone(&service.window_list_open),
-            active_row: Arc::clone(&service.active_row),
-            stream_idx: idx,
+            selected_node_id: Arc::clone(&service.selected_stream_node_id),
         };
         let handle = spawn_stream_thread(
             fd,
@@ -2252,19 +2314,14 @@ async fn capture_windows_range(
 ///
 /// Shared state passed to stream threads for visibility-based capture control.
 ///
-/// **FIX (v1.5.5)**: Each stream thread needs to know whether the window list
-/// popup is open. When open, all streams capture at full FPS (75 FPS).
-/// When closed, primed streams capture at ~2 FPS to keep thumbnails fresh.
+/// Each stream thread knows whether the popup is open and which stable PipeWire
+/// node is selected. It drains buffers for all other streams without copying.
 #[derive(Clone)]
 struct StreamVisibility {
     /// Whether the window list popup is currently open.
     window_list_open: Arc<AtomicBool>,
-    /// Index of the currently hovered row in the popup (used by get_active_frame).
-    #[allow(dead_code)]
-    active_row: Arc<Mutex<usize>>,
-    /// This stream's index in the stream_frames vector (used for logging).
-    #[allow(dead_code)]
-    stream_idx: usize,
+    /// Stable node ID selected by the popup; stream indices can change as windows close.
+    selected_node_id: Arc<AtomicU64>,
 }
 
 /// Spawn a dedicated thread for a single PipeWire capture stream.
@@ -2330,14 +2387,6 @@ fn spawn_stream_thread(
         let title_for_process = title_for_log.clone();
         let mut fps_window_start = Instant::now();
         let mut frames_in_fps_window = 0u64;
-        // FIX (v1.5.5): Track last frame capture time for inactive streams to
-        // limit their capture rate to 1 frame per 2 seconds instead of full FPS.
-        let mut last_inactive_frame_time = Instant::now();
-        // FIX (v1.5.5): Each stream captures one initial "prime" frame on startup
-        // even when the popup is closed, so thumbnails are ready when the user
-        // first opens the window list. After the prime frame, closed-popup streams
-        // stop processing entirely.
-        let mut primed = false;
 
         let _listener = stream
             .add_local_listener_with_user_data(())
@@ -2379,40 +2428,34 @@ fn spawn_stream_thread(
                 }
             })
             .process(move |stream, _| {
-                // FIX (v1.5.5): Check visibility before processing frames.
-                // When the popup is closed, capture at a low rate (1 frame per 500ms, ~2 FPS)
-                // so thumbnails remain available even for unfocused windows (e.g., Wezterm
-                // terminals that don't receive compositor frames when not focused).
-                // When the popup is open, all streams capture at full FPS (75 FPS) so all
-                // thumbnails update smoothly.
-                //
-                // CRITICAL: Unprimed streams (no valid frame yet) always capture regardless
-                // of popup state. Wayland compositors don't send frames for unfocused windows
-                // while the popup is closed, so the process callback rarely fires. When it does
-                // fire, we must capture the frame — skipping it would leave the stream with no
-                // thumbnail until the user clicks to focus the window.
-                let popup_open = visibility.window_list_open.load(Ordering::Acquire);
-                if !popup_open && primed {
-                    // Popup closed and stream already has a frame — capture at a low rate
-                    // so the thumbnail stays fresh when the user opens the popup.
-                    if last_inactive_frame_time.elapsed()
-                        < std::time::Duration::from_millis(500)
+                let selected = should_process_pipewire_frame(
+                    visibility.window_list_open.load(Ordering::Acquire),
+                    visibility.selected_node_id.load(Ordering::Acquire),
+                    node_id,
+                );
+                if !selected {
                     {
+                        let _cpu_scope = crate::services::cpu_profiler::scope(
+                            crate::services::cpu_profiler::Phase::PipewireFrameAcquisition,
+                        );
                         let _ = stream.dequeue_buffer();
-                        return;
                     }
-                    last_inactive_frame_time = Instant::now();
+                    if let Some(mut frame) = frame_data_for_process.try_lock() {
+                        *frame = None;
+                    }
+                    if let Some(mut cache) = cached_rgba_for_process.try_lock() {
+                        *cache = None;
+                    }
+                    return;
                 }
-                // If popup is closed and not yet primed, fall through to capture the frame.
-                // The primed flag is set only after a valid frame is stored below.
-                //
-                // FIX: When the popup is open, do NOT throttle based on active_row.
-                // The previous code throttled non-hovered streams to 500ms even when the
-                // popup was open, causing all streams except the hovered one to drop to ~2 FPS.
-                // This happened because active_row retained a stale value when the user
-                // hovered over items without valid PipeWire streams.
 
-                match stream.dequeue_buffer() {
+                let buffer = {
+                    let _cpu_scope = crate::services::cpu_profiler::scope(
+                        crate::services::cpu_profiler::Phase::PipewireFrameAcquisition,
+                    );
+                    stream.dequeue_buffer()
+                };
+                match buffer {
                     None => {}
                     Some(mut buffer) => {
                         let crop = buffer
@@ -2460,6 +2503,13 @@ fn spawn_stream_thread(
                                     }
                                 };
                                 if w > 0 && h > 0 {
+                                    if !should_process_pipewire_frame(
+                                        visibility.window_list_open.load(Ordering::Acquire),
+                                        visibility.selected_node_id.load(Ordering::Acquire),
+                                        node_id,
+                                    ) {
+                                        return;
+                                    }
                                     // Compact PipeWire's per-buffer offset/stride so the raw
                                     // upload and RGBA conversion paths both see packed rows.
                                     let Some((frame_width, frame_height, bytes)) =
@@ -2469,6 +2519,13 @@ fn spawn_stream_thread(
                                     else {
                                         return;
                                     };
+                                    if !should_process_pipewire_frame(
+                                        visibility.window_list_open.load(Ordering::Acquire),
+                                        visibility.selected_node_id.load(Ordering::Acquire),
+                                        node_id,
+                                    ) {
+                                        return;
+                                    }
                                     // P2 FIX: Write the frame AND increment the generation under the
                                     // same lock. Previously, the generation was incremented after the
                                     // lock released, so a reader could see new pixels with the old
@@ -2476,10 +2533,25 @@ fn spawn_stream_thread(
                                     // The generation is stored in a local variable inside the lock,
                                     // then the reader-side check compares pre-read and post-read
                                     // values for consistency.
+                                    let _publish_cpu_scope =
+                                        crate::services::cpu_profiler::scope(
+                                            crate::services::cpu_profiler::Phase::PipewireFramePublish,
+                                        );
                                     let new_gen = {
                                         // If we can't get the frame lock, skip this frame
                                         let result =
                                             frame_data_for_process.try_lock().map(|mut guard| {
+                                                if !should_process_pipewire_frame(
+                                                    visibility
+                                                        .window_list_open
+                                                        .load(Ordering::Acquire),
+                                                    visibility
+                                                        .selected_node_id
+                                                        .load(Ordering::Acquire),
+                                                    node_id,
+                                                ) {
+                                                    return None;
+                                                }
                                                 guard.replace((
                                                     frame_width,
                                                     frame_height,
@@ -2492,19 +2564,11 @@ fn spawn_stream_thread(
                                                 let gen = generation_for_process
                                                     .fetch_add(1, std::sync::atomic::Ordering::Release)
                                                     + 1;
-                                                gen
+                                                Some(gen)
                                             });
-                                        let _ = result;
                                         // Return the new generation if successful, None otherwise
-                                        result
+                                        result.flatten()
                                     };
-                                    // FIX: Only mark the stream as primed when the frame lock was
-                                    // actually acquired and the frame was written. If new_gen is None,
-                                    // the lock failed — marking primed would incorrectly suppress
-                                    // future captures due to inactive stream throttling.
-                                    if new_gen.is_some() {
-                                        primed = true;
-                                    }
                                     // FIX (v1.5.5): Invalidate the cached RGBA when a new raw
                                     // frame arrives. The raw frame and cached RGBA both exist
                                     // simultaneously (~16MB for 1080p). By clearing the cache,
@@ -2515,14 +2579,18 @@ fn spawn_stream_thread(
                                             *cache = None;
                                         }
                                     }
+                                    drop(_publish_cpu_scope);
                                     frames_in_fps_window += 1;
                                     let elapsed = fps_window_start.elapsed();
                                     if elapsed >= std::time::Duration::from_secs(2) {
                                         let fps =
                                             frames_in_fps_window as f64 / elapsed.as_secs_f64();
-                                        eprintln!(
-                                            "[PIPEWIRE] Stream {} (title={}) fps: {:.1}",
-                                            stream_idx_for_log, title_for_process, fps
+                                        tracing::debug!(
+                                            target: "dock::services::pipewire_capture",
+                                            stream_index = stream_idx_for_log,
+                                            title = %title_for_process,
+                                            fps,
+                                            "PipeWire stream frame rate"
                                         );
                                         frames_in_fps_window = 0;
                                         fps_window_start = Instant::now();
@@ -2620,9 +2688,11 @@ fn spawn_stream_thread(
         loop {
             // Check shutdown flag before blocking on iterate()
             if shutdown_flag.load(Ordering::Acquire) {
-                eprintln!(
-                    "[PIPEWIRE] Stream {} (title={}) shutting down",
-                    stream_idx_for_log, title_for_log
+                tracing::debug!(
+                    target: "dock::services::pipewire_capture",
+                    stream_index = stream_idx_for_log,
+                    title = %title_for_log,
+                    "PipeWire stream shutting down"
                 );
                 break;
             }
@@ -2659,9 +2729,9 @@ pub async fn start_monitor_inner(
     let service_state = service.capture_state.clone();
     let service_frames = service.stream_frames.clone();
     let probe_signal = service.probe_signal.clone();
-    // FIX (v1.5.5): Clone visibility Arcs for new streams spawned by the monitor.
+    // Clone visibility state for streams spawned by monitor updates.
     let service_window_list_open = service.window_list_open.clone();
-    let service_active_row = service.active_row.clone();
+    let service_selected_node_id = service.selected_stream_node_id.clone();
     let initial_count = service.capture_state
         .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
         .map(|s| s.count)
@@ -3432,8 +3502,7 @@ pub async fn start_monitor_inner(
                         // FIX (v1.5.5): Pass visibility info for streams spawned by the monitor.
                         let vis = StreamVisibility {
                             window_list_open: service_window_list_open.clone(),
-                            active_row: service_active_row.clone(),
-                            stream_idx,
+                            selected_node_id: service_selected_node_id.clone(),
                         };
                         let handle = spawn_stream_thread(
                             fd,
@@ -3496,7 +3565,10 @@ pub async fn start_monitor_inner(
             if unbound_window_ids.is_empty() {
                 // No unbound windows — nothing to retry
             } else {
-                eprintln!("[PIPEWIRE] Phase 3: {} unbound windows need streams", unbound_window_ids.len());
+                tracing::debug!(
+                    unbound_windows = unbound_window_ids.len(),
+                    "PipeWire capture retry needed for unbound windows"
+                );
 
                 // Retry the portal session up to 5 times to try to capture missing windows.
                 // labwc's toplevel capture is inconsistent — a window may appear in one
@@ -3730,8 +3802,7 @@ pub async fn start_monitor_inner(
 
                             let vis = StreamVisibility {
                                 window_list_open: service_window_list_open.clone(),
-                                active_row: service_active_row.clone(),
-                                stream_idx,
+                                selected_node_id: service_selected_node_id.clone(),
                             };
                             let handle = spawn_stream_thread(
                                 fd,
@@ -3780,14 +3851,22 @@ pub async fn start_monitor_inner(
                     })
                     .unwrap_or_default();
                 if retry_added > 0 {
-                    eprintln!("[PIPEWIRE] Phase 3 retry {}: captured {} streams, {} still unbound", retry, retry_added, still_unbound.len());
+                    tracing::debug!(
+                        retry,
+                        captured_streams = retry_added,
+                        still_unbound = still_unbound.len(),
+                        "PipeWire capture retry completed"
+                    );
                 }
                 unbound_window_ids = still_unbound;
                 }
             }
             // After all retries, report remaining unbound windows
             if !unbound_window_ids.is_empty() {
-                eprintln!("[PIPEWIRE] Phase 3: {} windows still unbound after all retries — portal may not list them", unbound_window_ids.len());
+                tracing::debug!(
+                    unbound_windows = unbound_window_ids.len(),
+                    "PipeWire windows remain unbound after capture retries"
+                );
             }
         }
     }
@@ -3814,6 +3893,9 @@ fn convert_to_rgba(
     bytes: &[u8],
     scale_factor: f32,
 ) -> (u32, u32, Vec<u8>) {
+    let _cpu_scope = crate::services::cpu_profiler::scope(
+        crate::services::cpu_profiler::Phase::PipewireFrameConversion,
+    );
     let out_w = if scale_factor < 1.0 {
         (w as f32 * scale_factor).max(1.0) as u32
     } else {
@@ -4110,6 +4192,9 @@ fn copy_tightly_packed_frame(
     format: pw::spa::param::video::VideoFormat,
     crop: Option<(i32, i32, u32, u32)>,
 ) -> Option<(u32, u32, Arc<[u8]>)> {
+    let _cpu_scope = crate::services::cpu_profiler::scope(
+        crate::services::cpu_profiler::Phase::PipewireFrameCopy,
+    );
     if samples.is_empty() || size == 0 || size > samples.len() || width == 0 || height == 0 {
         return None;
     }
@@ -4281,6 +4366,78 @@ fn video_crop_metadata_param_bytes() -> Vec<u8> {
 mod tests {
     use super::*;
     use futures_util::FutureExt;
+
+    fn test_stream_frame_data(node_id: u32) -> Arc<StreamFrameData> {
+        let pixels: Arc<[u8]> = Arc::from([0u8, 0, 0, 0].as_slice());
+        let rgba = Arc::clone(&pixels);
+        Arc::new(StreamFrameData {
+            frame: Arc::new(Mutex::new(Some((
+                1,
+                1,
+                pw::spa::param::video::VideoFormat::BGRx,
+                pixels,
+            )))),
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            cached_rgba: Arc::new(parking_lot::Mutex::new(Some((
+                1, 1, 1, 1.0, 1, 1, rgba,
+            )))),
+            format_info: Arc::new(Mutex::new(Some((
+                1,
+                1,
+                pw::spa::param::video::VideoFormat::BGRx,
+            )))),
+            ready: Arc::new(AtomicBool::new(true)),
+            title: format!("Test stream {node_id}"),
+            window_id: Arc::new(Mutex::new(None)),
+            app_id: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            thread_handle: Arc::new(Mutex::new(None)),
+            mainloop_quit: Arc::new(Mutex::new(None)),
+            node_id,
+        })
+    }
+
+    #[test]
+    fn only_selected_pipewire_stream_processes_frames() {
+        assert!(should_process_pipewire_frame(true, 42, 42));
+        assert!(!should_process_pipewire_frame(true, 42, 43));
+        assert!(!should_process_pipewire_frame(false, 42, 42));
+        assert!(!should_process_pipewire_frame(true, NO_SELECTED_STREAM, 42));
+    }
+
+    #[test]
+    fn selecting_and_closing_preview_clears_unneeded_frame_storage() {
+        let service = PipewireCaptureService::new();
+        let first = test_stream_frame_data(42);
+        let second = test_stream_frame_data(43);
+        service
+            .stream_frames
+            .lock()
+            .extend([first.clone(), second.clone()]);
+
+        service.set_selected_stream(Some(0));
+        assert!(first.frame.lock().is_some());
+        assert!(first.cached_rgba.lock().is_some());
+        assert!(second.frame.lock().is_none());
+        assert!(second.cached_rgba.lock().is_none());
+
+        let pixels: Arc<[u8]> = Arc::from([1u8, 1, 1, 1].as_slice());
+        *second.frame.lock() = Some((
+            1,
+            1,
+            pw::spa::param::video::VideoFormat::BGRx,
+            Arc::clone(&pixels),
+        ));
+        *second.cached_rgba.lock() = Some((1, 1, 1, 1.0, 1, 1, pixels));
+        service.set_selected_stream(Some(1));
+        assert!(first.frame.lock().is_none());
+        assert!(first.cached_rgba.lock().is_none());
+        assert!(second.frame.lock().is_some());
+
+        service.set_window_list_open(false);
+        assert!(second.frame.lock().is_none());
+        assert!(second.cached_rgba.lock().is_none());
+    }
 
     #[test]
     fn pipewire_format_prefers_portal_stream_dimensions() {

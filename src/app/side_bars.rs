@@ -3,7 +3,9 @@
 //! Left tray (system tray icons) and bottom system bar (clock, keyboard, network).
 
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use wayland_client::Proxy;
 
@@ -26,10 +28,40 @@ const TRAY_GAP: i32 = 6;
 pub const SYSTEM_BAR_HEIGHT: i32 = 34;
 const SYSTEM_BAR_MIN_WIDTH: i32 = 360;
 const SIDE_BOX_GAP: i32 = 8;
+const LEFT_TRAY_FAILURE_RENDERER: u8 = 1;
+const LEFT_TRAY_FAILURE_ADAPTER: u8 = 2;
+const LEFT_TRAY_FAILURE_TEXTURE: u8 = 3;
+const LEFT_TRAY_FAILURE_GPU_RENDER: u8 = 4;
+const LEFT_TRAY_FAILURE_BUFFER_EXPORT: u8 = 5;
+const LEFT_TRAY_FAILURE_SHM_RENDER: u8 = 6;
+static LAST_LEFT_TRAY_FAILURE_STAGE: AtomicU8 = AtomicU8::new(0);
+
+fn report_left_tray_render_failure(
+    stage: u8,
+    operation: &'static str,
+    error: &str,
+    item_count: usize,
+    physical_width: i32,
+    physical_height: i32,
+    alternate_path_succeeded: bool,
+) {
+    if LAST_LEFT_TRAY_FAILURE_STAGE.swap(stage, Ordering::Relaxed) != stage {
+        tracing::warn!(
+            subsystem = "tray",
+            operation,
+            error = %error,
+            item_count,
+            physical_width,
+            physical_height,
+            alternate_path_succeeded,
+            "Left tray rendering path failed"
+        );
+    }
+}
 
 fn tray_logical_size(item_count: usize) -> (i32, i32) {
     if item_count == 0 {
-        return (0, TRAY_HEIGHT);
+        return (TRAY_BOX_WIDTH, TRAY_HEIGHT);
     }
     let rows = item_count.div_ceil(2);
     let content_height =
@@ -57,12 +89,26 @@ fn tray_icon_position(index: usize, item_count: usize) -> Option<(i32, i32)> {
     Some((x, y))
 }
 
-fn tray_bar_position(dock_width: i32, item_count: usize) -> (i32, i32) {
+fn tray_bar_position(
+    dock_width: i32,
+    item_count: usize,
+    date_time_block_enabled: bool,
+    date_time_block_gap: u32,
+) -> (i32, i32) {
     let (_, height) = tray_logical_size(item_count);
     let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
     let base_y = (app_row_height - TRAY_HEIGHT) / 2;
     let bottom = base_y + TRAY_HEIGHT;
-    (dock_width.max(0) + SIDE_BOX_GAP, bottom - height)
+    let gap = if date_time_block_enabled {
+        date_time_block_gap as i32
+    } else {
+        SIDE_BOX_GAP
+    };
+    (dock_width.max(0) + gap, bottom - height)
+}
+
+fn tray_parent_commit_required(surface_created: bool, position_changed: bool) -> bool {
+    surface_created || position_changed
 }
 
 fn system_bar_logical_width(dock_width: i32) -> i32 {
@@ -199,16 +245,16 @@ fn set_interactive_region(
     bar.input_region_key = key;
 }
 
-/// StatusNotifierItem icons in an independent rounded box to the right of the
-/// centered app row. It matches the utility box for up to four icons,
-/// then grows vertically in two-column rows as more SNI items arrive.
+/// StatusNotifierItem icons in an independent rounded box between the dock and
+/// date/time block. It grows vertically in two-column rows as more SNI items arrive.
 pub fn draw_left_tray_bar(
     dock: &mut DockInstance,
     qh: &QueueHandle<AppState>,
-    _pool: &mut SlotPool,
+    pool: &mut SlotPool,
     compositor: &CompositorState,
     subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
     items: &[crate::models::TrayItem],
+    config: &crate::config::DockConfig,
     visible: bool,
     alpha: f32,
     mut gpu_context: Option<&mut wgpu_api::Renderer>,
@@ -216,6 +262,7 @@ pub fn draw_left_tray_bar(
     dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
     let parent_surface = dock.surface.wl_surface().clone();
+    let surface_created = dock.tray_bar.is_none();
     if !ensure_surface(
         &mut dock.tray_bar,
         &parent_surface,
@@ -228,12 +275,15 @@ pub fn draw_left_tray_bar(
     }
     let (logical_width, logical_height) = tray_logical_size(items.len());
     let buffer_width = logical_width.max(1) as u32;
-    let (x, y) = tray_bar_position(dock.width as i32, items.len());
+    let (x, y) = tray_bar_position(
+        dock.width as i32,
+        items.len(),
+        config.date_time_block_enabled,
+        config.date_time_block_gap_from_dock,
+    );
     let scale = dock.scale_factor.max(0.25);
     let phys_width = (buffer_width as f64 * scale).round().max(1.0) as i32;
     let phys_height = (logical_height as f64 * scale).round().max(1.0) as i32;
-    let expected = phys_width as usize * phys_height as usize * 4;
-
     let bar = match dock.tray_bar.as_mut() {
         Some(bar) => bar,
         None => {
@@ -241,17 +291,56 @@ pub fn draw_left_tray_bar(
             return;
         }
     };
+    let position_changed = bar.position != (x, y);
     bar.position = (x, y);
     bar.subsurface.set_position(x, y);
+    if tray_parent_commit_required(surface_created, position_changed) {
+        // Subsurface attachment and position are applied by the parent commit.
+        // Commit here so the initial tray surface maps even when the main dock
+        // buffer is otherwise reused and does not receive another frame.
+        parent_surface.commit();
+    }
     bar.width = buffer_width;
     bar.height = logical_height as u32;
-    bar.cached_content.resize(expected, 0);
-    bar.cached_content.fill(0);
-    bar.cached_phys_width = phys_width;
-    bar.cached_phys_height = phys_height;
+
+    let interactive = visible && alpha > 0.0 && !items.is_empty();
+
+    let shm_content_hash = tray_shm_content_hash(phys_width, phys_height, scale, items, alpha);
+    if bar.current_buffer.is_some()
+        && bar.cached_phys_width == phys_width
+        && bar.cached_phys_height == phys_height
+        && bar.last_content_hash == shm_content_hash
+        && bar.input_region_key == u64::from(interactive)
+    {
+        if position_changed {
+            bar.surface.commit();
+        }
+        return;
+    }
+
+    // The tray is a small, mostly static surface. Prefer the SHM path so its
+    // visibility does not depend on GPU/DMA-BUF rendering succeeding.
+    let shm_error = match render_left_tray_shm(
+        pool,
+        bar,
+        qh,
+        compositor,
+        items,
+        visible,
+        alpha,
+        scale,
+        phys_width,
+        phys_height,
+    ) {
+        Ok(()) => {
+            LAST_LEFT_TRAY_FAILURE_STAGE.store(0, Ordering::Relaxed);
+            return;
+        }
+        Err(error) => error,
+    };
 
     // GPU rendering path via wgpu-api DMA-BUF
-    let gpu_success = if !items.is_empty() {
+    let gpu_result = {
         let mut draw_commands: Vec<wgpu_api::DrawCommand> = Vec::with_capacity(16);
         let scale_f32 = scale as f32;
         let width = phys_width as f32;
@@ -318,62 +407,300 @@ pub fn draw_left_tray_bar(
             }
         }
 
-        // FIX (v1.5.5): Use pooled DMABUF texture
-        if let Some(ref mut renderer) = gpu_context {
-            if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
-                match dmabuf_pool.acquire_texture(
-                    adapter, device, qh, dmabuf_state, phys_width as u32, phys_height as u32,
-                ) {
-                    Ok((texture, export_info, slot_handle)) => {
-                        if renderer.render_to_texture(
-                            &texture, phys_width as u32, phys_height as u32, 1.0, &draw_commands,
-                        ).is_err() {
-                            false
-                        } else {
-                            match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
-                                dmabuf_pool,
-                                slot_handle,
-                                dmabuf_state,
-                                qh,
-                                &export_info,
-                            ) {
-                                Ok(wl_buffer) => {
-                                    match slot_handle {
-                                        Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
-                                        None => dmabuf_pool.set_fallback_buffer_id(
-                                            wl_buffer.id(),
-                                            (phys_width as u64) * (phys_height as u64) * 4,
-                                        ),
-                                    }
-                                    let scale_i32 = scale.round().max(1.0) as i32;
-                                    bar.surface.set_buffer_scale(scale_i32);
-                                    bar.surface.attach(Some(&wl_buffer), 0, 0);
-                                    bar.surface.damage_buffer(0, 0, phys_width, phys_height);
-                                    set_interactive_region(bar, visible && !items.is_empty(), compositor, qh);
-                                    bar.surface.commit();
-                                    bar.current_buffer = None;
-                                    true
-                                }
-                                Err(_) => false,
-                            }
-                        }
-                    }
-                    Err(_) => false,
-                }
-            } else {
-                false
+        let result: Result<(), (u8, &'static str, String)> = (|| {
+            let Some(renderer) = gpu_context.as_deref_mut() else {
+                return Err((
+                    LEFT_TRAY_FAILURE_RENDERER,
+                    "renderer",
+                    "GPU renderer is unavailable".to_owned(),
+                ));
+            };
+            let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) else {
+                return Err((
+                    LEFT_TRAY_FAILURE_ADAPTER,
+                    "adapter_or_device",
+                    "GPU adapter or device is unavailable".to_owned(),
+                ));
+            };
+            let (texture, export_info, slot_handle) = dmabuf_pool
+                .acquire_texture(
+                    adapter,
+                    device,
+                    qh,
+                    dmabuf_state,
+                    phys_width as u32,
+                    phys_height as u32,
+                )
+                .map_err(|error| {
+                    (
+                        LEFT_TRAY_FAILURE_TEXTURE,
+                        "dmabuf_texture_acquisition",
+                        error.to_string(),
+                    )
+                })?;
+            renderer
+                .render_to_texture(
+                    &texture,
+                    phys_width as u32,
+                    phys_height as u32,
+                    1.0,
+                    &draw_commands,
+                )
+                .map_err(|error| (LEFT_TRAY_FAILURE_GPU_RENDER, "gpu_render_to_texture", error))?;
+            let wl_buffer = crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                dmabuf_pool,
+                slot_handle,
+                dmabuf_state,
+                qh,
+                &export_info,
+            )
+            .map_err(|error| {
+                (
+                    LEFT_TRAY_FAILURE_BUFFER_EXPORT,
+                    "wayland_dmabuf_buffer_export",
+                    error.to_string(),
+                )
+            })?;
+            match slot_handle {
+                Some((key, index)) => dmabuf_pool.set_buffer_id(key, index, wl_buffer.id()),
+                None => dmabuf_pool.set_fallback_buffer_id(
+                    wl_buffer.id(),
+                    (phys_width as u64) * (phys_height as u64) * 4,
+                ),
             }
-        } else {
-            false
-        }
-    } else {
-        false
+            let scale_i32 = scale.round().max(1.0) as i32;
+            bar.surface.set_buffer_scale(scale_i32);
+            bar.surface.attach(Some(&wl_buffer), 0, 0);
+            bar.surface.damage_buffer(0, 0, phys_width, phys_height);
+            set_interactive_region(bar, interactive, compositor, qh);
+            bar.surface.commit();
+            bar.current_buffer = None;
+            Ok(())
+        })();
+        result
     };
 
-    // GPU-only: no CPU fallback
-    if !gpu_success {
-        tracing::warn!("GPU rendering failed for left tray bar; skipping frame");
+    match gpu_result {
+        Ok(()) => {
+            bar.current_buffer = None;
+            bar.cached_content.clear();
+            bar.cached_phys_width = phys_width;
+            bar.cached_phys_height = phys_height;
+            bar.last_content_hash = 0;
+            report_left_tray_render_failure(
+                LEFT_TRAY_FAILURE_SHM_RENDER,
+                "shm_primary_render",
+                &shm_error,
+                items.len(),
+                phys_width,
+                phys_height,
+                true,
+            );
+        }
+        Err((_stage, operation, error)) => {
+            let combined_error =
+                format!("SHM primary render failed: {shm_error}; GPU {operation} failed: {error}");
+            report_left_tray_render_failure(
+                LEFT_TRAY_FAILURE_SHM_RENDER,
+                "shm_and_gpu_render",
+                &combined_error,
+                items.len(),
+                phys_width,
+                phys_height,
+                false,
+            )
+        }
     }
+}
+
+fn render_left_tray_shm(
+    pool: &mut SlotPool,
+    bar: &mut PopupSurface,
+    qh: &QueueHandle<AppState>,
+    compositor: &CompositorState,
+    items: &[crate::models::TrayItem],
+    visible: bool,
+    alpha: f32,
+    scale: f64,
+    physical_width: i32,
+    physical_height: i32,
+) -> Result<(), String> {
+    let width = usize::try_from(physical_width).map_err(|error| error.to_string())?;
+    let height = usize::try_from(physical_height).map_err(|error| error.to_string())?;
+    let pixel_len = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "tray SHM frame dimensions overflowed".to_owned())?;
+    let content_hash = tray_shm_content_hash(physical_width, physical_height, scale, items, alpha);
+
+    if bar.current_buffer.is_some()
+        && bar.cached_phys_width == physical_width
+        && bar.cached_phys_height == physical_height
+        && bar.last_content_hash == content_hash
+        && bar.input_region_key == u64::from(visible && alpha > 0.0 && !items.is_empty())
+    {
+        return Ok(());
+    }
+
+    bar.cached_content.resize(pixel_len, 0);
+    bar.cached_content.fill(0);
+    render_tray_shm_pixels(&mut bar.cached_content, width, height, scale, items, alpha);
+
+    let stride = physical_width
+        .checked_mul(4)
+        .ok_or_else(|| "tray SHM frame stride overflowed".to_owned())?;
+    let (buffer, canvas) = pool
+        .create_buffer(
+            physical_width,
+            physical_height,
+            stride,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+        )
+        .map_err(|error| error.to_string())?;
+    if canvas.len() < bar.cached_content.len() {
+        return Err("tray SHM buffer canvas is smaller than the rendered frame".to_owned());
+    }
+    canvas[..bar.cached_content.len()].copy_from_slice(&bar.cached_content);
+
+    bar.surface.set_buffer_scale(scale.round().max(1.0) as i32);
+    buffer
+        .attach_to(&bar.surface)
+        .map_err(|error| error.to_string())?;
+    bar.surface
+        .damage_buffer(0, 0, physical_width, physical_height);
+    set_interactive_region(
+        bar,
+        visible && alpha > 0.0 && !items.is_empty(),
+        compositor,
+        qh,
+    );
+    bar.surface.commit();
+    bar.cached_phys_width = physical_width;
+    bar.cached_phys_height = physical_height;
+    bar.last_content_hash = content_hash;
+    bar.current_buffer = Some(buffer);
+    Ok(())
+}
+
+fn tray_shm_content_hash(
+    physical_width: i32,
+    physical_height: i32,
+    scale: f64,
+    items: &[crate::models::TrayItem],
+    alpha: f32,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    physical_width.hash(&mut hasher);
+    physical_height.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    alpha.to_bits().hash(&mut hasher);
+    items.len().hash(&mut hasher);
+    for item in items {
+        if let Some(icon) = &item.icon {
+            1u8.hash(&mut hasher);
+            icon.width.hash(&mut hasher);
+            icon.height.hash(&mut hasher);
+            icon.rgba.hash(&mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn render_tray_shm_pixels(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    scale: f64,
+    items: &[crate::models::TrayItem],
+    alpha: f32,
+) {
+    let Some(required_len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if width == 0 || height == 0 || pixels.len() < required_len {
+        return;
+    }
+
+    let radius = (7.0 * scale.max(0.25)) as f32;
+    let corner_alpha = (alpha.clamp(0.0, 1.0) * 0.96 * 255.0).round() as u8;
+    for y in 0..height {
+        for x in 0..width {
+            let nearest_x = (x as f32 + 0.5).clamp(radius, width as f32 - radius);
+            let nearest_y = (y as f32 + 0.5).clamp(radius, height as f32 - radius);
+            let dx = x as f32 + 0.5 - nearest_x;
+            let dy = y as f32 + 0.5 - nearest_y;
+            if dx * dx + dy * dy <= radius * radius {
+                let offset = (y * width + x) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&[
+                    premultiply(33, corner_alpha),
+                    premultiply(27, corner_alpha),
+                    premultiply(28, corner_alpha),
+                    corner_alpha,
+                ]);
+            }
+        }
+    }
+
+    for (index, item) in items.iter().enumerate() {
+        let Some(icon) = item.icon.as_ref() else {
+            continue;
+        };
+        let Some(source_len) = (icon.width as usize)
+            .checked_mul(icon.height as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            continue;
+        };
+        if icon.width == 0 || icon.height == 0 || icon.rgba.len() < source_len {
+            continue;
+        }
+        let Some((logical_x, logical_y)) = tray_icon_position(index, items.len()) else {
+            continue;
+        };
+        let icon_size = (TRAY_ICON_SIZE as f64 * scale).round().max(1.0) as usize;
+        let dest_x = (logical_x as f64 * scale).round() as usize;
+        let dest_y = (logical_y as f64 * scale).round() as usize;
+        for y in 0..icon_size {
+            let target_y = dest_y + y;
+            if target_y >= height {
+                break;
+            }
+            let source_y = y * icon.height as usize / icon_size;
+            for x in 0..icon_size {
+                let target_x = dest_x + x;
+                if target_x >= width {
+                    break;
+                }
+                let source_x = x * icon.width as usize / icon_size;
+                let source = (source_y * icon.width as usize + source_x) * 4;
+                let target = (target_y * width + target_x) * 4;
+                blend_rgba_over_bgra(
+                    &mut pixels[target..target + 4],
+                    &icon.rgba[source..source + 4],
+                    alpha,
+                );
+            }
+        }
+    }
+}
+
+fn premultiply(channel: u8, alpha: u8) -> u8 {
+    ((channel as u16 * alpha as u16 + 127) / 255) as u8
+}
+
+fn blend_rgba_over_bgra(destination: &mut [u8], source: &[u8], opacity: f32) {
+    let source_alpha = source[3] as f32 / 255.0 * opacity.clamp(0.0, 1.0);
+    let inverse_alpha = 1.0 - source_alpha;
+    let destination_alpha = destination[3] as f32 / 255.0;
+    let output_alpha = source_alpha + destination_alpha * inverse_alpha;
+    for (destination_channel, source_channel) in [2, 1, 0].into_iter().enumerate() {
+        let output = source[source_channel] as f32 / 255.0 * source_alpha
+            + destination[destination_channel] as f32 / 255.0 * inverse_alpha;
+        destination[destination_channel] = (output.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    destination[3] = (output_alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
 /// Keyboard layout, network rates and clock in a passive, always-opaque strip
@@ -636,12 +963,24 @@ pub fn draw_bottom_system_bar(
         if let Some(ref mut renderer) = gpu_context {
             if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
                 match dmabuf_pool.acquire_texture(
-                    adapter, device, qh, dmabuf_state, phys_width as u32, phys_height as u32,
+                    adapter,
+                    device,
+                    qh,
+                    dmabuf_state,
+                    phys_width as u32,
+                    phys_height as u32,
                 ) {
                     Ok((texture, export_info, slot_handle)) => {
-                        if renderer.render_to_texture(
-                            &texture, phys_width as u32, phys_height as u32, 1.0, &draw_commands,
-                        ).is_err() {
+                        if renderer
+                            .render_to_texture(
+                                &texture,
+                                phys_width as u32,
+                                phys_height as u32,
+                                1.0,
+                                &draw_commands,
+                            )
+                            .is_err()
+                        {
                             false
                         } else {
                             match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -653,7 +992,9 @@ pub fn draw_bottom_system_bar(
                             ) {
                                 Ok(wl_buffer) => {
                                     match slot_handle {
-                                        Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                        Some((k, idx)) => {
+                                            dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                        }
                                         None => dmabuf_pool.set_fallback_buffer_id(
                                             wl_buffer.id(),
                                             (phys_width as u64) * (phys_height as u64) * 4,
@@ -690,7 +1031,88 @@ pub fn draw_bottom_system_bar(
 
 #[cfg(test)]
 mod tests {
-    use super::keyboard_flag_asset_code;
+    use super::{
+        keyboard_flag_asset_code, render_tray_shm_pixels, tray_bar_position, tray_icon_position,
+        tray_logical_size, tray_parent_commit_required,
+    };
+    use crate::models::{TrayIcon, TrayItem, TrayStatus};
+
+    fn tray_item_with_icon(rgba: Vec<u8>, width: u32, height: u32) -> TrayItem {
+        TrayItem {
+            key: "test-item".into(),
+            service_name: "test.service".into(),
+            object_path: "/test".into(),
+            interface_name: "org.freedesktop.StatusNotifierItem".into(),
+            id: "test-item".into(),
+            title: "Test item".into(),
+            category: "ApplicationStatus".into(),
+            status: TrayStatus::Active,
+            icon_name: String::new(),
+            icon_theme_path: None,
+            icon: Some(TrayIcon {
+                rgba,
+                width,
+                height,
+            }),
+            tooltip: String::new(),
+            item_is_menu: false,
+            menu_path: None,
+        }
+    }
+
+    #[test]
+    fn empty_left_tray_keeps_visible_box_geometry() {
+        assert_eq!(tray_logical_size(0), (76, 72));
+        assert_eq!(tray_logical_size(1), (76, 72));
+    }
+
+    #[test]
+    fn tray_keeps_the_near_dock_position_when_date_time_is_disabled() {
+        assert_eq!(tray_bar_position(420, 0, false, 4).0, 428);
+    }
+
+    #[test]
+    fn tray_surface_creation_and_movement_commit_parent_state() {
+        assert!(tray_parent_commit_required(true, false));
+        assert!(tray_parent_commit_required(false, true));
+        assert!(!tray_parent_commit_required(false, false));
+    }
+
+    #[test]
+    fn empty_tray_shm_frame_still_draws_panel() {
+        let mut pixels = vec![0; 76 * 72 * 4];
+
+        render_tray_shm_pixels(&mut pixels, 76, 72, 1.0, &[], 1.0);
+
+        let panel = (10 * 76 + 10) * 4;
+        assert_eq!(&pixels[panel..panel + 4], &[32, 26, 27, 245]);
+    }
+
+    #[test]
+    fn tray_shm_render_draws_panel_and_rgba_icon_as_premultiplied_bgra() {
+        let items = [tray_item_with_icon(vec![255, 0, 0, 255], 1, 1)];
+        let mut pixels = vec![0; 76 * 72 * 4];
+
+        render_tray_shm_pixels(&mut pixels, 76, 72, 1.0, &items, 1.0);
+
+        let panel = (10 * 76 + 10) * 4;
+        assert_eq!(&pixels[panel..panel + 4], &[32, 26, 27, 245]);
+        let (icon_x, icon_y) = tray_icon_position(0, 1).unwrap();
+        let icon = (icon_y as usize * 76 + icon_x as usize) * 4;
+        assert_eq!(&pixels[icon..icon + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn tray_shm_render_skips_malformed_icon_data_without_losing_panel() {
+        let items = [tray_item_with_icon(vec![255, 0, 0], 2, 2)];
+        let mut pixels = vec![0; 76 * 72 * 4];
+
+        render_tray_shm_pixels(&mut pixels, 76, 72, 1.0, &items, 1.0);
+
+        let (icon_x, icon_y) = tray_icon_position(0, 1).unwrap();
+        let icon = (icon_y as usize * 76 + icon_x as usize) * 4;
+        assert_eq!(&pixels[icon..icon + 4], &[32, 26, 27, 245]);
+    }
 
     #[test]
     fn keyboard_layouts_resolve_to_matching_flag_assets() {
@@ -708,4 +1130,3 @@ mod tests {
         assert_eq!(keyboard_flag_asset_code(""), None);
     }
 }
-

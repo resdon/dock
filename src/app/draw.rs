@@ -37,6 +37,9 @@ pub struct DrawFrameData<'a> {
 
 impl AppState {
     pub fn draw(&mut self, qh: &QueueHandle<Self>, render_dock: bool) {
+        let _cpu_scope = crate::services::cpu_profiler::scope(
+            crate::services::cpu_profiler::Phase::AppStateDraw,
+        );
         let box_size = self.config.icon_size as i32;
         let spacing = self.config.spacing as i32;
 
@@ -161,9 +164,8 @@ impl AppState {
             // rclone_popup::draw_rclone_popup(...);
             // process_popup::draw_process_popup(...);
 
-            // Main application row, left tray box, right utility box, and the
-            // lower system strip are independent visual regions. Only the app
-            // row is rendered into the top-level layer-surface buffer.
+            // The application row and utility surfaces are independent visual
+            // regions. Only the app row is rendered into the top-level surface.
             let first_buffer = dock_instance.current_buffer.is_none();
             if render_dock || first_buffer {
                 dock::draw_main_dock(
@@ -207,21 +209,6 @@ impl AppState {
                 self.pending_focus_app_id = None;
             }
 
-            // Render tray icons on their sibling surface alongside the app row.
-            super::side_bars::draw_left_tray_bar(
-                dock_instance,
-                qh,
-                &mut self.pool,
-                &self.compositor_state,
-                self.subcompositor.as_ref(),
-                &self.tray_items,
-                true,
-                self.hide_state.current_alpha,
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
-            );
-
             // Side bars: remaining widgets are disabled.
             // super::widget_bar::draw_status_widget_bar(...);
             // side_bars::draw_bottom_system_bar(...);
@@ -239,18 +226,33 @@ impl AppState {
                 &self.dmabuf_pool,
             );
 
-            // Running app indicators sit to the left of the keyboard-layout block.
+            // Background tray applications sit to the left of the keyboard-layout block.
             super::running_apps_block::draw_running_apps_block(
                 dock_instance,
                 qh,
-                &apps_in_dock,
-                &running_by_app,
-                &self.icon_cache,
+                &self.registered_tray_items,
+                &self.background_apps,
                 self.hide_state.current_alpha,
                 &self.config,
                 self.gpu_context.as_mut(),
                 &self.dmabuf_state,
                 &self.dmabuf_pool,
+            );
+
+            // Desktop-file grid at the lower-left screen corner.
+            let grid_output_size = self
+                .output_state
+                .info(&dock_instance.output)
+                .and_then(|info| info.logical_size)
+                .unwrap_or((1920, 1080));
+            super::screen_grid::draw_screen_grid(
+                dock_instance,
+                &mut self.pool,
+                &self.config,
+                &self.desktop_file_grid,
+                grid_output_size,
+                &self.compositor_state,
+                qh,
             );
 
             // Date/time block — separate layer surface to the right of the dock

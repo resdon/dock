@@ -12,9 +12,13 @@ flowchart LR
     E[PipeWire Thread] --> F[Stream Capture]
     G[D-Bus Thread] --> H[Async Runtime]
     I[System Monitor] --> J[Process Scanner]
+    K[Background-App Monitor] --> L[Process and Icon Scan]
+    M[Desktop Grid Worker] --> N[Desktop Scan, Icon Decode, Index Cache]
     A -.->|channels| E
     A -.->|channels| G
     A -.->|channels| I
+    K -.->|changed snapshots| A
+    N -.->|snapshots / saved positions| A
 ```
 
 ## Main Thread (Wayland + Rendering)
@@ -57,6 +61,7 @@ flowchart LR
 
 **Responsibilities:**
 - System tray (StatusNotifierWatcher) communication
+- Publish active/attention tray items only; do not infer tray icons from application IDs.
 - Unity launcher badge updates
 - Bluetooth device monitoring
 - PipeWire portal session management
@@ -70,17 +75,24 @@ flowchart LR
 - `zbus::Connection` — owned by tokio runtime
 - `tokio::sync::mpsc` — channels for sending results to main thread
 
-## System Monitor Thread
+## System and Background-App Monitor Threads
 
 **Responsibilities:**
-- Process scanning via `sysinfo`
+- System process scanning via `sysinfo`
+- Background-app discovery for an explicit list of known clients, including
+  Steam and common BitTorrent applications
 - CPU and memory usage monitoring
 - NVIDIA GPU monitoring via `nvidia-smi`
 
 **Constraints:**
-- Runs on a dedicated thread spawned via `std::thread::spawn`.
-- Scans at a low frequency (e.g., 1 Hz) to avoid CPU overhead.
+- Monitors run on dedicated threads spawned via `std::thread::spawn`.
+- System metrics are scanned at a low frequency to avoid CPU overhead.
 - Results are shared via `parking_lot::Mutex` or channels.
+- Background-app discovery runs every four seconds, resolves icons only when
+  the detected app set changes, and sends snapshots to the main thread by channel.
+- Desktop-grid scanning checks `~/Desktop` every three seconds, loads file-type
+  icons off-thread, and sends snapshots to the Wayland thread; position-cache
+  writes are also handled by that worker.
 
 ## Cross-Thread Communication Patterns
 
@@ -143,6 +155,15 @@ pub fn render_frame(&mut self) {
 ```
 
 Set `RUST_LOG=dock=trace` for detailed per-thread logging with span information.
+
+For sustained process CPU rises, run `cargo run --features cpu-profiler`. The
+monitor uses process CPU-time deltas, so worker threads are included in the
+overall trend. Its named code scopes measure CPU on the thread executing each
+scope; the PipeWire summary separates buffer acquisition, copy/packing, RGBA
+conversion, frame publication, and reads delivered to the UI/render path.
+Unscoped CPU is not automatically attributed to a particular worker or
+function. Add scopes to worker callbacks when deeper in-process attribution is
+needed, or collect a sampling profile when an alert reports rising unscoped CPU.
 
 ## Reference
 
