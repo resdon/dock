@@ -1,6 +1,6 @@
 [package]
 name = "dock"
-version = "1.5.7"
+version = "1.5.8"
 edition = "2021"
 default-run = "dock"
 
@@ -32,6 +32,7 @@ sysinfo = "0.40"
 # Add your image lookup dependencies from your proof-of-concept scripts:
 linicon = "2.3"
 image = "0.25.10"
+flate2 = "1.1"
 base64 = "0.22" # Required to encode the binary image bytes over the terminal stream
 walkdir = "2.5.0"
 resvg = "0.47.0"

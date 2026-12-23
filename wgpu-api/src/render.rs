@@ -170,6 +170,38 @@ pub enum DrawCommand {
         /// When centering, `position.x` is ignored and text is centered within `max_width`.
         align: f32,
     },
+    /// Draw text using a specific named font family.
+    TextWithFont {
+        /// Baseline position in screen space.
+        position: Point,
+        /// Text content.
+        content: String,
+        /// Font size in logical pixels.
+        font_size: f32,
+        /// Text color.
+        color: Color,
+        /// Horizontal alignment within the max_width (0.0=left, 0.5=center, 1.0=right).
+        align: f32,
+        /// Name of the font family already registered with the renderer.
+        font_family: String,
+    },
+    /// Draw text using a specific maximum width for shaping and wrapping.
+    TextWithMaxWidth {
+        /// Baseline position in screen space.
+        position: Point,
+        /// Text content.
+        content: String,
+        /// Font size in logical pixels.
+        font_size: f32,
+        /// Text color.
+        color: Color,
+        /// Horizontal alignment within `max_width` (0.0=left, 0.5=center, 1.0=right).
+        align: f32,
+        /// Optional registered font family; `None` uses the renderer's default family.
+        font_family: Option<String>,
+        /// Maximum text width in the same coordinate space as `position`.
+        max_width: f32,
+    },
     /// Begin a clipped region.
     PushClip {
         /// Clipping rectangle in screen space.

@@ -24,6 +24,56 @@ fn rgba_to_bgra(pixels: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawSpan {
+    Solid {
+        start: usize,
+        vertex_count: usize,
+    },
+    Textured {
+        texture_id: TextureId,
+        start: usize,
+        vertex_count: usize,
+    },
+}
+
+fn append_draw_span(spans: &mut Vec<DrawSpan>, span: DrawSpan) {
+    if let Some(last) = spans.last_mut() {
+        match (last, span) {
+            (
+                DrawSpan::Solid {
+                    start,
+                    vertex_count,
+                },
+                DrawSpan::Solid {
+                    start: next_start,
+                    vertex_count: next_count,
+                },
+            ) if *start + *vertex_count == next_start => {
+                *vertex_count += next_count;
+                return;
+            }
+            (
+                DrawSpan::Textured {
+                    texture_id,
+                    start,
+                    vertex_count,
+                },
+                DrawSpan::Textured {
+                    texture_id: next_texture_id,
+                    start: next_start,
+                    vertex_count: next_count,
+                },
+            ) if *texture_id == next_texture_id && *start + *vertex_count == next_start => {
+                *vertex_count += next_count;
+                return;
+            }
+            _ => {}
+        }
+    }
+    spans.push(span);
+}
+
 /// GPU backend to use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RendererBackend {
@@ -176,6 +226,50 @@ impl Renderer {
                 log::debug!("Lazy initialized TextManager for GPU text rendering");
             }
         }
+    }
+
+    /// Registers application-provided font data for named-family text commands.
+    ///
+    /// # Ownership
+    /// The renderer copies the font data into its text system and retains it for
+    /// the lifetime of the renderer. Re-registering the same family is ignored.
+    pub fn register_font_data(&mut self, family: &str, data: &[u8]) {
+        self.get_or_init_text_manager();
+        if let Some(text_manager) = self.text_manager.as_mut() {
+            text_manager.register_font_data(family, data);
+        }
+    }
+
+    /// Return the number of shaped text lines for the given font and width.
+    ///
+    /// This uses the same shaping cache and line-wrap behavior as text draw
+    /// commands.
+    ///
+    /// # Coordinate Space
+    /// `font_size` and `max_width` must use the same coordinate space and scale
+    /// as the corresponding text draw command.
+    ///
+    /// # Return
+    /// Returns `None` when no GPU text renderer is available; otherwise returns
+    /// at least one shaped line.
+    pub fn measure_text_line_count(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        font_family: Option<&str>,
+        max_width: f32,
+    ) -> Option<usize> {
+        self.get_or_init_text_manager();
+        let text_manager = self.text_manager.as_mut()?;
+        Some(text_manager.measure_line_count(crate::text_render::TextItem {
+            text: text.to_owned(),
+            position: (0.0, 0.0),
+            font_size,
+            font_family: font_family.map(str::to_owned),
+            color: [1.0; 4],
+            max_width,
+            align: 0.0,
+        }))
     }
 
     /// Create a new Renderer with default configuration.
@@ -1219,14 +1313,11 @@ impl Renderer {
 
         // FIX (v1.5.5): Collect all vertices into batched vectors instead of
         // creating a GPU buffer per primitive.
-        let mut solid_vertices: Vec<crate::backend::SolidVertex> = Vec::with_capacity(
-            commands.len() * 6,
-        );
-        // Group textured quads by texture ID so each texture gets one draw call
-        let mut textured_batches: std::collections::HashMap<
-            crate::texture::TextureId,
-            Vec<crate::backend::TexturedVertex>,
-        > = std::collections::HashMap::new();
+        let mut solid_vertices: Vec<crate::backend::SolidVertex> =
+            Vec::with_capacity(commands.len() * 6);
+        let mut textured_vertices: Vec<crate::backend::TexturedVertex> =
+            Vec::with_capacity(commands.len() * 6);
+        let mut draw_spans = Vec::with_capacity(commands.len());
 
         for cmd in commands {
             match cmd {
@@ -1243,7 +1334,15 @@ impl Renderer {
                     let y1 = to_y((rect.y + rect.height) * coordinate_scale);
                     let c = [color.r, color.g, color.b, color.a];
                     let quad = crate::backend::SolidVertex::quad(x0, y0, x1 - x0, y1 - y0, c);
+                    let start = solid_vertices.len();
                     solid_vertices.extend_from_slice(&quad);
+                    append_draw_span(
+                        &mut draw_spans,
+                        DrawSpan::Solid {
+                            start,
+                            vertex_count: quad.len(),
+                        },
+                    );
                 }
                 crate::render::DrawCommand::Image {
                     dest_rect,
@@ -1264,10 +1363,16 @@ impl Renderer {
                     ];
                     let quad =
                         crate::backend::TexturedVertex::quad(x0, y0, x1 - x0, y1 - y0, uv, c);
-                    textured_batches
-                        .entry(*texture)
-                        .or_insert_with(|| Vec::with_capacity(36))
-                        .extend_from_slice(&quad);
+                    let start = textured_vertices.len();
+                    textured_vertices.extend_from_slice(&quad);
+                    append_draw_span(
+                        &mut draw_spans,
+                        DrawSpan::Textured {
+                            texture_id: *texture,
+                            start,
+                            vertex_count: quad.len(),
+                        },
+                    );
                 }
                 crate::render::DrawCommand::Text {
                     position,
@@ -1284,8 +1389,56 @@ impl Renderer {
                                 position.y * coordinate_scale,
                             ),
                             font_size: *font_size * coordinate_scale,
+                            font_family: None,
                             color: [color.r, color.g, color.b, color.a],
                             max_width: width,
+                            align: *align,
+                        });
+                    }
+                }
+                crate::render::DrawCommand::TextWithFont {
+                    position,
+                    content,
+                    font_size,
+                    color,
+                    align,
+                    font_family,
+                } => {
+                    if let Some(tm) = text_manager.as_deref_mut() {
+                        tm.add_text(crate::text_render::TextItem {
+                            text: content.clone(),
+                            position: (
+                                position.x * coordinate_scale,
+                                position.y * coordinate_scale,
+                            ),
+                            font_size: *font_size * coordinate_scale,
+                            font_family: Some(font_family.clone()),
+                            color: [color.r, color.g, color.b, color.a],
+                            max_width: width,
+                            align: *align,
+                        });
+                    }
+                }
+                crate::render::DrawCommand::TextWithMaxWidth {
+                    position,
+                    content,
+                    font_size,
+                    color,
+                    align,
+                    font_family,
+                    max_width,
+                } => {
+                    if let Some(tm) = text_manager.as_deref_mut() {
+                        tm.add_text(crate::text_render::TextItem {
+                            text: content.clone(),
+                            position: (
+                                position.x * coordinate_scale,
+                                position.y * coordinate_scale,
+                            ),
+                            font_size: *font_size * coordinate_scale,
+                            font_family: font_family.clone(),
+                            color: [color.r, color.g, color.b, color.a],
+                            max_width: *max_width * coordinate_scale,
                             align: *align,
                         });
                     }
@@ -1309,10 +1462,16 @@ impl Renderer {
                     ];
                     let quad =
                         crate::backend::TexturedVertex::quad(x0, y0, x1 - x0, y1 - y0, uv, c);
-                    textured_batches
-                        .entry(*texture)
-                        .or_insert_with(|| Vec::with_capacity(36))
-                        .extend_from_slice(&quad);
+                    let start = textured_vertices.len();
+                    textured_vertices.extend_from_slice(&quad);
+                    append_draw_span(
+                        &mut draw_spans,
+                        DrawSpan::Textured {
+                            texture_id: *texture,
+                            start,
+                            vertex_count: quad.len(),
+                        },
+                    );
                 }
                 // State-changing commands are handled implicitly
                 crate::render::DrawCommand::PushClip { .. }
@@ -1322,84 +1481,68 @@ impl Renderer {
             }
         }
 
-        // FIX (v1.5.5): Draw all solid quads in a single batch.
-        // Ensure buffers are ready before borrowing pipelines to avoid borrow conflicts.
-        let solid_vertex_count = solid_vertices.len() as u32;
-        if solid_vertex_count > 0 {
-            backend.ensure_solid_vertex_buffer(solid_vertex_count);
+        // Upload each primitive type once, then issue compatible adjacent draw spans
+        // in command order so later overlays remain visible above textured images.
+        if !solid_vertices.is_empty() {
+            backend.ensure_solid_vertex_buffer(solid_vertices.len() as u32);
+            if let Some(buffer) = backend.solid_vertex_buffer() {
+                backend
+                    .queue()
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&solid_vertices));
+            }
         }
-        let solid_pipeline = backend.solid_pipeline();
-        if let Some(pipeline) = solid_pipeline {
-            if let Some(buf) = backend.solid_vertex_buffer() {
-                backend.queue().write_buffer(
-                    buf,
-                    0,
-                    bytemuck::cast_slice(&solid_vertices),
-                );
-                render_pass.set_pipeline(pipeline);
-                if let Some(bind_group) = backend.uniform_bind_group() {
-                    render_pass.set_bind_group(0, bind_group, &[]);
-                }
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..solid_vertex_count, 0..1);
+        if !textured_vertices.is_empty() {
+            backend.ensure_textured_vertex_buffer(textured_vertices.len() as u32);
+            if let Some(buffer) = backend.textured_vertex_buffer() {
+                backend
+                    .queue()
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&textured_vertices));
             }
         }
 
-        // FIX (v1.5.5): Draw all textured quads, grouped by texture.
-        // Write all vertices at different offsets so the GPU doesn't race between
-        // write_buffer calls. Each texture draws from its own offset range.
-        let total_textured: usize = textured_batches.values().map(|v| v.len()).sum();
-        if total_textured > 0 {
-            backend.ensure_textured_vertex_buffer(total_textured as u32);
-        }
-        let textured_pipeline = backend.textured_pipeline();
-        if let Some(pipeline) = textured_pipeline {
-            if let Some(buf) = backend.textured_vertex_buffer() {
-                // Collect all vertices into one contiguous slice at distinct offsets
-                let mut offset: u64 = 0;
-                let draws: Vec<(TextureId, u64, u32)> = textured_batches
-                    .iter()
-                    .filter_map(|(tid, verts)| {
-                        if verts.is_empty() {
-                            return None;
-                        }
-                        let vertex_count = verts.len() as u32;
-                        let byte_offset = offset;
-                        offset += (vertex_count as u64) * (std::mem::size_of::<crate::backend::TexturedVertex>() as u64);
-                        Some((*tid, byte_offset, vertex_count))
-                    })
-                    .collect();
-
-                // Write all vertices at once
-                if !draws.is_empty() {
-                    let mut all_vertices = Vec::with_capacity(total_textured);
-                    for (tid, _, _) in &draws {
-                        if let Some(verts) = textured_batches.get(tid) {
-                            all_vertices.extend_from_slice(verts);
-                        }
-                    }
-                    backend.queue().write_buffer(
-                        buf,
-                        0,
-                        bytemuck::cast_slice(&all_vertices),
-                    );
-                }
-
-                // Draw each texture from its offset
-                let mut offset: u64 = 0;
-                for (texture_id, _byte_offset, vertex_count) in &draws {
-                    if *vertex_count == 0 {
+        for span in draw_spans {
+            match span {
+                DrawSpan::Solid {
+                    start,
+                    vertex_count,
+                } => {
+                    let Some(pipeline) = backend.solid_pipeline() else {
                         continue;
-                    }
+                    };
+                    let Some(buffer) = backend.solid_vertex_buffer() else {
+                        continue;
+                    };
                     render_pass.set_pipeline(pipeline);
-                    let slice_start = offset * (std::mem::size_of::<crate::backend::TexturedVertex>() as u64);
-                    let slice_end = (offset + *vertex_count as u64) * (std::mem::size_of::<crate::backend::TexturedVertex>() as u64);
-                    render_pass.set_vertex_buffer(0, buf.slice(slice_start..slice_end));
-                    if let Some(bind_group) = backend.get_texture_bind_group(*texture_id) {
+                    if let Some(bind_group) = backend.uniform_bind_group() {
                         render_pass.set_bind_group(0, bind_group, &[]);
-                        render_pass.draw(0..*vertex_count, 0..1);
                     }
-                    offset += *vertex_count as u64;
+                    let vertex_size = std::mem::size_of::<crate::backend::SolidVertex>() as u64;
+                    let start_bytes = start as u64 * vertex_size;
+                    let end_bytes = (start as u64 + vertex_count as u64) * vertex_size;
+                    render_pass.set_vertex_buffer(0, buffer.slice(start_bytes..end_bytes));
+                    render_pass.draw(0..vertex_count as u32, 0..1);
+                }
+                DrawSpan::Textured {
+                    texture_id,
+                    start,
+                    vertex_count,
+                } => {
+                    let Some(pipeline) = backend.textured_pipeline() else {
+                        continue;
+                    };
+                    let Some(buffer) = backend.textured_vertex_buffer() else {
+                        continue;
+                    };
+                    let Some(bind_group) = backend.get_texture_bind_group(texture_id) else {
+                        continue;
+                    };
+                    render_pass.set_pipeline(pipeline);
+                    render_pass.set_bind_group(0, bind_group, &[]);
+                    let vertex_size = std::mem::size_of::<crate::backend::TexturedVertex>() as u64;
+                    let start_bytes = start as u64 * vertex_size;
+                    let end_bytes = (start as u64 + vertex_count as u64) * vertex_size;
+                    render_pass.set_vertex_buffer(0, buffer.slice(start_bytes..end_bytes));
+                    render_pass.draw(0..vertex_count as u32, 0..1);
                 }
             }
         }
@@ -1605,6 +1748,61 @@ mod tests {
     #[test]
     fn rgba_upload_conversion_matches_bgra_texture_format() {
         assert_eq!(rgba_to_bgra(&[10, 20, 30, 40]), vec![30, 20, 10, 40]);
+    }
+
+    #[test]
+    fn draw_spans_keep_solid_overlays_after_textured_images() {
+        let texture_id = TextureId::new(7);
+        let mut spans = Vec::new();
+
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Solid {
+                start: 0,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Solid {
+                start: 6,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Textured {
+                texture_id,
+                start: 0,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Solid {
+                start: 12,
+                vertex_count: 6,
+            },
+        );
+
+        assert_eq!(
+            spans,
+            vec![
+                DrawSpan::Solid {
+                    start: 0,
+                    vertex_count: 12,
+                },
+                DrawSpan::Textured {
+                    texture_id,
+                    start: 0,
+                    vertex_count: 6,
+                },
+                DrawSpan::Solid {
+                    start: 12,
+                    vertex_count: 6,
+                },
+            ]
+        );
     }
 
     #[test]

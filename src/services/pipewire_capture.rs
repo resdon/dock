@@ -75,7 +75,7 @@
 //! - `futures-util` — async stream handling
 
 use std::collections::{HashMap, HashSet};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -92,12 +92,13 @@ use pw::spa::pod::Pod;
 
 /// Frame data from a single PipeWire capture stream.
 ///
-/// Each captured window has one `StreamFrameData` instance, updated continuously
-/// by its dedicated stream thread. The frame buffer holds the latest raw video
-/// data, which is converted to RGBA on demand by `get_active_frame()`.
+/// Each captured window has one `StreamFrameData` instance, updated by its
+/// dedicated stream thread. The selected stream retains its latest full-size
+/// frame; inactive streams retain only a bounded RGBA thumbnail snapshot.
 pub struct StreamFrameData {
     /// Latest captured frame: (width, height, video format, tightly packed raw pixel bytes).
-    /// Updated by the stream thread's `process` callback on every buffer.
+    /// Updated by the stream thread's `process` callback for the selected stream.
+    /// Cleared when the stream becomes inactive, after refreshing its thumbnail.
     /// The byte payload is reference-counted so readers can take a stable
     /// snapshot without cloning the full frame while holding the mutex.
     /// PipeWire's borrowed buffer is copied once into this Arc because its
@@ -108,10 +109,20 @@ pub struct StreamFrameData {
     /// pixel array (~8MB for 1080p). This eliminates the allocation hotspot
     /// that caused massive memory churn on every render frame.
     pub frame: Arc<Mutex<Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>>>,
-    /// Monotonically increasing generation counter, incremented each time a new
-    /// frame buffer is captured. The render thread compares this against the
-    /// last-rendered generation to skip redundant texture uploads and frame
-    /// conversions when the underlying capture content hasn't changed.
+    /// Bounded RGBA snapshot used while this stream is inactive. It is seeded
+    /// from the first usable buffer, refreshed at most once per second while
+    /// the window-list popup is open or closed, and refreshed when the selected
+    /// stream is deselected, without retaining full-resolution PipeWire payloads.
+    preview_snapshot: Arc<Mutex<Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>>>,
+    /// Dimensions of the latest successfully copied frame, packed as width in
+    /// the upper 32 bits and height in the lower 32 bits. This small value is
+    /// retained for the stream lifetime so a cached GPU preview can be laid
+    /// out after its CPU pixel payload is released and the popup is reopened.
+    last_captured_dimensions: Arc<std::sync::atomic::AtomicU64>,
+    /// Monotonically increasing generation counter, incremented when new full
+    /// frame or thumbnail pixels are published. The render thread compares this
+    /// against the last-rendered generation to skip redundant texture uploads
+    /// and frame conversions when the underlying capture content hasn't changed.
     ///
     /// **FIX (v1.5.5)**: Added to enable content-hash caching in the window list
     /// popup. Without the generation counter, the popup had no way to detect
@@ -228,12 +239,107 @@ pub struct StreamBinding {
 /// - **Draw loop**: updates `window_ids` map for stream-to-window binding
 const NO_SELECTED_STREAM: u64 = u64::MAX;
 
+struct FrameReadyNotifier {
+    fd: OwnedFd,
+}
+
+impl FrameReadyNotifier {
+    fn new() -> std::io::Result<Self> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        // SAFETY: eventfd returned a new, owned file descriptor.
+        Ok(Self {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        })
+    }
+
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    fn notify(&self) {
+        let value = 1u64;
+        loop {
+            let written = unsafe {
+                libc::write(
+                    self.fd.as_raw_fd(),
+                    (&value as *const u64).cast(),
+                    std::mem::size_of::<u64>(),
+                )
+            };
+            if written == std::mem::size_of::<u64>() as isize {
+                return;
+            }
+            if written < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            // EAGAIN means a notification is already pending; other failures
+            // are best-effort because the next PipeWire frame will retry.
+            return;
+        }
+    }
+
+    fn drain(&self) -> bool {
+        let mut value = 0u64;
+        loop {
+            let read = unsafe {
+                libc::read(
+                    self.fd.as_raw_fd(),
+                    (&mut value as *mut u64).cast(),
+                    std::mem::size_of::<u64>(),
+                )
+            };
+            if read == std::mem::size_of::<u64>() as isize {
+                return true;
+            }
+            if read < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            return false;
+        }
+    }
+}
+
 fn should_process_pipewire_frame(
     popup_open: bool,
     selected_node_id: u64,
     stream_node_id: u32,
 ) -> bool {
     popup_open && selected_node_id == u64::from(stream_node_id)
+}
+
+const PREVIEW_SNAPSHOT_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(1);
+
+fn should_process_or_refresh_preview(
+    is_selected: bool,
+    has_preview_snapshot: bool,
+    refresh_due: bool,
+) -> bool {
+    is_selected || !has_preview_snapshot || refresh_due
+}
+
+fn publish_preview_snapshot(
+    retained: &mut Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>,
+    snapshot: (u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>),
+    frame_width: u32,
+    frame_height: u32,
+    captured_dimensions: &AtomicU64,
+    generation: &AtomicU64,
+) -> u64 {
+    *retained = Some(snapshot);
+    captured_dimensions.store(
+        (u64::from(frame_width) << 32) | u64::from(frame_height),
+        Ordering::Release,
+    );
+    generation.fetch_add(1, Ordering::Release) + 1
 }
 
 pub struct PipewireCaptureService {
@@ -248,9 +354,8 @@ pub struct PipewireCaptureService {
     /// Updated by the window list popup on pointer motion; used by
     /// `get_active_frame()` to return the frame for the hovered row.
     pub active_row: Arc<Mutex<usize>>,
-    /// Stable PipeWire node ID for the one window whose preview is visible.
-    /// Stream workers discard frames for all other nodes and clear their
-    /// retained CPU frame payloads.
+    /// Stable PipeWire node ID for the one window whose full-resolution preview
+    /// is visible. Workers retain only a bounded thumbnail for other nodes.
     selected_stream_node_id: Arc<AtomicU64>,
     /// Set to `true` after `init_capture_service` completes successfully.
     /// Indicates that at least one stream thread is running.
@@ -285,9 +390,14 @@ pub struct PipewireCaptureService {
     /// Configured via `pipewire_scale_factor` in the dock config (`config.json`).
     /// Lower values reduce memory usage and rendering cost at the expense of quality.
     pub scale_factor: Arc<Mutex<f32>>,
-    /// Set to `true` only while the window-list preview is visible.
-    /// Workers drain but do not copy frames while it is closed.
+    /// Set to `true` only while the window-list preview is visible. Workers
+    /// seed one thumbnail per stream if needed, then refresh inactive snapshots
+    /// once per second whether open or closed, draining other buffers between
+    /// refreshes without copying pixels.
     pub window_list_open: Arc<AtomicBool>,
+    /// Eventfd used to wake the Wayland event loop when a selected preview frame
+    /// is published. Shared with stream workers for the service lifetime.
+    frame_ready_notifier: Option<Arc<FrameReadyNotifier>>,
 }
 
 impl PipewireCaptureService {
@@ -296,6 +406,14 @@ impl PipewireCaptureService {
     /// Loads any saved restore token from disk and initializes the default
     /// scale factor to 0.5 (overridden by config in `main.rs`).
     pub fn new() -> Self {
+        let frame_ready_notifier = match FrameReadyNotifier::new() {
+            Ok(notifier) => Some(Arc::new(notifier)),
+            Err(error) => {
+                tracing::warn!("Failed to create PipeWire frame-ready eventfd: {error}");
+                None
+            }
+        };
+
         Self {
             capture_state: Arc::new(Mutex::new(CaptureState {
                 pw_fds: Vec::new(),
@@ -314,7 +432,24 @@ impl PipewireCaptureService {
             restore_token: Arc::new(Mutex::new(load_restore_token())),
             scale_factor: Arc::new(Mutex::new(1.0)),
             window_list_open: Arc::new(AtomicBool::new(false)),
+            frame_ready_notifier,
         }
+    }
+
+    /// Return the eventfd used by the main loop to wait for newly published
+    /// selected PipeWire preview frames. The descriptor remains valid while
+    /// this capture service is alive.
+    pub fn frame_ready_fd(&self) -> Option<RawFd> {
+        self.frame_ready_notifier
+            .as_ref()
+            .map(|notifier| notifier.as_raw_fd())
+    }
+
+    /// Drain pending frame notifications and report whether any were received.
+    pub fn take_frame_ready_notification(&self) -> bool {
+        self.frame_ready_notifier
+            .as_ref()
+            .is_some_and(|notifier| notifier.drain())
     }
 
     /// Signal a stream to shut down without blocking the caller.
@@ -355,16 +490,25 @@ impl PipewireCaptureService {
 
     /// Set whether the window list popup is currently open.
     ///
-    /// While open, only the selected stream processes frames. When closed,
-    /// workers drain buffers without copying and all retained CPU frames are cleared.
+    /// While open, only the selected stream processes full-resolution frames.
+    /// Workers retain one bounded thumbnail per stream and refresh inactive
+    /// snapshots once per second; when the popup is closed they refresh every
+    /// five seconds. Full-resolution payloads are cleared when a stream is inactive.
+    /// The last captured dimensions remain available for restoring cached GPU
+    /// previews on reopen.
     ///
     /// Opening the popup also wakes the monitor when any known window still
     /// lacks a PipeWire stream, rather than waiting for its periodic retry.
     pub fn set_window_list_open(&self, open: bool) {
+        let was_open = self.window_list_open.swap(open, Ordering::AcqRel);
+        if was_open != open {
+            crate::diagnostics::pipewire_debug(format_args!(
+                "window-list popup open={open}"
+            ));
+        }
         if !open {
             self.set_selected_node_id(None);
         }
-        self.window_list_open.store(open, Ordering::Release);
         if open && self.has_unbound_windows() {
             self.request_probe_immediate();
         }
@@ -373,29 +517,47 @@ impl PipewireCaptureService {
     /// Select the stream whose PipeWire preview is currently displayed.
     ///
     /// # Ownership
-    /// Stream threads retain the selected stream's latest owned frame; frames
-    /// and converted caches for other streams are cleared. PipeWire buffers
-    /// remain borrowed only inside their callback and are still released there.
+    /// Stream threads retain the selected stream's latest full-resolution
+    /// frame; other streams keep only a bounded thumbnail snapshot, refreshed
+    /// at most once per second whether the popup is open or closed, and have
+    /// their full-resolution frames and converted caches cleared. Captured
+    /// dimensions remain available for cached GPU previews.
+    /// PipeWire buffers remain borrowed only inside their callback and are still
+    /// released there.
     ///
     /// # Threading
     /// Intended for the popup/render thread. Stream-list locks are acquired
-    /// non-blockingly so selection changes do not stall drawing.
+    /// non-blockingly so selection changes do not stall drawing. If the list is
+    /// temporarily locked while resolving an index, the previous selection is
+    /// retained; passing `None` explicitly clears it.
     pub fn set_selected_stream(&self, stream_idx: Option<usize>) {
-        let selected_node_id = stream_idx
-            .and_then(|index| self.stream_frames.try_lock()?.get(index).map(|s| s.node_id));
+        let selected_node_id = match stream_idx {
+            Some(index) => {
+                let Some(frames) = self.stream_frames.try_lock() else {
+                    // A concurrent monitor update is transient. Preserve the last
+                    // valid selection rather than disabling frame publication.
+                    return;
+                };
+                frames.get(index).map(|stream| stream.node_id)
+            }
+            None => None,
+        };
 
         self.set_selected_node_id(selected_node_id);
     }
 
     fn set_selected_node_id(&self, node_id: Option<u32>) {
         let selected = node_id.map(u64::from).unwrap_or(NO_SELECTED_STREAM);
-        if self
+        let previous = self
             .selected_stream_node_id
-            .swap(selected, Ordering::AcqRel)
-            == selected
-        {
+            .swap(selected, Ordering::AcqRel);
+        if previous == selected {
             return;
         }
+        crate::diagnostics::pipewire_debug(format_args!(
+            "selected stream changed previous_node_id={:?} selected_node_id={node_id:?}",
+            (previous != NO_SELECTED_STREAM).then_some(previous as u32)
+        ));
 
         let Some(frames) = self.stream_frames.try_lock() else {
             return;
@@ -404,6 +566,25 @@ impl PipewireCaptureService {
             .iter()
             .filter(|stream| Some(stream.node_id) != node_id)
         {
+            let frame_snapshot = stream.frame.try_lock().and_then(|frame| {
+                frame
+                    .as_ref()
+                    .map(|(w, h, format, bytes)| (*w, *h, *format, Arc::clone(bytes)))
+            });
+            if let Some((width, height, format, bytes)) = frame_snapshot {
+                if let Some(snapshot) = make_preview_snapshot(width, height, format, &bytes) {
+                    if let Some(mut retained) = stream.preview_snapshot.try_lock() {
+                        publish_preview_snapshot(
+                            &mut retained,
+                            snapshot,
+                            width,
+                            height,
+                            &stream.last_captured_dimensions,
+                            &stream.generation,
+                        );
+                    }
+                }
+            }
             if let Some(mut frame) = stream.frame.try_lock() {
                 *frame = None;
             }
@@ -837,14 +1018,14 @@ impl PipewireCaptureService {
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
         {
             Some(guard) => (*guard).clone(),
-            None => {
-                static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                    tracing::debug!(row, "PipeWire frame lock timed out");
-                }
-                return None;
-            }
-        };
+            None => None,
+        }
+        .or_else(|| {
+            stream
+                .preview_snapshot
+                .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+                .and_then(|guard| (*guard).clone())
+        });
 
         match frame_data {
             Some((w, h, fmt, bytes)) => {
@@ -1054,7 +1235,16 @@ impl PipewireCaptureService {
         // Only proceed when both values match — otherwise PipeWire wrote a new frame
         // between our pre-read and copy, and we'd cache old pixels with a new generation.
         let gen_before = stream.generation.load(std::sync::atomic::Ordering::Acquire);
-        let frame_data = stream.frame.try_lock().map(|guard| (*guard).clone())?;
+        let frame_data = match stream.frame.try_lock() {
+            Some(guard) => (*guard).clone(),
+            None => None,
+        }
+        .or_else(|| {
+            stream
+                .preview_snapshot
+                .try_lock()
+                .and_then(|guard| (*guard).clone())
+        });
         let gen_after_copy = stream.generation.load(std::sync::atomic::Ordering::Acquire);
         if gen_before != gen_after_copy {
             // PipeWire advanced the generation while we were copying the frame.
@@ -1111,9 +1301,9 @@ impl PipewireCaptureService {
 
     /// Get the effective source frame dimensions for a stream index.
     ///
-    /// Per-buffer crop metadata is reflected when a frame is available; before
-    /// the first frame, the negotiated dimensions are returned instead. These
-    /// dimensions are before thumbnail downscaling.
+    /// Per-buffer crop metadata is reflected after the first captured frame;
+    /// before capture, the negotiated dimensions are returned. These dimensions
+    /// are before thumbnail downscaling.
     pub fn get_stream_dimensions(&self, idx: usize) -> Option<(u32, u32)> {
         // Prefer the captured image dimensions, which reflect any per-buffer crop.
         let stream = {
@@ -1133,11 +1323,71 @@ impl PipewireCaptureService {
                     .map(|(width, height, _, _)| (*width, *height))
             })
             .or_else(|| {
+                let packed = stream.last_captured_dimensions.load(Ordering::Acquire);
+                if packed == 0 {
+                    return None;
+                }
+                let dimensions = ((packed >> 32) as u32, packed as u32);
+                (dimensions.0 > 0 && dimensions.1 > 0).then_some(dimensions)
+            })
+            .or_else(|| {
                 stream
                     .format_info
                     .try_lock()
                     .and_then(|format| format.map(|(width, height, _)| (width, height)))
             })
+    }
+
+    /// Get dimensions of the latest frame copied for this stream, even after
+    /// its CPU pixel payload has been released.
+    ///
+    /// Unlike `get_stream_dimensions`, this does not use negotiated format
+    /// dimensions as a fallback. The small dimensions value survives hover and
+    /// popup changes; callers should use it for layout only when a cached GPU
+    /// texture exists or a current frame is available.
+    ///
+    /// Returns `None` if the stream has never produced a valid frame, is out of
+    /// bounds, or the stream-list lock is contended.
+    pub fn get_stream_frame_dimensions(&self, idx: usize) -> Option<(u32, u32)> {
+        let stream = {
+            let frames = self.stream_frames.try_lock()?;
+            frames.get(idx)?.clone()
+        };
+        let packed = stream.last_captured_dimensions.load(Ordering::Acquire);
+        if packed == 0 {
+            return None;
+        }
+        let dimensions = ((packed >> 32) as u32, packed as u32);
+        (dimensions.0 > 0 && dimensions.1 > 0).then_some(dimensions)
+    }
+
+    /// Get dimensions only when usable CPU pixels are retained.
+    ///
+    /// This differs from `get_stream_frame_dimensions`, which also reports the
+    /// last captured dimensions after all pixel payloads are dropped. It
+    /// includes either the selected stream's full-resolution frame or an
+    /// inactive stream's bounded thumbnail, allowing layout before GPU upload.
+    pub fn get_stream_active_frame_dimensions(&self, idx: usize) -> Option<(u32, u32)> {
+        let stream = {
+            let frames = self.stream_frames.try_lock()?;
+            frames.get(idx)?.clone()
+        };
+        stream
+            .frame
+            .try_lock()
+            .and_then(|frame| {
+                frame
+                    .as_ref()
+                    .map(|(width, height, _, _)| (*width, *height))
+            })
+            .or_else(|| {
+                stream.preview_snapshot.try_lock().and_then(|frame| {
+                    frame
+                        .as_ref()
+                        .map(|(width, height, _, _)| (*width, *height))
+                })
+            })
+            .filter(|(width, height)| *width > 0 && *height > 0)
     }
 
     /// Get the generation counter for a stream index.
@@ -1637,6 +1887,8 @@ pub async fn init_capture_service(
         let (quit_tx, quit_rx) = std::sync::mpsc::channel();
         let stream_data = Arc::new(StreamFrameData {
             frame: Arc::new(Mutex::new(None)),
+            preview_snapshot: Arc::new(Mutex::new(None)),
+            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
             format_info: Arc::new(Mutex::new(None)),
@@ -1677,6 +1929,7 @@ pub async fn init_capture_service(
             idx,
             stream_data.clone(),
             vis,
+            service.frame_ready_notifier.clone(),
             preferred_size,
         );
         if let Some(mut g) = stream_data.thread_handle
@@ -2309,13 +2562,15 @@ async fn capture_windows_range(
 /// 3. Registers listeners for state changes, format negotiation, and buffer processing
 /// 4. Enters an infinite loop iterating the main loop with 16ms timeout (~60fps)
 ///
-/// The `process` callback copies each buffer into `stream_data.frame` for the
-/// render thread to read. Format conversion happens on demand in `get_active_frame()`.
+/// The `process` callback copies selected-stream buffers into `stream_data.frame`
+/// and periodically refreshes inactive-stream thumbnail snapshots while the popup
+/// is open. Format conversion happens on demand in `get_active_frame()`.
 ///
 /// Shared state passed to stream threads for visibility-based capture control.
 ///
 /// Each stream thread knows whether the popup is open and which stable PipeWire
-/// node is selected. It drains buffers for all other streams without copying.
+/// node is selected. It refreshes inactive thumbnails at a bounded rate while the
+/// popup is open and drains other buffers without copying.
 #[derive(Clone)]
 struct StreamVisibility {
     /// Whether the window list popup is currently open.
@@ -2335,6 +2590,7 @@ fn spawn_stream_thread(
     idx: usize,
     stream_data: Arc<StreamFrameData>,
     visibility: StreamVisibility,
+    frame_ready_notifier: Option<Arc<FrameReadyNotifier>>,
     preferred_size: Option<(u32, u32)>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -2375,9 +2631,12 @@ fn spawn_stream_thread(
         };
 
         let frame_data_for_process = Arc::clone(&stream_data.frame);
+        let preview_snapshot_for_process = Arc::clone(&stream_data.preview_snapshot);
+        let captured_dimensions_for_process = Arc::clone(&stream_data.last_captured_dimensions);
         let generation_for_process = Arc::clone(&stream_data.generation);
         let cached_rgba_for_process = Arc::clone(&stream_data.cached_rgba);
         let format_info_for_process = Arc::clone(&stream_data.format_info);
+        let frame_ready_notifier_for_process = frame_ready_notifier.clone();
         let format_info_for_param = Arc::clone(&stream_data.format_info);
         let ready_flag_for_param = Arc::clone(&stream_data.ready);
         let shutdown_flag = Arc::clone(&stream_data.shutdown);
@@ -2385,8 +2644,10 @@ fn spawn_stream_thread(
         let stream_idx_for_log = idx;
         let title_for_log = stream_data.title.clone();
         let title_for_process = title_for_log.clone();
+        let title_for_param = title_for_log.clone();
         let mut fps_window_start = Instant::now();
         let mut frames_in_fps_window = 0u64;
+        let mut last_preview_snapshot_update: Option<Instant> = None;
 
         let _listener = stream
             .add_local_listener_with_user_data(())
@@ -2416,6 +2677,15 @@ fn spawn_stream_thread(
                     if let Some(mut guard) = format_info_for_param.try_lock() {
                         guard.replace((format.size().width, format.size().height, format.format()));
                     }
+                    crate::diagnostics::pipewire_debug(format_args!(
+                        "format negotiated stream_index={} node_id={} title={:?} dimensions={}x{} format={:?}",
+                        stream_idx_for_log,
+                        node_id,
+                        title_for_param,
+                        format.size().width,
+                        format.size().height,
+                        format.format()
+                    ));
                     if let Some(crop_meta_param) =
                         pw::spa::pod::Pod::from_bytes(&crop_meta_param_bytes)
                     {
@@ -2428,23 +2698,40 @@ fn spawn_stream_thread(
                 }
             })
             .process(move |stream, _| {
+                let popup_open = visibility.window_list_open.load(Ordering::Acquire);
                 let selected = should_process_pipewire_frame(
-                    visibility.window_list_open.load(Ordering::Acquire),
+                    popup_open,
                     visibility.selected_node_id.load(Ordering::Acquire),
                     node_id,
                 );
-                if !selected {
+                let has_preview_snapshot = preview_snapshot_for_process
+                    .try_lock()
+                    .map(|snapshot| snapshot.is_some())
+                    .unwrap_or(true);
+                let now = Instant::now();
+                let snapshot_refresh_due = last_preview_snapshot_update
+                    .map(|last_update| {
+                        now.duration_since(last_update) >= PREVIEW_SNAPSHOT_REFRESH_INTERVAL
+                    })
+                    .unwrap_or(true);
+                if !should_process_or_refresh_preview(
+                    selected,
+                    has_preview_snapshot,
+                    snapshot_refresh_due,
+                ) {
                     {
                         let _cpu_scope = crate::services::cpu_profiler::scope(
                             crate::services::cpu_profiler::Phase::PipewireFrameAcquisition,
                         );
                         let _ = stream.dequeue_buffer();
                     }
-                    if let Some(mut frame) = frame_data_for_process.try_lock() {
-                        *frame = None;
-                    }
-                    if let Some(mut cache) = cached_rgba_for_process.try_lock() {
-                        *cache = None;
+                    let frame_cleared = frame_data_for_process
+                        .try_lock()
+                        .is_some_and(|mut frame| frame.take().is_some());
+                    if frame_cleared {
+                        if let Some(mut cache) = cached_rgba_for_process.try_lock() {
+                            *cache = None;
+                        }
                     }
                     return;
                 }
@@ -2456,7 +2743,23 @@ fn spawn_stream_thread(
                     stream.dequeue_buffer()
                 };
                 match buffer {
-                    None => {}
+                    None => {
+                        let elapsed = fps_window_start.elapsed();
+                        if elapsed >= std::time::Duration::from_secs(2)
+                            && crate::diagnostics::pipewire_debug_enabled()
+                        {
+                            let fps = frames_in_fps_window as f64 / elapsed.as_secs_f64();
+                            crate::diagnostics::pipewire_debug(format_args!(
+                                "no PipeWire buffer stream_index={} node_id={} title={:?} frames_copied={} fps={fps:.2} selected=true",
+                                stream_idx_for_log,
+                                node_id,
+                                title_for_process,
+                                frames_in_fps_window
+                            ));
+                            frames_in_fps_window = 0;
+                            fps_window_start = Instant::now();
+                        }
+                    }
                     Some(mut buffer) => {
                         let crop = buffer
                             .find_meta::<pw::spa::buffer::meta::MetaVideoCrop>()
@@ -2503,10 +2806,19 @@ fn spawn_stream_thread(
                                     }
                                 };
                                 if w > 0 && h > 0 {
-                                    if !should_process_pipewire_frame(
+                                    let selected = should_process_pipewire_frame(
                                         visibility.window_list_open.load(Ordering::Acquire),
                                         visibility.selected_node_id.load(Ordering::Acquire),
                                         node_id,
+                                    );
+                                    let has_preview_snapshot = preview_snapshot_for_process
+                                        .try_lock()
+                                        .map(|snapshot| snapshot.is_some())
+                                        .unwrap_or(true);
+                                    if !should_process_or_refresh_preview(
+                                        selected,
+                                        has_preview_snapshot,
+                                        snapshot_refresh_due,
                                     ) {
                                         return;
                                     }
@@ -2519,13 +2831,59 @@ fn spawn_stream_thread(
                                     else {
                                         return;
                                     };
-                                    if !should_process_pipewire_frame(
+                                    let selected = should_process_pipewire_frame(
                                         visibility.window_list_open.load(Ordering::Acquire),
                                         visibility.selected_node_id.load(Ordering::Acquire),
                                         node_id,
-                                    ) {
+                                    );
+                                    if !selected {
+                                        let Some(snapshot) = make_preview_snapshot(
+                                            frame_width,
+                                            frame_height,
+                                            fmt,
+                                            &bytes,
+                                        ) else {
+                                            return;
+                                        };
+                                        let Some(mut retained) =
+                                            preview_snapshot_for_process.try_lock()
+                                        else {
+                                            return;
+                                        };
+                                        let preview_width = snapshot.0;
+                                        let preview_height = snapshot.1;
+                                        let generation = publish_preview_snapshot(
+                                            &mut retained,
+                                            snapshot,
+                                            frame_width,
+                                            frame_height,
+                                            &captured_dimensions_for_process,
+                                            &generation_for_process,
+                                        );
+                                        last_preview_snapshot_update = Some(Instant::now());
+                                        drop(retained);
+                                        if let Some(mut cache) =
+                                            cached_rgba_for_process.try_lock()
+                                        {
+                                            *cache = None;
+                                        }
+                                        crate::diagnostics::pipewire_debug(format_args!(
+                                            "updated inactive preview stream_index={} node_id={} title={:?} generation={} source_dimensions={}x{} preview_dimensions={}x{}",
+                                            stream_idx_for_log,
+                                            node_id,
+                                            title_for_process,
+                                            generation,
+                                            frame_width,
+                                            frame_height,
+                                            preview_width,
+                                            preview_height
+                                        ));
+                                        if let Some(mut frame) = frame_data_for_process.try_lock() {
+                                            frame.take();
+                                        }
                                         return;
                                     }
+                                    let packed_byte_len = bytes.len();
                                     // P2 FIX: Write the frame AND increment the generation under the
                                     // same lock. Previously, the generation was incremented after the
                                     // lock released, so a reader could see new pixels with the old
@@ -2575,8 +2933,20 @@ fn spawn_stream_thread(
                                     // the next get_active_frame() call will rebuild it from
                                     // the new raw frame. This avoids holding both copies at once.
                                     if new_gen.is_some() {
+                                        captured_dimensions_for_process.store(
+                                            (u64::from(frame_width) << 32)
+                                                | u64::from(frame_height),
+                                            Ordering::Release,
+                                        );
                                         if let Some(mut cache) = cached_rgba_for_process.try_lock() {
                                             *cache = None;
+                                        }
+                                        if visibility.window_list_open.load(Ordering::Acquire) {
+                                            if let Some(notifier) =
+                                                frame_ready_notifier_for_process.as_ref()
+                                            {
+                                                notifier.notify();
+                                            }
                                         }
                                     }
                                     drop(_publish_cpu_scope);
@@ -2592,6 +2962,20 @@ fn spawn_stream_thread(
                                             fps,
                                             "PipeWire stream frame rate"
                                         );
+                                        crate::diagnostics::pipewire_debug(format_args!(
+                                            "captured frame stream_index={} node_id={} title={:?} fps={fps:.2} published={} generation={new_gen:?} source_dimensions={}x{} format={fmt:?} chunk_offset={} chunk_size={} chunk_stride={} crop={crop:?} packed_dimensions={}x{} packed_bytes={packed_byte_len}",
+                                            stream_idx_for_log,
+                                            node_id,
+                                            title_for_process,
+                                            new_gen.is_some(),
+                                            w,
+                                            h,
+                                            offset,
+                                            size,
+                                            stride,
+                                            frame_width,
+                                            frame_height
+                                        ));
                                         frames_in_fps_window = 0;
                                         fps_window_start = Instant::now();
                                     }
@@ -2732,6 +3116,7 @@ pub async fn start_monitor_inner(
     // Clone visibility state for streams spawned by monitor updates.
     let service_window_list_open = service.window_list_open.clone();
     let service_selected_node_id = service.selected_stream_node_id.clone();
+    let service_frame_ready_notifier = service.frame_ready_notifier.clone();
     let initial_count = service.capture_state
         .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
         .map(|s| s.count)
@@ -3465,6 +3850,8 @@ pub async fn start_monitor_inner(
                         let (quit_tx, quit_rx) = std::sync::mpsc::channel();
                         let stream_data = Arc::new(StreamFrameData {
                             frame: Arc::new(Mutex::new(None)),
+                            preview_snapshot: Arc::new(Mutex::new(None)),
+                            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                             generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                             cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
                             format_info: Arc::new(Mutex::new(None)),
@@ -3510,6 +3897,7 @@ pub async fn start_monitor_inner(
                             stream_idx,
                             stream_data.clone(),
                             vis,
+                            service_frame_ready_notifier.clone(),
                             preferred_size,
                         );
                         if let Some(mut th) = stream_data.thread_handle
@@ -3769,6 +4157,8 @@ pub async fn start_monitor_inner(
                             let (quit_tx, quit_rx) = std::sync::mpsc::channel();
                             let stream_data = Arc::new(StreamFrameData {
                                 frame: Arc::new(Mutex::new(None)),
+                                preview_snapshot: Arc::new(Mutex::new(None)),
+                                last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                                 generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                                 cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
                                 format_info: Arc::new(Mutex::new(None)),
@@ -3810,6 +4200,7 @@ pub async fn start_monitor_inner(
                                 stream_idx,
                                 stream_data.clone(),
                                 vis,
+                                service_frame_ready_notifier.clone(),
                                 preferred_size,
                             );
                             if let Some(mut th) = stream_data.thread_handle
@@ -4176,6 +4567,29 @@ fn convert_to_rgba(
     (out_w, out_h, rgba)
 }
 
+const PREVIEW_SNAPSHOT_MAX_DIMENSION: u32 = 320;
+
+fn make_preview_snapshot(
+    width: u32,
+    height: u32,
+    format: pw::spa::param::video::VideoFormat,
+    bytes: &[u8],
+) -> Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let scale = (PREVIEW_SNAPSHOT_MAX_DIMENSION as f32 / width.max(height) as f32).min(1.0);
+    let (preview_width, preview_height, rgba) =
+        convert_to_rgba(width, height, format, bytes, scale);
+    Some((
+        preview_width,
+        preview_height,
+        pw::spa::param::video::VideoFormat::RGBA,
+        Arc::from(rgba),
+    ))
+}
+
 /// Copy a PipeWire video chunk into tightly packed pixel rows, trimming uniform black borders.
 ///
 /// PipeWire's chunk offset and stride can vary between buffers. Downstream GPU
@@ -4367,6 +4781,26 @@ mod tests {
     use super::*;
     use futures_util::FutureExt;
 
+    #[test]
+    fn frame_ready_eventfd_is_pollable_and_drains_notifications() {
+        let notifier = FrameReadyNotifier::new().expect("eventfd should be available");
+        let mut poll_fd = libc::pollfd {
+            fd: notifier.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+
+        assert_eq!(unsafe { libc::poll(&mut poll_fd, 1, 0) }, 0);
+        notifier.notify();
+        assert_eq!(unsafe { libc::poll(&mut poll_fd, 1, 0) }, 1);
+        assert_ne!(poll_fd.revents & libc::POLLIN, 0);
+        assert!(notifier.drain());
+
+        poll_fd.revents = 0;
+        assert_eq!(unsafe { libc::poll(&mut poll_fd, 1, 0) }, 0);
+        assert!(!notifier.drain());
+    }
+
     fn test_stream_frame_data(node_id: u32) -> Arc<StreamFrameData> {
         let pixels: Arc<[u8]> = Arc::from([0u8, 0, 0, 0].as_slice());
         let rgba = Arc::clone(&pixels);
@@ -4377,6 +4811,10 @@ mod tests {
                 pw::spa::param::video::VideoFormat::BGRx,
                 pixels,
             )))),
+            preview_snapshot: Arc::new(Mutex::new(None)),
+            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(
+                (1u64 << 32) | 1,
+            )),
             generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             cached_rgba: Arc::new(parking_lot::Mutex::new(Some((
                 1, 1, 1, 1.0, 1, 1, rgba,
@@ -4398,11 +4836,97 @@ mod tests {
     }
 
     #[test]
+    fn stream_selection_survives_temporary_stream_list_contention() {
+        let service = PipewireCaptureService::new();
+        service
+            .stream_frames
+            .lock()
+            .push(test_stream_frame_data(42));
+        service.set_selected_stream(Some(0));
+
+        let _frames_guard = service.stream_frames.lock();
+        service.set_selected_stream(Some(0));
+
+        assert_eq!(
+            service.selected_stream_node_id.load(Ordering::Acquire),
+            42
+        );
+
+        drop(_frames_guard);
+        service.set_selected_stream(None);
+        assert_eq!(
+            service.selected_stream_node_id.load(Ordering::Acquire),
+            NO_SELECTED_STREAM
+        );
+    }
+
+    #[test]
     fn only_selected_pipewire_stream_processes_frames() {
         assert!(should_process_pipewire_frame(true, 42, 42));
         assert!(!should_process_pipewire_frame(true, 42, 43));
         assert!(!should_process_pipewire_frame(false, 42, 42));
         assert!(!should_process_pipewire_frame(true, NO_SELECTED_STREAM, 42));
+    }
+
+    #[test]
+    fn inactive_preview_snapshots_refresh_when_due() {
+        assert!(should_process_or_refresh_preview(false, false, false));
+        assert!(!should_process_or_refresh_preview(false, true, false));
+        assert!(should_process_or_refresh_preview(false, true, true));
+        assert!(should_process_or_refresh_preview(true, true, false));
+        assert_eq!(
+            PREVIEW_SNAPSHOT_REFRESH_INTERVAL,
+            std::time::Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn refreshing_preview_snapshot_replaces_pixels_and_advances_generation() {
+        let mut retained = Some((
+            1,
+            1,
+            pw::spa::param::video::VideoFormat::RGBA,
+            Arc::from([1u8, 2, 3, 255].as_slice()),
+        ));
+        let replacement = (
+            1,
+            1,
+            pw::spa::param::video::VideoFormat::RGBA,
+            Arc::from([9u8, 8, 7, 255].as_slice()),
+        );
+        let captured_dimensions = AtomicU64::new(0);
+        let generation = AtomicU64::new(4);
+
+        let next_generation = publish_preview_snapshot(
+            &mut retained,
+            replacement,
+            1920,
+            1080,
+            &captured_dimensions,
+            &generation,
+        );
+
+        assert_eq!(next_generation, 5);
+        assert_eq!(generation.load(Ordering::Acquire), 5);
+        assert_eq!(
+            captured_dimensions.load(Ordering::Acquire),
+            (1920u64 << 32) | 1080
+        );
+        assert_eq!(retained.as_ref().unwrap().3[0], 9);
+    }
+
+    #[test]
+    fn preview_snapshot_is_bounded_and_preserves_aspect_ratio() {
+        let frame = vec![0u8; 640 * 480 * 3];
+        let snapshot =
+            make_preview_snapshot(640, 480, pw::spa::param::video::VideoFormat::RGB, &frame)
+                .unwrap();
+
+        assert_eq!((snapshot.0, snapshot.1), (320, 240));
+        assert_eq!(snapshot.2, pw::spa::param::video::VideoFormat::RGBA);
+        assert_eq!(snapshot.3.len(), 320 * 240 * 4);
+        assert!(make_preview_snapshot(0, 480, pw::spa::param::video::VideoFormat::RGB, &frame,)
+            .is_none());
     }
 
     #[test]
@@ -4437,6 +4961,71 @@ mod tests {
         service.set_window_list_open(false);
         assert!(second.frame.lock().is_none());
         assert!(second.cached_rgba.lock().is_none());
+        assert_eq!(service.get_stream_frame_dimensions(1), Some((1, 1)));
+    }
+
+    #[test]
+    fn switching_away_from_a_static_stream_keeps_a_preview_available() {
+        let service = PipewireCaptureService::new();
+        let first = test_stream_frame_data(42);
+        let second = test_stream_frame_data(43);
+        service.stream_frames.lock().extend([first, second]);
+
+        service.set_window_list_open(true);
+        service.set_selected_stream(Some(0));
+        let generation_before_deselect = service.get_stream_generation(0).unwrap();
+        service.set_selected_stream(Some(1));
+
+        assert!(service.get_stream_frame(0, None, None).is_some());
+        assert_eq!(service.get_stream_active_frame_dimensions(0), Some((1, 1)));
+        assert_eq!(
+            service.get_stream_generation(0),
+            Some(generation_before_deselect + 1)
+        );
+    }
+
+    #[test]
+    fn captured_dimensions_and_thumbnail_survive_after_raw_pixels_are_released() {
+        let service = PipewireCaptureService::new();
+        let stream = test_stream_frame_data(42);
+        service.stream_frames.lock().push(stream.clone());
+
+        service.set_window_list_open(true);
+        service.set_selected_stream(Some(0));
+        stream
+            .last_captured_dimensions
+            .store((1u64 << 32) | 1, Ordering::Release);
+        assert_eq!(service.get_stream_frame_dimensions(0), Some((1, 1)));
+        assert_eq!(service.get_stream_active_frame_dimensions(0), Some((1, 1)));
+
+        service.set_selected_stream(None);
+
+        assert!(stream.frame.lock().is_none());
+        assert_eq!(service.get_stream_frame_dimensions(0), Some((1, 1)));
+        assert_eq!(service.get_stream_active_frame_dimensions(0), Some((1, 1)));
+
+        service.set_window_list_open(false);
+        assert_eq!(service.get_stream_frame_dimensions(0), Some((1, 1)));
+    }
+
+    #[test]
+    fn preview_dimensions_require_captured_pixels_not_only_negotiated_format() {
+        let service = PipewireCaptureService::new();
+        let uncaptured_stream = test_stream_frame_data(42);
+        *uncaptured_stream.frame.lock() = None;
+        uncaptured_stream.last_captured_dimensions.store(0, Ordering::Release);
+        *uncaptured_stream.format_info.lock() = Some((
+            1920,
+            1080,
+            pw::spa::param::video::VideoFormat::BGRx,
+        ));
+        service
+            .stream_frames
+            .lock()
+            .push(uncaptured_stream.clone());
+
+        assert_eq!(service.get_stream_dimensions(0), Some((1920, 1080)));
+        assert_eq!(service.get_stream_frame_dimensions(0), None);
     }
 
     #[test]

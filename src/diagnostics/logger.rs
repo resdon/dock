@@ -15,6 +15,36 @@
 
 use tracing::{debug, error, info, trace, warn};
 
+/// Print icon-resolution diagnostics directly to stderr when explicitly enabled.
+pub(crate) fn icon_debug(message: std::fmt::Arguments<'_>) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("DOCK_ICON_DEBUG").is_some()) {
+        eprintln!("[ICON-DEBUG] {message}");
+    } else if tracing::enabled!(
+        target: "library::app::icon_load",
+        tracing::Level::DEBUG
+    ) {
+        tracing::event!(
+            target: "library::app::icon_load",
+            tracing::Level::DEBUG,
+            message = %message
+        );
+    }
+}
+
+/// Whether verbose PipeWire frame and window-list diagnostics are enabled.
+pub(crate) fn pipewire_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("DOCK_PIPEWIRE_DEBUG").is_some())
+}
+
+/// Print PipeWire capture and preview diagnostics directly to stderr when enabled.
+pub(crate) fn pipewire_debug(message: std::fmt::Arguments<'_>) {
+    if pipewire_debug_enabled() {
+        eprintln!("[PIPEWIRE-DEBUG] {message}");
+    }
+}
+
 /// Identifies a subsystem for structured logging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subsystem {

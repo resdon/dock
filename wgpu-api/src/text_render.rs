@@ -12,8 +12,13 @@ use glyphon::{
     Attrs, Buffer, Cache, Color, FontSystem, Metrics, Shaping, SwashCache, TextAtlas, TextRenderer,
     Viewport,
 };
+use std::collections::HashSet;
 use std::sync::Arc;
 use wgpu;
+
+fn text_item_batches<T>(items: &[T]) -> impl Iterator<Item = &[T]> {
+    std::iter::once(items)
+}
 
 /// A single text item to be batched for GPU rendering.
 pub struct TextItem {
@@ -23,12 +28,38 @@ pub struct TextItem {
     pub position: (f32, f32),
     /// Font size in pixels
     pub font_size: f32,
+    /// Optional named font family; `None` uses the renderer's default family.
+    pub font_family: Option<String>,
     /// RGBA color (0.0-1.0)
     pub color: [f32; 4],
     /// Maximum width for wrapping
     pub max_width: f32,
     /// Horizontal alignment (0.0=left, 0.5=center, 1.0=right)
     pub align: f32,
+}
+
+fn attrs_for_item(item: &TextItem) -> Attrs<'_> {
+    let color = Color::rgba(
+        (item.color[0] * 255.0) as u8,
+        (item.color[1] * 255.0) as u8,
+        (item.color[2] * 255.0) as u8,
+        (item.color[3] * 255.0) as u8,
+    );
+    let attrs = Attrs::new().color(color);
+    match item.font_family.as_deref() {
+        Some(family) => attrs.family(glyphon::Family::Name(family)),
+        None => attrs,
+    }
+}
+
+fn shape_item_buffer(font_system: &mut FontSystem, item: &TextItem) -> Buffer {
+    let metrics = Metrics::new(item.font_size, item.font_size * 1.2);
+    let mut buffer = Buffer::new(font_system, metrics);
+    buffer.set_size(Some(item.max_width), None);
+    let attrs = attrs_for_item(item);
+    buffer.set_text(&item.text, &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(font_system, false);
+    buffer
 }
 
 /// Manages GPU text rendering via glyphon.
@@ -53,11 +84,13 @@ pub struct TextManager {
     viewport_width: u32,
     viewport_height: u32,
     /// FIX (v1.5.5): Cross-frame text cache — stores shaped buffers for text
-    /// that hasn't changed between frames. Key is (text, font_size, max_width).
+    /// that hasn't changed between frames. Key is (font_family, text, font_size, max_width).
     /// Value is the shaped Buffer. This avoids redundant cosmic-text shaping
     /// (bidi analysis, grapheme segmentation, harfbuzz) for static text like
     /// menu items, system status labels, and window titles.
-    shaped_cache: std::collections::HashMap<(String, u32, u32), Buffer>,
+    shaped_cache: std::collections::HashMap<(Option<String>, String, u32, u32), Buffer>,
+    /// Font families loaded from application-provided font data.
+    registered_font_families: HashSet<String>,
 }
 
 impl TextManager {
@@ -89,12 +122,43 @@ impl TextManager {
             viewport_width: 0,
             viewport_height: 0,
             shaped_cache: std::collections::HashMap::new(),
+            registered_font_families: HashSet::new(),
         }
+    }
+
+    pub(crate) fn register_font_data(&mut self, family: &str, data: &[u8]) {
+        if self.registered_font_families.contains(family) {
+            return;
+        }
+        self.registered_font_families.insert(family.to_owned());
+        self.font_system.db_mut().load_font_data(data.to_vec());
     }
 
     /// Add a text item to the batch. Call this for each text element before flush().
     pub fn add_text(&mut self, item: TextItem) {
         self.pending_items.push(item);
+    }
+
+    pub(crate) fn measure_line_count(&mut self, item: TextItem) -> usize {
+        let cache_key = (
+            item.font_family.clone(),
+            item.text.clone(),
+            item.font_size as u32,
+            item.max_width as u32,
+        );
+
+        if !self.shaped_cache.contains_key(&cache_key) {
+            let buffer = shape_item_buffer(&mut self.font_system, &item);
+            if self.shaped_cache.len() > 512 {
+                self.shaped_cache.clear();
+            }
+            self.shaped_cache.insert(cache_key.clone(), buffer);
+        }
+
+        self.shaped_cache
+            .get(&cache_key)
+            .map(|buffer| buffer.layout_runs().count().max(1))
+            .unwrap_or(1)
     }
 
     /// Flush all pending text items: prepare glyphs and render them in one batch.
@@ -132,20 +196,22 @@ impl TextManager {
         self.atlas.trim();
 
         // FIX (v1.5.5): Cross-frame text cache — skip cosmic-text shaping for
-        // text that hasn't changed between frames. The cache key is (text, font_size,
-        // max_width). Color is NOT in the key because the shaped buffer stores glyph
+        // text that hasn't changed between frames. Color is NOT in the key because the shaped buffer stores glyph
         // positions independently of color; color is applied per-TextArea.
         // This eliminates ~20% of CPU usage for static text (menu items, labels).
-        let mut shaped_this_frame: std::collections::HashMap<(String, u32, u32), usize> =
-            std::collections::HashMap::new();
+        let mut shaped_this_frame: std::collections::HashMap<
+            (Option<String>, String, u32, u32),
+            usize,
+        > = std::collections::HashMap::new();
 
-        for item_batch in items.chunks(8) {
+        for item_batch in text_item_batches(&items) {
             // Build buffers first — they must outlive the TextArea references.
             let mut buffers: Vec<Buffer> = Vec::with_capacity(item_batch.len());
             let mut buffer_indices: Vec<usize> = Vec::with_capacity(item_batch.len());
 
             for item in item_batch {
                 let cache_key = (
+                    item.font_family.clone(),
                     item.text.clone(),
                     item.font_size as u32,
                     item.max_width as u32,
@@ -165,34 +231,14 @@ impl TextManager {
                     // Clone the cached buffer and update color in each line's Attrs.
                     // The glyph layout (positions, advances) is reused from cache.
                     let mut buf = cached.clone();
-                    let new_color = Color::rgba(
-                        (item.color[0] * 255.0) as u8,
-                        (item.color[1] * 255.0) as u8,
-                        (item.color[2] * 255.0) as u8,
-                        (item.color[3] * 255.0) as u8,
-                    );
+                    let attrs = attrs_for_item(item);
                     for line in &mut buf.lines {
-                        let attrs = Attrs::new().color(new_color);
                         line.set_attrs_list(glyphon::AttrsList::new(&attrs));
                     }
                     buf
                 } else {
                     // Shape normally and cache the result
-                    let metrics = Metrics::new(item.font_size, item.font_size * 1.2);
-                    let mut buffer = Buffer::new(&mut self.font_system, metrics);
-                    buffer.set_size(Some(item.max_width), None);
-                    buffer.set_text(
-                        &item.text,
-                        &Attrs::new().color(Color::rgba(
-                            (item.color[0] * 255.0) as u8,
-                            (item.color[1] * 255.0) as u8,
-                            (item.color[2] * 255.0) as u8,
-                            (item.color[3] * 255.0) as u8,
-                        )),
-                        Shaping::Advanced,
-                        None,
-                    );
-                    buffer.shape_until_scroll(&mut self.font_system, false);
+                    let buffer = shape_item_buffer(&mut self.font_system, item);
                     // Cache the shaped buffer for cross-frame reuse.
                     // Bounded to 512 entries to prevent unbounded memory growth.
                     if self.shaped_cache.len() > 512 {
@@ -263,8 +309,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn steam_menu_text_is_prepared_as_one_batch() {
+        let items = [
+            "Focus",
+            "New Instance",
+            "Minimize",
+            "Store",
+            "Community",
+            "Library",
+            "Servers",
+            "Screenshots",
+            "News",
+            "Settings",
+            "BigPicture",
+            "Friends",
+            "Unpin from Dock",
+            "Quit Application",
+        ];
+        let batches: Vec<_> = text_item_batches(&items).collect();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0], items);
+    }
+
+    #[test]
+    fn text_attributes_use_the_requested_font_family() {
+        let item = TextItem {
+            text: "12:34 PM".to_owned(),
+            position: (0.0, 0.0),
+            font_size: 24.0,
+            font_family: Some("Skyfont".to_owned()),
+            color: [1.0; 4],
+            max_width: 128.0,
+            align: 0.5,
+        };
+
+        assert_eq!(
+            attrs_for_item(&item).family,
+            glyphon::Family::Name("Skyfont")
+        );
+    }
+
+    #[test]
     fn test_font_system_loads_fonts() {
         let _font_system = FontSystem::new();
         assert!(true);
+    }
+
+    #[test]
+    fn shaped_buffers_report_all_wrapped_lines() {
+        let mut font_system = FontSystem::new();
+        font_system.db_mut().load_system_fonts();
+        let item = TextItem {
+            text: "A window title that wraps into several lines ".repeat(12),
+            position: (0.0, 0.0),
+            font_size: 20.0,
+            font_family: None,
+            color: [1.0; 4],
+            max_width: 120.0,
+            align: 0.0,
+        };
+
+        let buffer = shape_item_buffer(&mut font_system, &item);
+
+        assert!(buffer.layout_runs().count() > 5);
     }
 }

@@ -42,6 +42,7 @@ Text string → cosmic-text (shape + layout) → swash (rasterize glyphs) → pi
 
 - cosmic-text is CPU-based. Cache shaped text for frequently displayed strings.
 - Font discovery uses `fontdb` internally.
+- Application fonts can be registered from owned byte data and selected by family name; the date/time clock, weekday/date, and context-menu/window-list text use bundled `Final Draft`. Popup text falls back to the renderer's default family if the asset is unavailable. Clock and date families are configurable through `date_time_block_time_font_family` and `date_time_block_date_font_family`.
 - Supports OpenType features (kerning, ligatures, small caps).
 - Integrates with the Smithay ecosystem for Wayland applications.
 
@@ -216,3 +217,5 @@ These are essential references for correct international text, glyph shaping, fo
 - **Text changes**: Visual inspection of rendered text
 - **Font changes**: Verify font discovery and loading
 - **Shaping changes**: Test with various Unicode scripts
+- **Date/time fonts**: Verify `Final Draft` for the clock and weekday/date.
+- Clock and date font families are configurable through `date_time_block_time_font_family` and `date_time_block_date_font_family`.

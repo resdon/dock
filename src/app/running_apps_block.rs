@@ -2,7 +2,7 @@
 //!
 //! Shows registered StatusNotifier items and detected background clients in a
 //! two-row, expandable grid.
-//! Its dashed outline stays visible while the dock is visible, even without tray items.
+//! Its optional dashed outline is hidden by default.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -22,16 +22,16 @@ use crate::types::{
 };
 
 /// Logical-pixel width of the collapsed running-app block.
-pub const BLOCK_WIDTH: u32 = 64;
+pub const BLOCK_WIDTH: u32 = 44;
 /// Logical-pixel width of the backing surface and expanded block.
 pub const SURFACE_WIDTH: u32 = BLOCK_WIDTH * 2;
 /// Logical-pixel height of the two-row running-app block.
 pub const BLOCK_HEIGHT: u32 = 48;
-const COLLAPSED_COLUMNS: usize = 3;
-const EXPANDED_COLUMNS: usize = 6;
+const COLLAPSED_COLUMNS: usize = 2;
+const EXPANDED_COLUMNS: usize = 4;
 const GRID_ROWS: usize = 2;
 const GRID_CAPACITY: usize = RUNNING_APP_GRID_CAPACITY;
-const COLLAPSED_APP_CAPACITY: usize = 5;
+const COLLAPSED_APP_CAPACITY: usize = 3;
 const ICON_SIZE: f32 = 16.0;
 const GRID_PADDING: f32 = 4.0;
 const GRID_CELL_SIZE: f64 = 20.0;
@@ -208,25 +208,19 @@ fn app_slot_cell(slot: usize, expanded: bool) -> Option<(usize, usize)> {
         return match slot {
             0 => Some((0, 1)),
             1 => Some((0, 0)),
-            2 => Some((0, 2)),
-            3 => Some((1, 1)),
-            4 => Some((1, 0)),
+            2 => Some((1, 0)),
             _ => None,
         };
     }
 
     match slot {
-        0 => Some((0, 4)),
-        1 => Some((0, 3)),
-        2 => Some((0, 5)),
-        3 => Some((1, 4)),
-        4 => Some((1, 3)),
-        5 => Some((0, 2)),
-        6 => Some((0, 1)),
-        7 => Some((0, 0)),
-        8 => Some((1, 2)),
-        9 => Some((1, 1)),
-        10 => Some((1, 0)),
+        0 => Some((0, 3)),
+        1 => Some((0, 2)),
+        2 => Some((1, 2)),
+        3 => Some((0, 1)),
+        4 => Some((0, 0)),
+        5 => Some((1, 1)),
+        6 => Some((1, 0)),
         _ => None,
     }
 }
@@ -690,6 +684,27 @@ fn append_dashed_border(
     }
 }
 
+fn append_grid_border(
+    commands: &mut Vec<wgpu_api::DrawCommand>,
+    origin_x: f32,
+    width: f32,
+    color: wgpu_api::Color,
+    config: &DockConfig,
+) {
+    if config.running_apps_block_border_enabled {
+        append_dashed_border(
+            commands,
+            origin_x,
+            width,
+            BLOCK_HEIGHT as f32,
+            config.running_apps_block_border_thickness as f32,
+            config.running_apps_block_dash_length as f32,
+            config.running_apps_block_gap_length as f32,
+            color,
+        );
+    }
+}
+
 fn append_expand_toggle(
     commands: &mut Vec<wgpu_api::DrawCommand>,
     expanded: bool,
@@ -838,7 +853,7 @@ pub fn draw_running_apps_block(
         }
         GridDisplayState::Empty => {
             debug_grid_state(GRID_DEBUG_NO_ITEMS, || {
-                "rendering empty dashed outline: no background apps detected".to_owned()
+                "rendering empty grid block: no background apps detected".to_owned()
             });
         }
         GridDisplayState::Populated => {}
@@ -877,16 +892,7 @@ pub fn draw_running_apps_block(
         border.2 as f32 / 255.0,
         alpha,
     );
-    append_dashed_border(
-        &mut commands,
-        origin_x,
-        block_width,
-        BLOCK_HEIGHT as f32,
-        config.running_apps_block_border_thickness as f32,
-        config.running_apps_block_dash_length as f32,
-        config.running_apps_block_gap_length as f32,
-        border_color,
-    );
+    append_grid_border(&mut commands, origin_x, block_width, border_color, config);
     append_expand_toggle(&mut commands, expanded, border_color);
 
     for (slot, item_key) in block.item_slots.iter().enumerate() {
@@ -1015,11 +1021,13 @@ pub fn draw_running_apps_block(
 #[cfg(test)]
 mod tests {
     use super::{
-        COLLAPSED_APP_CAPACITY, GRID_CAPACITY, GridDisplayState, GridTarget, app_slot_position,
+        BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY, GridDisplayState,
+        GridTarget, SURFACE_WIDTH, app_slot_position, append_grid_border,
         background_grid_item_keys, background_tray_item_keys, expand_control_position,
-        expand_toggle_label, grid_display_state, grid_target_at, move_grid_item,
+        expand_toggle_label, grid_columns, grid_display_state, grid_target_at, move_grid_item,
         reconcile_grid_slots,
     };
+    use crate::config::DockConfig;
     use crate::models::{BackgroundApp, TrayItem, TrayStatus};
 
     fn empty_slots() -> [Option<String>; GRID_CAPACITY] {
@@ -1095,11 +1103,30 @@ mod tests {
     }
 
     #[test]
-    fn empty_grid_outline_remains_visible_until_the_dock_hides() {
+    fn empty_grid_block_remains_visible_until_the_dock_hides() {
         assert_eq!(grid_display_state(0, 1.0), GridDisplayState::Empty);
         assert_eq!(grid_display_state(2, 1.0), GridDisplayState::Populated);
         assert_eq!(grid_display_state(0, 0.0), GridDisplayState::Hidden);
         assert_eq!(grid_display_state(2, 0.0), GridDisplayState::Hidden);
+    }
+
+    #[test]
+    fn grid_border_is_hidden_by_default_and_can_be_enabled() {
+        let mut commands = Vec::new();
+        let config = DockConfig::default();
+        let color = wgpu_api::Color::WHITE;
+        append_grid_border(&mut commands, 0.0, BLOCK_WIDTH as f32, color, &config);
+        assert!(commands.is_empty());
+
+        let config = DockConfig {
+            running_apps_block_border_enabled: true,
+            ..config
+        };
+        append_grid_border(&mut commands, 0.0, BLOCK_WIDTH as f32, color, &config);
+        assert!(!commands.is_empty());
+        assert!(commands
+            .iter()
+            .all(|command| matches!(command, wgpu_api::DrawCommand::Rectangle { .. })));
     }
 
     #[test]
@@ -1160,14 +1187,14 @@ mod tests {
     }
 
     #[test]
-    fn grid_slots_remove_unregistered_tray_items_and_cap_at_eleven_unique_items() {
-        let mut tray_apps: Vec<String> = (0..12).map(|index| format!("tray-{index}")).collect();
+    fn grid_slots_remove_unregistered_tray_items_and_cap_at_seven_unique_items() {
+        let mut tray_apps: Vec<String> = (0..8).map(|index| format!("tray-{index}")).collect();
         tray_apps.push("tray-0".into());
         let mut slots = empty_slots();
         reconcile_grid_slots(&mut slots, tray_apps.iter().map(String::as_str));
 
-        assert_eq!(slots[10].as_deref(), Some("tray-10"));
-        assert!(slots.iter().flatten().all(|key| key != "tray-11"));
+        assert_eq!(slots[6].as_deref(), Some("tray-6"));
+        assert!(slots.iter().flatten().all(|key| key != "tray-7"));
 
         let still_registered = ["tray-0", "tray-2", "tray-3"];
         reconcile_grid_slots(&mut slots, still_registered.iter().copied());
@@ -1180,19 +1207,24 @@ mod tests {
     }
 
     #[test]
-    fn expanded_grid_bottom_left_cells_accept_drops() {
-        assert_eq!(grid_target_at(25.0, 25.0, true), Some(GridTarget::App(9)));
-        assert_eq!(grid_target_at(5.0, 25.0, true), Some(GridTarget::App(10)));
+    fn expanded_grid_left_cells_accept_drops() {
+        assert_eq!(grid_target_at(25.0, 25.0, true), Some(GridTarget::App(5)));
+        assert_eq!(grid_target_at(5.0, 25.0, true), Some(GridTarget::App(6)));
 
         let mut slots = empty_slots();
         slots[0] = Some("first".into());
-        assert!(move_grid_item(&mut slots, 0, 9));
+        assert!(move_grid_item(&mut slots, 0, 5));
         assert_eq!(slots[0], None);
-        assert_eq!(slots.get(9).and_then(|slot| slot.as_deref()), Some("first"));
+        assert_eq!(slots.get(5).and_then(|slot| slot.as_deref()), Some("first"));
     }
 
     #[test]
-    fn collapsed_grid_has_bottom_row_toggle_and_five_app_cells() {
+    fn collapsed_grid_is_two_by_two_with_three_app_cells() {
+        assert_eq!(grid_columns(false), 2);
+        assert_eq!(COLLAPSED_APP_CAPACITY, 3);
+        assert_eq!(BLOCK_WIDTH, 44);
+        assert_eq!(SURFACE_WIDTH, 88);
+
         let (arrow_x, arrow_y) = expand_control_position(false);
         assert!(arrow_y >= super::GRID_PADDING + super::GRID_CELL_SIZE as f32);
         assert_eq!(expand_toggle_label(false), "<");
@@ -1209,11 +1241,15 @@ mod tests {
             );
         }
         assert!(app_slot_position(COLLAPSED_APP_CAPACITY, false).is_none());
-        assert_eq!(grid_target_at(67.9, 5.0, false), None);
+        assert_eq!(grid_target_at(47.9, 5.0, false), None);
     }
 
     #[test]
-    fn expanded_grid_has_bottom_row_toggle_and_all_eleven_app_cells() {
+    fn expanded_grid_doubles_to_four_by_two_and_has_seven_app_cells() {
+        assert_eq!(grid_columns(true), EXPANDED_COLUMNS);
+        assert_eq!(EXPANDED_COLUMNS, 4);
+        assert_eq!(GRID_CAPACITY, 7);
+
         let (arrow_x, arrow_y) = expand_control_position(true);
         assert!(arrow_y >= super::GRID_PADDING + super::GRID_CELL_SIZE as f32);
         assert_eq!(expand_toggle_label(true), ">");

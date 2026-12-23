@@ -21,6 +21,8 @@ pub use icon_load::IconLoader;
 
 pub mod process_monitor;
 pub mod process_popup;
+mod popup_font;
+pub(crate) mod popup_layout;
 pub mod rclone;
 pub mod rclone_popup;
 pub mod system_bar;

@@ -297,6 +297,18 @@ impl BatchSorter {
                 font_size,
                 color,
                 ..
+            }
+            | DrawCommand::TextWithFont {
+                position,
+                font_size,
+                color,
+                ..
+            }
+            | DrawCommand::TextWithMaxWidth {
+                position,
+                font_size,
+                color,
+                ..
             } => {
                 // Text is rendered as a placeholder quad for now.
                 // In the full implementation, text shaping produces multiple
@@ -593,7 +605,9 @@ impl DrawCallEstimator {
                 DrawCommand::Image { texture, .. } => {
                     keys.insert((PipelineType::TexturedQuad, Some(*texture)));
                 }
-                DrawCommand::Text { .. } => {
+                DrawCommand::Text { .. }
+                | DrawCommand::TextWithFont { .. }
+                | DrawCommand::TextWithMaxWidth { .. } => {
                     keys.insert((PipelineType::Text, None));
                 }
                 DrawCommand::Video { texture, .. } => {
@@ -922,6 +936,14 @@ mod tests {
                 font_size: 14.0,
                 color: Color::WHITE,
                 align: 0.0,
+            },
+            DrawCommand::TextWithFont {
+                position: crate::geometry::Point::new(0.0, 0.0),
+                content: "Clock".to_string(),
+                font_size: 14.0,
+                color: Color::WHITE,
+                align: 0.0,
+                font_family: "Skyfont".to_string(),
             },
         ];
 

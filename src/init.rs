@@ -193,7 +193,12 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
     let mut permanent_icon_cache = HashMap::new();
     for app_id in &pinned_vector {
         if let Some((rgba, size)) = crate::cache::load_cached_icon(app_id) {
+            crate::diagnostics::icon_debug(format_args!(
+                "startup cache hit app_id={app_id} size={size}"
+            ));
             permanent_icon_cache.insert(app_id.clone(), (Arc::from(rgba.as_slice()), size));
+        } else {
+            crate::diagnostics::icon_debug(format_args!("startup cache miss app_id={app_id}"));
         }
     }
 
@@ -517,7 +522,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         }
         db_layer.wl_surface().commit();
 
-        // A transparent two-row grid shows running app icons and expands left.
+        // A transparent 2×2 grid shows running app icons and expands left to 4×2.
         // Its maximum-size layer surface stays fixed to avoid configure churn.
         let running_apps_width = crate::app::running_apps_block::SURFACE_WIDTH;
         let running_apps_height = crate::app::running_apps_block::BLOCK_HEIGHT;
@@ -611,10 +616,16 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         let dt_gap = state.config.date_time_block_gap_from_dock as i32;
         let dt_anchor = match state.config.anchor {
             crate::config::DockAnchor::Bottom => Anchor::BOTTOM | Anchor::RIGHT,
-            crate::config::DockAnchor::Top => Anchor::TOP | Anchor::RIGHT,
+            crate::config::DockAnchor::Top => Anchor::BOTTOM | Anchor::RIGHT,
             crate::config::DockAnchor::Left => Anchor::LEFT | Anchor::BOTTOM,
             crate::config::DockAnchor::Right => Anchor::RIGHT | Anchor::BOTTOM,
         };
+        let dt_bottom_margin = crate::state::dock::date_time_block_bottom_margin(
+            output_size.1 as i32,
+            surface_height as i32,
+            margin,
+            &state.config.anchor,
+        );
 
         let dt_width = state.config.date_time_block_width;
         let dt_height = state.config.date_time_block_height;
@@ -633,27 +644,39 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         dt_layer.set_exclusive_zone(0);
         dt_layer.set_anchor(dt_anchor);
 
-        // Position the block to the right of the dock.
+        // This surface is visual-only; an empty input region lets clicks pass
+        // through its full rectangle, including the blank area above the text.
+        let dt_input_region = state
+            .compositor_state
+            .wl_compositor()
+            .create_region(&qh, ());
+        dt_layer
+            .wl_surface()
+            .set_input_region(Some(&dt_input_region));
+        dt_input_region.destroy();
+
+        // Position the block beside the dock, shifted 14 logical pixels left.
+        let (dt_right_margin, dt_left_margin) =
+            crate::state::dock::date_time_block_horizontal_margins(
+                output_width,
+                dock_width as i32,
+                dt_gap,
+                dt_width as i32,
+                margin,
+                &state.config.anchor,
+            );
         match state.config.anchor {
             crate::config::DockAnchor::Bottom => {
-                let dock_right_edge = (output_width / 2) + ((dock_width as i32) / 2);
-                let right_margin = output_width - dock_right_edge - dt_gap - dt_width as i32;
-                dt_layer.set_margin(0, right_margin.max(0), margin, 0);
+                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
             }
             crate::config::DockAnchor::Top => {
-                let dock_right_edge = (output_width / 2) + ((dock_width as i32) / 2);
-                let right_margin = output_width - dock_right_edge - dt_gap - dt_width as i32;
-                dt_layer.set_margin(margin, right_margin.max(0), 0, 0);
+                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
             }
             crate::config::DockAnchor::Left => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin = output_size.1 as i32 - dock_bottom_edge - dt_gap;
-                dt_layer.set_margin(0, 0, bottom_margin.max(0), margin);
+                dt_layer.set_margin(0, 0, dt_bottom_margin, dt_left_margin);
             }
             crate::config::DockAnchor::Right => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin = output_size.1 as i32 - dock_bottom_edge - dt_gap;
-                dt_layer.set_margin(0, margin, bottom_margin.max(0), 0);
+                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
             }
         }
         dt_layer.wl_surface().commit();

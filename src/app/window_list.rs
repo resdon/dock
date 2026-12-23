@@ -26,7 +26,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::QueueHandle;
 
-use crate::config::DockConfig;
+use crate::config::{DockConfig, PopupBorderStyle};
 use crate::models::system::{AppId, WindowId};
 use crate::services::pipewire_capture::PipewireCaptureService;
 use crate::state::AppState;
@@ -48,6 +48,10 @@ use crate::state::WindowState;
 use crate::types::{DockInstance, PopupSurface, WindowListState};
 
 use super::draw::DrawFrameData;
+use super::popup_layout::{
+    include_shaped_line_count, row_index_at_y, total_row_height, window_list_font_size,
+    window_list_rows, window_list_text_width, WrappedPopupRow,
+};
 
 /// Renders the window list popup for a hovered dock icon.
 ///
@@ -244,15 +248,43 @@ pub fn draw_window_list_popup(
                     Vec::new()
                 };
 
-                let item_count = if use_matched {
-                    matched_windows.len() as i32
-                } else {
-                    synthetic_windows.len() as i32
-                };
                 // Use config values for popup dimensions
                 let popup_width = frame.config.popup_width as i32;
-                let popup_row_height = frame.config.popup_row_height as i32;
-                let popup_frame_height = frame.config.popup_frame_height as i32;
+                let row_titles: Vec<&str> = if use_matched {
+                    matched_windows
+                        .iter()
+                        .map(|(window, _)| window.title.as_str())
+                        .collect()
+                } else {
+                    synthetic_windows
+                        .iter()
+                        .map(|window| window.title.as_str())
+                        .collect()
+                };
+                let popup_font_family = gpu_context
+                    .as_deref_mut()
+                    .and_then(super::popup_font::register);
+                let mut popup_rows = window_list_rows(&row_titles, frame.config);
+                if let Some(renderer) = gpu_context.as_deref_mut() {
+                    let text_font_size = window_list_font_size(frame.config) * scale;
+                    let text_max_width = window_list_text_width(frame.config) * scale;
+                    for row in &mut popup_rows {
+                        if let Some(shaped_line_count) = renderer.measure_text_line_count(
+                            &row.text,
+                            text_font_size,
+                            popup_font_family,
+                            text_max_width,
+                        ) {
+                            include_shaped_line_count(
+                                row,
+                                shaped_line_count,
+                                window_list_font_size(frame.config),
+                                frame.config.popup_row_padding as f32,
+                            );
+                        }
+                    }
+                }
+                let rows_logical_h = total_row_height(&popup_rows);
 
                 let total_phys_w = (popup_width as f32 * scale).round() as i32;
                 let max_x = (frame.phys_width as i32 - total_phys_w).max(0);
@@ -265,24 +297,46 @@ pub fn draw_window_list_popup(
                     popup_x_logical,
                     popup_width as f64,
                     anchor_y_logical,
-                    popup_row_height as f64,
-                    item_count as usize,
+                    &popup_rows,
                 );
                 let layout_stream_idx = matched_windows
                     .get(layout_row)
                     .and_then(|(_, stream_idx)| *stream_idx);
-                let frame_dimensions = layout_stream_idx.and_then(|stream_idx| {
-                    pipewire_capture.and_then(|service| service.get_stream_dimensions(stream_idx))
+                let layout_node_id = layout_stream_idx.and_then(|stream_idx| {
+                    pipewire_capture.and_then(|service| service.get_stream_node_id(stream_idx))
                 });
+                let active_frame_dimensions = layout_stream_idx.and_then(|stream_idx| {
+                    pipewire_capture
+                        .and_then(|service| service.get_stream_active_frame_dimensions(stream_idx))
+                });
+                let last_captured_dimensions = layout_stream_idx.and_then(|stream_idx| {
+                    pipewire_capture
+                        .and_then(|service| service.get_stream_frame_dimensions(stream_idx))
+                });
+                let cached_texture_exists = layout_node_id.is_some_and(|node_id| {
+                    let cache_key = format!("window-list-capture:{:?}:{node_id}", dock.output.id());
+                    gpu_context
+                        .as_ref()
+                        .is_some_and(|renderer| {
+                            cached_preview_texture_id(renderer, &cache_key).is_some()
+                        })
+                });
+                // Negotiated dimensions alone must not create a placeholder. Use
+                // retained dimensions only if a matching uploaded texture exists.
+                let frame_dimensions = preview_dimensions(
+                    active_frame_dimensions,
+                    last_captured_dimensions,
+                    cached_texture_exists,
+                );
                 let frame_logical_h = frame_height_for_dimensions(
                     popup_width,
                     frame.config.popup_frame_border as f32 * 2.0,
                     frame_dimensions,
-                    popup_frame_height,
-                );
+                )
+                .min(frame.config.popup_frame_height as i32);
 
-                // Total popup height: frame + fixed row heights
-                let total_logical_h = frame_logical_h + item_count * popup_row_height;
+                // Total popup height: capture frame plus text-sized rows.
+                let total_logical_h = frame_logical_h + rows_logical_h;
                 let total_phys_h = (total_logical_h as f32 * scale).round() as i32;
 
                 // Position the popup above the dock
@@ -352,15 +406,8 @@ pub fn draw_window_list_popup(
                     let local_ptr_y =
                         (interaction.pointer_position.y - popup_y_logical).round() as i32;
 
-                    let item_count_usize = if use_matched {
-                        matched_windows.len()
-                    } else {
-                        synthetic_windows.len()
-                    };
                     // Frame area is at the top of the popup, rows below it.
-                    // Row height from config.
-                    let item_h = frame.config.popup_row_height as i32;
-                    let rows_logical_h = item_count_usize as i32 * item_h;
+                    let item_count_usize = popup_rows.len();
                     let pointer_on_row = local_ptr_x >= 0
                         && local_ptr_x < geom.logical_width as i32
                         && local_ptr_y >= frame_logical_h
@@ -371,8 +418,8 @@ pub fn draw_window_list_popup(
                         && local_ptr_y >= frame_logical_h
                         && local_ptr_y < frame_logical_h + rows_logical_h
                     {
-                        ((local_ptr_y - frame_logical_h) / item_h)
-                            .clamp(0, item_count_usize.saturating_sub(1) as i32)
+                        row_index_at_y(local_ptr_y - frame_logical_h, &popup_rows)
+                            .map_or(0, |index| index as i32)
                     } else if local_ptr_y < frame_logical_h {
                         // Cursor is in the frame area — default to row 0
                         0
@@ -380,18 +427,41 @@ pub fn draw_window_list_popup(
                         // Cursor is below the popup — clamp to last row
                         item_count_usize.saturating_sub(1) as i32
                     };
-                    let close_size = (16.0 * frame.dock_scale as f32).round() as i32;
+                    let close_size = (frame.config.popup_close_button_size as f32
+                        * frame.dock_scale as f32)
+                        .round() as i32;
+                    let close_margin = (frame.config.popup_close_button_margin as f32
+                        * frame.dock_scale as f32)
+                        .round() as i32;
                     let close_x = geom.phys_width
                         - close_size
-                        - (8.0 * frame.dock_scale as f32).round() as i32;
-                    let _hovered_close = if hovered_item >= 0 {
-                        let phys_item_h = (frame.config.popup_row_height as f32
-                            * frame.dock_scale as f32)
-                            .round() as i32;
+                        - close_margin;
+                    let frame_close_button = preview_close_button_rect(
+                        geom.phys_width as f32,
+                        (frame_logical_h as f32 * frame.dock_scale as f32).round(),
+                        close_size as f32,
+                        close_margin as f32,
+                    );
+                    let pointer_phys_x = (local_ptr_x as f32 * frame.dock_scale as f32).round();
+                    let pointer_phys_y = (local_ptr_y as f32 * frame.dock_scale as f32).round();
+                    let hovered_frame_close = frame_close_button.is_some_and(|rect| {
+                        preview_close_button_contains(rect, pointer_phys_x, pointer_phys_y)
+                    });
+                    let hovered_close = if hovered_item >= 0 {
                         let frame_phys_h =
                             (frame_logical_h as f32 * frame.dock_scale as f32).round() as i32;
-                        let top = frame_phys_h + hovered_item * phys_item_h;
-                        let close_y = top + (phys_item_h - close_size) / 2;
+                        let logical_row_top: i32 = popup_rows
+                            .iter()
+                            .take(hovered_item as usize)
+                            .map(|row| row.height)
+                            .sum();
+                        let logical_row_bottom = logical_row_top
+                            + popup_rows[hovered_item as usize].height;
+                        let top = frame_phys_h
+                            + (logical_row_top as f32 * frame.dock_scale as f32).round() as i32;
+                        let bottom = frame_phys_h
+                            + (logical_row_bottom as f32 * frame.dock_scale as f32).round() as i32;
+                        let close_y = top + (bottom - top - close_size) / 2;
                         let px = (local_ptr_x as f32 * frame.dock_scale as f32).round() as i32;
                         let py = (local_ptr_y as f32 * frame.dock_scale as f32).round() as i32;
                         px >= close_x
@@ -492,6 +562,59 @@ pub fn draw_window_list_popup(
                         (0, true)
                     };
                     content_hash = content_hash.wrapping_mul(41).wrapping_add(capture_generation);
+                    content_hash = content_hash.wrapping_mul(43).wrapping_add(
+                        frame_dimensions.map_or(0, |(width, height)| {
+                            (u64::from(width) << 32) | u64::from(height)
+                        }),
+                    );
+                    for byte in frame.config.popup_bg_color.bytes() {
+                        content_hash = content_hash.wrapping_mul(43).wrapping_add(byte as u64);
+                    }
+                    content_hash = content_hash
+                        .wrapping_mul(47)
+                        .wrapping_add(frame.config.popup_bg_alpha.to_bits() as u64);
+                    for color in [
+                        &frame.config.popup_text_color,
+                        &frame.config.popup_border_color,
+                        &frame.config.popup_hover_border_color,
+                        &frame.config.popup_close_button_color,
+                        &frame.config.popup_close_button_hover_color,
+                        &frame.config.popup_frame_bg_color,
+                    ] {
+                        for byte in color.bytes() {
+                            content_hash = content_hash.wrapping_mul(47).wrapping_add(byte as u64);
+                        }
+                    }
+                    for value in [
+                        frame.config.popup_frame_height,
+                        frame.config.popup_width,
+                        frame.config.popup_row_height,
+                        frame.config.popup_font_size,
+                        frame.config.popup_row_padding,
+                        frame.config.popup_text_padding,
+                        frame.config.popup_text_truncate,
+                        frame.config.popup_dash_gap,
+                        frame.config.popup_frame_border,
+                        frame.config.popup_close_button_size,
+                        frame.config.popup_close_button_margin,
+                        frame.config.popup_close_button_radius,
+                        frame.config.popup_border_thickness,
+                        frame.config.popup_hover_border_thickness,
+                        frame.config.popup_hover_border_inset,
+                    ] {
+                        content_hash = content_hash.wrapping_mul(53).wrapping_add(value as u64);
+                    }
+                    content_hash = content_hash
+                        .wrapping_mul(59)
+                        .wrapping_add(frame.config.popup_close_button_alpha.to_bits() as u64)
+                        .wrapping_add(frame.config.popup_frame_bg_alpha.to_bits() as u64)
+                        .wrapping_add(frame.config.popup_window_list_text_scale.to_bits() as u64)
+                        .wrapping_add(frame.config.popup_window_list_text_offset_y as i64 as u64)
+                        .wrapping_add(match &frame.config.popup_border_style {
+                            PopupBorderStyle::Full => 1,
+                            PopupBorderStyle::Dashes => 2,
+                            PopupBorderStyle::None => 3,
+                        });
 
                     // FIX (v1.5.5): Skip rendering if the content hash matches the previous frame.
                     // This avoids rebuilding draw commands, replacing GPU textures, creating
@@ -501,6 +624,40 @@ pub fn draw_window_list_popup(
                     // freezing the popup on a stale hash. This safeguard ensures the popup
                     // never freezes even under heavy mutex contention.
                     if gen_available && popup.last_content_hash == content_hash {
+                        if crate::diagnostics::pipewire_debug_enabled() {
+                            let hovered_title = windows
+                                .get(hovered_item as usize)
+                                .map(|window| window.title.as_str());
+                            let signature = pipewire_preview_debug_signature(
+                                &[
+                                    hovered_item as i64 as u64,
+                                    layout_row as u64,
+                                    layout_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                    hovered_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                    frame_dimensions.map_or(0, |(w, h)| {
+                                        (u64::from(w) << 32) | u64::from(h)
+                                    }),
+                                    frame_logical_h as u64,
+                                    geom.phys_width as u64,
+                                    geom.phys_height as u64,
+                                    has_valid_stream as u64,
+                                    0,
+                                ],
+                                target_app_id,
+                                hovered_title,
+                                "unchanged",
+                            );
+                            if should_log_pipewire_preview_debug("skipped", signature) {
+                                crate::diagnostics::pipewire_debug(format_args!(
+                                    "window-list preview skipped unchanged app_id={} window={hovered_title:?} hovered_row={hovered_item} layout_row={layout_row} layout_stream={layout_stream_idx:?} hovered_stream={hovered_stream_idx:?} captured_dimensions={frame_dimensions:?} preview_block_logical={}x{} popup_surface_physical={}x{} generation={capture_generation} generation_available={gen_available} content_hash={content_hash:016x}",
+                                    target_app_id,
+                                    geom.logical_width,
+                                    frame_logical_h,
+                                    geom.phys_width,
+                                    geom.phys_height
+                                ));
+                            }
+                        }
                         return;
                     }
                     // Do NOT commit last_content_hash here. It is committed only after
@@ -515,18 +672,38 @@ pub fn draw_window_list_popup(
                     let config = frame.config;
                     let scale = frame.dock_scale as f32;
                     let width = geom.phys_width as f32;
-                    let _height = geom.phys_height as f32;
+                    let height = geom.phys_height as f32;
                     let item_count = windows.len();
 
                     // Parse colors from config
+                    let background_color = DockConfig::parse_hex_color(&config.popup_bg_color);
                     let text_color = DockConfig::parse_hex_color(&config.popup_text_color);
                     let border_color = DockConfig::parse_hex_color(&config.popup_border_color);
+                    let frame_background_color =
+                        DockConfig::parse_hex_color(&config.popup_frame_bg_color);
+                    let hover_border_color =
+                        DockConfig::parse_hex_color(&config.popup_hover_border_color);
                     let close_button_color =
                         DockConfig::parse_hex_color(&config.popup_close_button_color);
+                    let close_button_hover_color =
+                        DockConfig::parse_hex_color(&config.popup_close_button_hover_color);
+
+                    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+                        rect: wgpu_api::Rect::new(0.0, 0.0, width, height),
+                        color: wgpu_api::Color {
+                            r: background_color.0 as f32 / 255.0,
+                            g: background_color.1 as f32 / 255.0,
+                            b: background_color.2 as f32 / 255.0,
+                            a: config.popup_bg_alpha,
+                        },
+                        radius: 0.0,
+                        stroke: None,
+                        stroke_width: 0.0,
+                    });
 
                     // Calculate frame and rows area
                     let rows_area_y = frame_phys_h;
-                    let phys_item_h = config.popup_row_height as f32 * scale;
+                    let mut logical_row_top = 0;
 
                     // FIX (v1.5.5): Draw window rows first, before the expensive PipeWire frame
                     // fetch. The dashed perimeter highlight must render immediately when switching
@@ -537,26 +714,31 @@ pub fn draw_window_list_popup(
                     // drawn. When switching hovered rows, the highlight was delayed by the time
                     // it took to acquire mutex locks, convert the frame to RGBA, and upload the
                     // texture to the GPU — causing a visible 1-second lag on hover.
-                    for (i, window) in windows.iter().enumerate() {
-                        let item_top = rows_area_y + (i as f32 * phys_item_h);
-                        let item_h = phys_item_h;
+                    for (i, _) in windows.iter().enumerate() {
+                        let row = &popup_rows[i];
+                        let logical_row_bottom = logical_row_top + row.height;
+                        let item_top = rows_area_y + (logical_row_top as f32 * scale).round();
+                        let item_bottom = rows_area_y + (logical_row_bottom as f32 * scale).round();
+                        let item_h = item_bottom - item_top;
 
                         if pointer_on_row && i == hovered_item as usize {
                             let highlight_color = wgpu_api::Color {
-                                r: border_color.0 as f32 / 255.0,
-                                g: border_color.1 as f32 / 255.0,
-                                b: border_color.2 as f32 / 255.0,
+                                r: hover_border_color.0 as f32 / 255.0,
+                                g: hover_border_color.1 as f32 / 255.0,
+                                b: hover_border_color.2 as f32 / 255.0,
                                 a: 1.0,
                             };
-                            let thickness = scale.max(1.0);
+                            let thickness =
+                                (config.popup_hover_border_thickness as f32 * scale).max(1.0);
                             let dash_length = (config.popup_dash_gap.max(1) as f32 * scale)
                                 .round()
                                 .max(1.0);
                             let dash_period = dash_length * 2.0;
-                            let row_left = 1.0;
-                            let row_right = (width - thickness - 1.0).max(row_left);
-                            let top = item_top + 1.0;
-                            let bottom = (item_top + item_h - thickness - 1.0).max(top);
+                            let inset = config.popup_hover_border_inset as f32 * scale;
+                            let row_left = inset;
+                            let row_right = (width - thickness - inset).max(row_left);
+                            let top = item_top + inset;
+                            let bottom = (item_top + item_h - thickness - inset).max(top);
 
                             let mut x = row_left;
                             while x <= row_right {
@@ -618,45 +800,44 @@ pub fn draw_window_list_popup(
                         }
 
                         // Draw window title text (size controlled by config)
-                        let window_list_font_size = config.popup_font_size as f32 * config.popup_window_list_text_scale * scale;
-                        let text_y = item_top
+                        let text_font_size = window_list_font_size(config) * scale;
+                        let single_line_y = item_top
                             + item_h / 2.0
-                            + config.context_menu_text_offset_y as f32 * scale
                             + config.popup_window_list_text_offset_y as f32 * scale;
+                        let text_y = single_line_y
+                            - (row.line_count.saturating_sub(1) as f32 * text_font_size * 1.2
+                                / 2.0);
                         let text_x = config.popup_text_padding as f32 * scale;
 
-                        // Truncate title so it doesn't overflow the close button
-                        let truncate_len = config.popup_text_truncate as usize;
-                        let title = if window.title.chars().count() > truncate_len {
-                            format!(
-                                "{}...",
-                                window.title
-                                    .chars()
-                                    .take(truncate_len.saturating_sub(3))
-                                    .collect::<String>()
-                            )
-                        } else {
-                            window.title.clone()
-                        };
-
-                        draw_commands.push(wgpu_api::DrawCommand::Text {
-                            position: wgpu_api::Point::new(text_x, text_y),
-                            content: title,
-                            font_size: window_list_font_size,
-                            color: wgpu_api::Color {
+                        draw_commands.push(window_list_title_text_command(
+                            wgpu_api::Point::new(text_x, text_y),
+                            row.text.clone(),
+                            text_font_size,
+                            wgpu_api::Color {
                                 r: text_color.0 as f32 / 255.0,
                                 g: text_color.1 as f32 / 255.0,
                                 b: text_color.2 as f32 / 255.0,
                                 a: 1.0,
                             },
-                            align: 0.0,
-                        });
+                            0.0,
+                            popup_font_family,
+                        ));
 
-                        // Draw close button (X)
-                        let close_btn_size = config.popup_close_button_size as f32 * scale;
-                        let close_margin = config.popup_close_button_margin as f32 * scale;
+                        // Draw the close button.
+                        let close_btn_size =
+                            (config.popup_close_button_size as f32 * scale).round();
+                        let close_margin =
+                            (config.popup_close_button_margin as f32 * scale).round();
                         let close_btn_x = width - close_btn_size - close_margin;
                         let close_btn_y = item_top + (item_h - close_btn_size) / 2.0;
+                        let close_btn_radius = (config.popup_close_button_radius as f32 * scale)
+                            .min(close_btn_size / 2.0);
+                        let close_is_hovered = hovered_close && i == hovered_item as usize;
+                        let close_color = if close_is_hovered {
+                            close_button_hover_color
+                        } else {
+                            close_button_color
+                        };
                         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                             rect: wgpu_api::Rect {
                                 x: close_btn_x,
@@ -665,15 +846,16 @@ pub fn draw_window_list_popup(
                                 height: close_btn_size,
                             },
                             color: wgpu_api::Color {
-                                r: close_button_color.0 as f32 / 255.0,
-                                g: close_button_color.1 as f32 / 255.0,
-                                b: close_button_color.2 as f32 / 255.0,
-                                a: 0.5,
+                                r: close_color.0 as f32 / 255.0,
+                                g: close_color.1 as f32 / 255.0,
+                                b: close_color.2 as f32 / 255.0,
+                                a: config.popup_close_button_alpha,
                             },
-                            radius: close_btn_size / 4.0,
+                            radius: close_btn_radius,
                             stroke: None,
                             stroke_width: 0.0,
                         });
+                        logical_row_top = logical_row_bottom;
                     }
 
                     // Draw horizontal dashed separators between rows
@@ -686,8 +868,10 @@ pub fn draw_window_list_popup(
                     let dash_len = config.popup_dash_gap.max(1) as f32;
                     let dash_period = dash_len * 2.0;
                     let line_thickness = scale.max(1.0);
-                    for i in 1..item_count {
-                        let line_y = rows_area_y + (i as f32 * phys_item_h);
+                    let mut logical_separator_y = 0;
+                    for row in popup_rows.iter().take(item_count.saturating_sub(1)) {
+                        logical_separator_y += row.height;
+                        let line_y = rows_area_y + (logical_separator_y as f32 * scale).round();
                         let mut x = 0.0f32;
                         while x < width {
                             let seg_w = dash_len.min(width - x);
@@ -710,14 +894,13 @@ pub fn draw_window_list_popup(
                     // P0 FIX: Track whether texture upload actually succeeded.
                     // These variables are declared outside the renderer block so they're
                     // accessible at the content hash commit point below.
-                    let mut generation_changed = false;
+                    let mut texture_needs_upload = false;
                     let mut texture_uploaded = false;
+                    let mut frame_upload_path = "not_attempted";
 
-                    // FIX (v1.5.5): Draw PipeWire capture frame as a textured quad if available.
-                    // Only fetch and upload a new GPU texture when the PipeWire generation counter
-                    // has actually changed. The content hash includes the pointer position, so any
-                    // mouse movement triggers a re-render — but the underlying frame hasn't changed,
-                    // so we reuse the cached GPU texture instead of re-uploading it.
+                    // Draw PipeWire capture frames as textured quads. Fetch a new frame when its
+                    // generation changes or the renderer no longer has the cached texture. Pointer
+                    // movement alone reuses a valid cached texture instead of re-uploading it.
                     //
                     // Before this fix, `replace_cached_texture_from_pixels()` was called on every
                     // redraw, even when only the pointer position changed. This wasted GPU bandwidth
@@ -749,7 +932,7 @@ pub fn draw_window_list_popup(
                         // 0 != 0 false, causing the draw loop to skip the frame fetch entirely.
                         // When the node_id has no prior entry, always treat as changed so the
                         // first frame (even generation=0) gets fetched and uploaded.
-                        generation_changed = if let Some(gen) = gen_before {
+                        let generation_changed = if let Some(gen) = gen_before {
                             if let Some(nid) = node_id {
                                 match popup.last_texture_generation.get(&nid) {
                                     Some(&last_gen) => gen != last_gen,
@@ -768,6 +951,14 @@ pub fn draw_window_list_popup(
                             // Generation unavailable — assume changed to avoid stale texture
                             true
                         };
+                        let last_uploaded_generation =
+                            node_id.and_then(|nid| popup.last_texture_generation.get(&nid).copied());
+
+                        let cached_texture_exists = cache_key.as_deref().is_some_and(|key| {
+                            cached_preview_texture_id(renderer, key).is_some()
+                        });
+                        texture_needs_upload =
+                            should_upload_preview_frame(generation_changed, cached_texture_exists);
 
                         let texture_id = if !has_valid_stream {
                             // The hovered window has no PipeWire stream — remove any cached
@@ -776,7 +967,7 @@ pub fn draw_window_list_popup(
                                 renderer.remove_cached_texture(ck);
                             }
                             None
-                        } else if generation_changed {
+                        } else if texture_needs_upload {
                             // Fetch the latest frame data and upload it, replacing any cached texture.
                             // Use the stream index from matched_windows directly — do NOT use
                             // active_row, which can be changed by the monitor between setting
@@ -784,6 +975,7 @@ pub fn draw_window_list_popup(
                             let mut bgfx_uploaded = false;
                             if let Some(service) = pipewire_capture.as_ref() {
                                 let stream_idx = hovered_stream_idx.unwrap();
+                                frame_upload_path = "BGRx fetch";
                                 let (orig_w, orig_h) =
                                     service.get_stream_dimensions(stream_idx).unwrap_or((0, 0));
                                 // Try raw BGRx upload — no CPU conversion needed.
@@ -811,6 +1003,7 @@ pub fn draw_window_list_popup(
                                     }
                                 } else {
                                     // Fall back to RGBA conversion for non-BGRx formats
+                                    frame_upload_path = "RGBA fetch";
                                     let frame_data = service
                                         .get_stream_frame(stream_idx, Some(target_frame_w), Some(target_frame_h))
                                         .map(|(w, h, rgba)| CaptureFrameData {
@@ -825,6 +1018,11 @@ pub fn draw_window_list_popup(
                             }
                             if !bgfx_uploaded {
                                 // Fall back to RGBA upload path if BGRx upload didn't happen
+                                frame_upload_path = if capture_frame_data.is_some() {
+                                    "RGBA upload"
+                                } else {
+                                    "no frame data"
+                                };
                                 if let Some(ref ck) = cache_key {
                                     capture_frame_data.as_ref().and_then(|fd| {
                                         renderer.replace_cached_texture_from_pixels(
@@ -845,6 +1043,16 @@ pub fn draw_window_list_popup(
                             // Reuse the existing cached texture — frame hasn't changed.
                             cache_key.as_ref().and_then(|ck| renderer.cached_texture(ck))
                         };
+                        let texture_id = if has_valid_stream {
+                            select_preview_texture(
+                                texture_id,
+                                cache_key
+                                    .as_deref()
+                                    .and_then(|key| cached_preview_texture_id(renderer, key)),
+                            )
+                        } else {
+                            texture_id
+                        };
                         // FIX: Only acknowledge the generation after a successful upload.
                         // Don't require gen_before == gen_after — for active streams, PipeWire
                         // constantly advances the generation between our pre-read and post-read,
@@ -859,7 +1067,7 @@ pub fn draw_window_list_popup(
                         // Instead, acknowledge the current generation after a successful upload.
                         // The content hash (which includes the generation) ensures we don't skip
                         // rendering when new frames arrive.
-                        if generation_changed {
+                        if texture_needs_upload {
                             let uploaded = texture_id.is_some();
                             if uploaded {
                                 texture_uploaded = true;
@@ -882,42 +1090,81 @@ pub fn draw_window_list_popup(
                             .filter(|(width, height)| *width > 0 && *height > 0)
                             .or_else(|| {
                                 hovered_stream_idx.and_then(|idx| {
-                                    pipewire_capture
-                                        .and_then(|service| service.get_stream_dimensions(idx))
+                                    pipewire_capture.and_then(|service| {
+                                        service.get_stream_frame_dimensions(idx)
+                                    })
                                 })
                             })
                             .unwrap_or((0, 0));
                         let image_rect = aspect_fit_rect(frame_rect, source_w, source_h);
                         let image_fills_preview_block =
                             image_matches_preview_block(frame_rect, image_rect, 1.0);
-                        if let Some(stream_idx) = hovered_stream_idx {
-                            tracing::debug!(
-                                target: "dock::app::window_list",
-                                stream_idx,
-                                source_frame_dimensions_px = ?(source_w, source_h),
-                                fetched_frame_dimensions_px = ?capture_frame_data
-                                    .as_ref()
-                                    .map(|capture| (capture.width, capture.height)),
-                                preview_target_dimensions_px = ?(target_frame_w, target_frame_h),
-                                popup_surface_logical_px = ?(geom.logical_width, geom.logical_height),
-                                popup_surface_physical_px = ?(geom.phys_width, geom.phys_height),
-                                popup_frame_block_physical_px = ?(
+                        let preview_texture_drawable =
+                            preview_texture_is_drawable(texture_id.is_some(), frame_rect);
+                        if crate::diagnostics::pipewire_debug_enabled() {
+                            let hovered_title = windows
+                                .get(hovered_item as usize)
+                                .map(|window| window.title.as_str());
+                            let fetched_dimensions = capture_frame_data
+                                .as_ref()
+                                .map(|capture| (capture.width, capture.height));
+                            let signature = pipewire_preview_debug_signature(
+                                &[
+                                    hovered_item as i64 as u64,
+                                    layout_row as u64,
+                                    layout_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                    hovered_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                    node_id.map_or(u64::MAX, u64::from),
+                                    frame_dimensions.map_or(0, |(w, h)| {
+                                        (u64::from(w) << 32) | u64::from(h)
+                                    }),
+                                    u64::from(source_w) << 32 | u64::from(source_h),
+                                    u64::from(target_frame_w) << 32 | u64::from(target_frame_h),
+                                    frame_rect.width.to_bits() as u64,
+                                    frame_rect.height.to_bits() as u64,
+                                    image_rect.width.to_bits() as u64,
+                                    image_rect.height.to_bits() as u64,
+                                    cached_texture_exists as u64,
+                                    texture_id.is_some() as u64,
+                                    preview_texture_drawable as u64,
+                                    image_fills_preview_block as u64,
+                                ],
+                                target_app_id,
+                                hovered_title,
+                                frame_upload_path,
+                            );
+                            if should_log_pipewire_preview_debug("preview", signature) {
+                                crate::diagnostics::pipewire_debug(format_args!(
+                                    "window-list preview app_id={} window={hovered_title:?} hovered_row={hovered_item} layout_row={layout_row} layout_stream={layout_stream_idx:?} hovered_stream={hovered_stream_idx:?} node_id={node_id:?} captured_dimensions={frame_dimensions:?} source_dimensions={}x{} fetched_dimensions={fetched_dimensions:?} target_dimensions={}x{} popup_logical={}x{} popup_physical={}x{} block_physical=({:.1},{:.1},{:.1},{:.1}) image_physical=({:.1},{:.1},{:.1},{:.1}) generation={gen_before:?} previous_uploaded_generation={last_uploaded_generation:?} generation_changed={generation_changed} cache_key={cache_key:?} cached_texture_exists={cached_texture_exists} upload_needed={texture_needs_upload} upload_path={frame_upload_path} texture_available={} texture_drawable={preview_texture_drawable} texture_id={texture_id:?} texture_uploaded={texture_uploaded} aspect_matches={image_fills_preview_block}",
+                                    target_app_id,
+                                    source_w,
+                                    source_h,
+                                    target_frame_w,
+                                    target_frame_h,
+                                    geom.logical_width,
+                                    geom.logical_height,
+                                    geom.phys_width,
+                                    geom.phys_height,
                                     frame_rect.x,
                                     frame_rect.y,
                                     frame_rect.width,
                                     frame_rect.height,
-                                ),
-                                displayed_image_physical_px = ?(
                                     image_rect.x,
                                     image_rect.y,
                                     image_rect.width,
                                     image_rect.height,
-                                ),
-                                image_fills_preview_block,
-                                texture_available = texture_id.is_some(),
-                                "PipeWire window-list preview dimensions"
-                            );
-                            if !image_fills_preview_block && source_w > 0 && source_h > 0 {
+                                    texture_id.is_some()
+                                ));
+                            }
+                        }
+                        if let Some(stream_idx) = hovered_stream_idx {
+                            if should_warn_preview_aspect_mismatch(
+                                source_w,
+                                source_h,
+                                frame_rect,
+                                image_rect,
+                                preview_texture_drawable,
+                            ) {
                                 tracing::warn!(
                                     target: "dock::app::window_list",
                                     stream_idx,
@@ -934,39 +1181,75 @@ pub fn draw_window_list_popup(
                                 );
                             }
                         }
-                        if let Some(texture_id) = texture_id {
-                            draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-                                rect: frame_rect,
-                                color: wgpu_api::Color {
-                                    r: 0.0,
-                                    g: 0.0,
-                                    b: 0.0,
-                                    a: 1.0,
-                                },
-                                radius: 0.0,
-                                stroke: None,
-                                stroke_width: 0.0,
-                            });
-                            draw_commands.push(wgpu_api::DrawCommand::Image {
-                                dest_rect: image_rect,
-                                texture: texture_id,
-                                source_uv: wgpu_api::Rect {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    width: 1.0,
-                                    height: 1.0,
-                                },
-                                tint: wgpu_api::Color {
-                                    r: 1.0,
-                                    g: 1.0,
-                                    b: 1.0,
-                                    a: 1.0,
-                                },
-                            });
+                        if preview_texture_drawable {
+                            if let Some(texture_id) = texture_id {
+                                draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+                                    rect: frame_rect,
+                                    color: wgpu_api::Color {
+                                        r: frame_background_color.0 as f32 / 255.0,
+                                        g: frame_background_color.1 as f32 / 255.0,
+                                        b: frame_background_color.2 as f32 / 255.0,
+                                        a: config.popup_frame_bg_alpha,
+                                    },
+                                    radius: 0.0,
+                                    stroke: None,
+                                    stroke_width: 0.0,
+                                });
+                                draw_commands.push(wgpu_api::DrawCommand::Image {
+                                    dest_rect: image_rect,
+                                    texture: texture_id,
+                                    source_uv: wgpu_api::Rect {
+                                        x: 0.0,
+                                        y: 0.0,
+                                        width: 1.0,
+                                        height: 1.0,
+                                    },
+                                    tint: wgpu_api::Color {
+                                        r: 1.0,
+                                        g: 1.0,
+                                        b: 1.0,
+                                        a: 1.0,
+                                    },
+                                });
+                                if let Some(close_rect) = frame_close_button {
+                                    let close_color = if hovered_frame_close {
+                                        close_button_hover_color
+                                    } else {
+                                        close_button_color
+                                    };
+                                    let close_radius = (config.popup_close_button_radius as f32
+                                        * scale)
+                                        .min(close_rect.width / 2.0);
+                                    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+                                        rect: close_rect,
+                                        color: wgpu_api::Color {
+                                            r: close_color.0 as f32 / 255.0,
+                                            g: close_color.1 as f32 / 255.0,
+                                            b: close_color.2 as f32 / 255.0,
+                                            a: config.popup_close_button_alpha,
+                                        },
+                                        radius: close_radius,
+                                        stroke: None,
+                                        stroke_width: 0.0,
+                                    });
+                                }
+                            }
                         }
                     }
 
+                    append_popup_border(
+                        &mut draw_commands,
+                        width,
+                        height,
+                        &config.popup_border_style,
+                        border_color,
+                        config.popup_border_thickness as f32 * scale,
+                        config.popup_dash_gap as f32 * scale,
+                    );
+
                     // FIX (v1.5.5): Use pooled DMABUF texture instead of allocating a new one each frame.
+                    let mut gpu_failure_stage = "not_started";
+                    let mut gpu_failure_detail = None;
                     let gpu_success = if let Some(ref mut renderer) = gpu_context {
                         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
                             match dmabuf_pool.acquire_texture(
@@ -974,10 +1257,12 @@ pub fn draw_window_list_popup(
                                 geom.phys_width as u32, geom.phys_height as u32,
                             ) {
                                 Ok((texture, export_info, slot_handle)) => {
-                                    if renderer.render_to_texture(
+                                    if let Err(error) = renderer.render_to_texture(
                                         &texture, geom.phys_width as u32, geom.phys_height as u32,
                                         1.0, &draw_commands,
-                                    ).is_err() {
+                                    ) {
+                                        gpu_failure_stage = "render_to_texture";
+                                        gpu_failure_detail = Some(format!("{error:?}"));
                                         false
                                     } else {
                                         match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -1009,25 +1294,65 @@ pub fn draw_window_list_popup(
                                                 // If the PipeWire texture upload failed, the next render should
                                                 // retry — but if we commit the content hash, the early-return
                                                 // check (line 496) will skip the next render entirely.
-                                                let capture_pending = generation_changed && !texture_uploaded;
+                                                let capture_pending =
+                                                    texture_needs_upload && !texture_uploaded;
                                                 popup.surface.commit();
                                                 if !capture_pending {
                                                     popup.last_content_hash = content_hash;
                                                 }
                                                 true
                                             }
-                                            Err(_) => false,
+                                            Err(error) => {
+                                                gpu_failure_stage = "wayland_buffer_export";
+                                                gpu_failure_detail = Some(format!("{error:?}"));
+                                                false
+                                            }
                                         }
                                     }
                                 }
-                                Err(_) => false,
+                                Err(error) => {
+                                    gpu_failure_stage = "dmabuf_texture_acquire";
+                                    gpu_failure_detail = Some(format!("{error:?}"));
+                                    false
+                                }
                             }
                         } else {
+                            gpu_failure_stage = "renderer_adapter_or_device_unavailable";
                             false
                         }
                     } else {
+                        gpu_failure_stage = "renderer_unavailable";
                         false
                     };
+                    if gpu_success {
+                        gpu_failure_stage = "committed";
+                    }
+
+                    if crate::diagnostics::pipewire_debug_enabled() {
+                        let signature = pipewire_preview_debug_signature(
+                            &[
+                                hovered_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                frame_dimensions.map_or(0, |(w, h)| {
+                                    (u64::from(w) << 32) | u64::from(h)
+                                }),
+                                geom.phys_width as u64,
+                                geom.phys_height as u64,
+                                gpu_success as u64,
+                            ],
+                            target_app_id,
+                            None,
+                            gpu_failure_stage,
+                        );
+                        if should_log_pipewire_preview_debug("surface", signature) {
+                            crate::diagnostics::pipewire_debug(format_args!(
+                                "window-list popup surface committed={} hovered_stream={hovered_stream_idx:?} captured_dimensions={frame_dimensions:?} surface_physical={}x{} render_stage={} render_error={gpu_failure_detail:?} texture_upload_needed={texture_needs_upload} texture_uploaded={texture_uploaded}",
+                                gpu_success,
+                                geom.phys_width,
+                                geom.phys_height,
+                                gpu_failure_stage
+                            ));
+                        }
+                    }
 
                     // GPU-only: no CPU fallback
                     if !gpu_success {
@@ -1077,6 +1402,35 @@ fn aspect_fit_rect(
     }
 }
 
+pub(crate) fn preview_close_button_rect(
+    width: f32,
+    frame_height: f32,
+    size: f32,
+    margin: f32,
+) -> Option<wgpu_api::Rect> {
+    let width = width.max(0.0);
+    let frame_height = frame_height.max(0.0);
+    let margin = margin.max(0.0);
+    let size = size
+        .max(0.0)
+        .min((width - margin * 2.0).max(0.0))
+        .min((frame_height - margin * 2.0).max(0.0));
+    if size < 1.0 {
+        return None;
+    }
+
+    Some(wgpu_api::Rect {
+        x: width - margin - size,
+        y: margin,
+        width: size,
+        height: size,
+    })
+}
+
+pub(crate) fn preview_close_button_contains(rect: wgpu_api::Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
 fn preview_frame_rect(width: f32, height: f32, border: f32) -> wgpu_api::Rect {
     let border = border.max(0.0);
     wgpu_api::Rect {
@@ -1087,11 +1441,124 @@ fn preview_frame_rect(width: f32, height: f32, border: f32) -> wgpu_api::Rect {
     }
 }
 
+fn append_popup_border(
+    commands: &mut Vec<wgpu_api::DrawCommand>,
+    width: f32,
+    height: f32,
+    style: &PopupBorderStyle,
+    color: (u8, u8, u8),
+    thickness: f32,
+    dash_length: f32,
+) {
+    if matches!(style, PopupBorderStyle::None) || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+
+    let thickness = thickness.max(1.0).min(width.min(height) / 2.0);
+    let color = wgpu_api::Color {
+        r: color.0 as f32 / 255.0,
+        g: color.1 as f32 / 255.0,
+        b: color.2 as f32 / 255.0,
+        a: 1.0,
+    };
+    let mut push_rect = |rect| {
+        commands.push(wgpu_api::DrawCommand::Rectangle {
+            rect,
+            color,
+            radius: 0.0,
+            stroke: None,
+            stroke_width: 0.0,
+        });
+    };
+
+    match style {
+        PopupBorderStyle::None => {}
+        PopupBorderStyle::Full => {
+            push_rect(wgpu_api::Rect::new(0.0, 0.0, width, thickness));
+            push_rect(wgpu_api::Rect::new(
+                0.0,
+                height - thickness,
+                width,
+                thickness,
+            ));
+            push_rect(wgpu_api::Rect::new(0.0, thickness, thickness, height - 2.0 * thickness));
+            push_rect(wgpu_api::Rect::new(
+                width - thickness,
+                thickness,
+                thickness,
+                height - 2.0 * thickness,
+            ));
+        }
+        PopupBorderStyle::Dashes => {
+            let dash_length = dash_length.max(1.0);
+            let dash_period = dash_length * 2.0;
+            let mut x = 0.0;
+            while x < width {
+                let segment = dash_length.min(width - x);
+                push_rect(wgpu_api::Rect::new(x, 0.0, segment, thickness));
+                push_rect(wgpu_api::Rect::new(
+                    x,
+                    height - thickness,
+                    segment,
+                    thickness,
+                ));
+                x += dash_period;
+            }
+            let mut y = thickness;
+            while y < height - thickness {
+                let segment = dash_length.min(height - thickness - y);
+                push_rect(wgpu_api::Rect::new(0.0, y, thickness, segment));
+                push_rect(wgpu_api::Rect::new(
+                    width - thickness,
+                    y,
+                    thickness,
+                    segment,
+                ));
+                y += dash_period;
+            }
+        }
+    }
+}
+
 fn frame_target_dimensions(frame_rect: wgpu_api::Rect) -> (u32, u32) {
     (
         frame_rect.width.ceil().max(1.0) as u32,
         frame_rect.height.ceil().max(1.0) as u32,
     )
+}
+
+fn pipewire_preview_debug_signature(
+    values: &[u64],
+    app_id: &str,
+    title: Option<&str>,
+    phase: &str,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    values.hash(&mut hasher);
+    app_id.hash(&mut hasher);
+    title.hash(&mut hasher);
+    phase.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn should_log_pipewire_preview_debug(category: &'static str, signature: u64) -> bool {
+    static LAST_LOGS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, u64)>>,
+    > = std::sync::OnceLock::new();
+    let mut last_logs = LAST_LOGS
+        .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+        .lock();
+    let now = std::time::Instant::now();
+    let should_log = last_logs.get(category).map_or(true, |(last_time, last_signature)| {
+        *last_signature != signature
+            || now.duration_since(*last_time) >= std::time::Duration::from_secs(2)
+    });
+    if should_log {
+        last_logs.insert(category, (now, signature));
+    }
+    should_log
 }
 
 fn image_matches_preview_block(
@@ -1103,25 +1570,52 @@ fn image_matches_preview_block(
         && (frame_rect.height - image_rect.height).abs() <= tolerance_px
 }
 
+fn window_list_title_text_command(
+    position: wgpu_api::Point,
+    content: String,
+    font_size: f32,
+    color: wgpu_api::Color,
+    align: f32,
+    font_family: Option<&str>,
+) -> wgpu_api::DrawCommand {
+    super::popup_font::text_command(position, content, font_size, color, align, font_family)
+}
+
+fn should_warn_preview_aspect_mismatch(
+    source_width: u32,
+    source_height: u32,
+    frame_rect: wgpu_api::Rect,
+    image_rect: wgpu_api::Rect,
+    texture_drawable: bool,
+) -> bool {
+    texture_drawable
+        && source_width > 0
+        && source_height > 0
+        && !image_matches_preview_block(frame_rect, image_rect, 1.0)
+}
+
+fn preview_texture_is_drawable(texture_available: bool, frame_rect: wgpu_api::Rect) -> bool {
+    texture_available && frame_rect.width > 1.0 && frame_rect.height > 1.0
+}
+
 fn hovered_row_for_popup(
     pointer_x: f64,
     pointer_y: f64,
     popup_x: f64,
     popup_width: f64,
     anchor_y: f64,
-    row_height: f64,
-    item_count: usize,
+    rows: &[WrappedPopupRow],
 ) -> usize {
-    if item_count == 0 || row_height <= 0.0 {
+    if rows.is_empty() {
         return 0;
     }
 
-    let last_row = item_count - 1;
-    let rows_top = anchor_y - row_height * item_count as f64;
+    let last_row = rows.len() - 1;
+    let rows_top = anchor_y - total_row_height(rows) as f64;
     let pointer_inside_x = pointer_x >= popup_x && pointer_x < popup_x + popup_width;
 
     if pointer_inside_x && pointer_y >= rows_top && pointer_y < anchor_y {
-        (((pointer_y - rows_top) / row_height).floor() as usize).min(last_row)
+        row_index_at_y((pointer_y - rows_top).floor() as i32, rows).unwrap_or(last_row)
     } else if pointer_y < rows_top {
         0
     } else {
@@ -1133,11 +1627,10 @@ fn frame_height_for_dimensions(
     popup_width: i32,
     border: f32,
     dimensions: Option<(u32, u32)>,
-    fallback_height: i32,
 ) -> i32 {
     let Some((width, height)) = dimensions.filter(|(width, height)| *width > 0 && *height > 0)
     else {
-        return fallback_height;
+        return 0;
     };
 
     let frame_inner_width = (popup_width as f32 - border).max(1.0);
@@ -1145,13 +1638,114 @@ fn frame_height_for_dimensions(
     (frame_inner_width / aspect + border).ceil() as i32
 }
 
+fn should_upload_preview_frame(generation_changed: bool, cached_texture_exists: bool) -> bool {
+    generation_changed || !cached_texture_exists
+}
+
+fn cached_preview_texture_id(
+    renderer: &wgpu_api::Renderer,
+    key: &str,
+) -> Option<wgpu_api::TextureId> {
+    let texture_id = renderer.cached_texture(key)?;
+    renderer.get_texture(texture_id).map(|_| texture_id)
+}
+
+fn select_preview_texture(
+    uploaded_texture: Option<wgpu_api::TextureId>,
+    cached_texture: Option<wgpu_api::TextureId>,
+) -> Option<wgpu_api::TextureId> {
+    uploaded_texture.or(cached_texture)
+}
+
+fn preview_dimensions(
+    active_frame_dimensions: Option<(u32, u32)>,
+    last_captured_dimensions: Option<(u32, u32)>,
+    cached_texture_exists: bool,
+) -> Option<(u32, u32)> {
+    let is_valid = |dimensions: (u32, u32)| dimensions.0 > 0 && dimensions.1 > 0;
+    active_frame_dimensions
+        .filter(|dimensions| is_valid(*dimensions))
+        .or_else(|| {
+            cached_texture_exists
+                .then_some(last_captured_dimensions)
+                .flatten()
+                .filter(|dimensions| is_valid(*dimensions))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        aspect_fit_rect, frame_height_for_dimensions, frame_target_dimensions,
+        append_popup_border, aspect_fit_rect, frame_height_for_dimensions, frame_target_dimensions,
         hovered_row_for_popup, image_matches_preview_block, preview_frame_rect,
+        preview_dimensions, select_preview_texture, should_upload_preview_frame,
+        preview_texture_is_drawable, should_warn_preview_aspect_mismatch,
+        preview_close_button_contains, preview_close_button_rect, window_list_title_text_command,
+        WrappedPopupRow,
     };
+    use crate::app::popup_layout::total_row_height;
+    use crate::config::PopupBorderStyle;
     use wgpu_api::Rect;
+
+    #[test]
+    fn window_list_titles_use_the_registered_popup_font() {
+        let command = window_list_title_text_command(
+            wgpu_api::Point::new(8.0, 20.0),
+            "Firefox\ntitle".to_owned(),
+            16.0,
+            wgpu_api::Color::WHITE,
+            0.0,
+            Some("Final Draft"),
+        );
+
+        assert!(matches!(
+            command,
+            wgpu_api::DrawCommand::TextWithFont {
+                content,
+                font_family,
+                ..
+            } if content == "Firefox\ntitle" && font_family == "Final Draft"
+        ));
+    }
+
+    #[test]
+    fn popup_border_style_controls_outer_perimeter() {
+        let mut commands = Vec::new();
+        append_popup_border(
+            &mut commands,
+            100.0,
+            60.0,
+            &PopupBorderStyle::Full,
+            (255, 255, 255),
+            2.0,
+            4.0,
+        );
+        assert_eq!(commands.len(), 4);
+
+        commands.clear();
+        append_popup_border(
+            &mut commands,
+            100.0,
+            60.0,
+            &PopupBorderStyle::Dashes,
+            (255, 255, 255),
+            2.0,
+            4.0,
+        );
+        assert!(commands.len() > 4);
+
+        commands.clear();
+        append_popup_border(
+            &mut commands,
+            100.0,
+            60.0,
+            &PopupBorderStyle::None,
+            (255, 255, 255),
+            2.0,
+            4.0,
+        );
+        assert!(commands.is_empty());
+    }
 
     #[test]
     fn preview_fits_entire_source_without_cropping() {
@@ -1186,14 +1780,29 @@ mod tests {
 
     #[test]
     fn hovered_popup_row_does_not_depend_on_preview_frame_height() {
-        let row_height = 40.0;
-        let item_count = 3;
+        let rows = vec![
+            WrappedPopupRow {
+                text: "one".to_owned(),
+                line_count: 1,
+                height: 40,
+            },
+            WrappedPopupRow {
+                text: "two lines".to_owned(),
+                line_count: 2,
+                height: 60,
+            },
+            WrappedPopupRow {
+                text: "three".to_owned(),
+                line_count: 1,
+                height: 40,
+            },
+        ];
         let anchor_y = 0.0;
-        let rows_top = anchor_y - row_height * item_count as f64;
-        let pointer_y = rows_top + row_height * 1.5;
+        let rows_top = anchor_y - total_row_height(&rows) as f64;
+        let pointer_y = rows_top + 40.0 + 30.0;
 
         assert_eq!(
-            hovered_row_for_popup(100.0, pointer_y, 0.0, 200.0, anchor_y, row_height, item_count),
+            hovered_row_for_popup(100.0, pointer_y, 0.0, 200.0, anchor_y, &rows),
             1
         );
     }
@@ -1203,7 +1812,7 @@ mod tests {
         let width = 420;
         let border = 8.0;
         let selected_dimensions = Some((1200, 900));
-        let frame_height = frame_height_for_dimensions(width, border, selected_dimensions, 240);
+        let frame_height = frame_height_for_dimensions(width, border, selected_dimensions);
         let container = Rect {
             x: 4.0,
             y: 8.0,
@@ -1220,6 +1829,81 @@ mod tests {
     }
 
     #[test]
+    fn missing_capture_frame_does_not_reserve_a_placeholder_block() {
+        assert_eq!(frame_height_for_dimensions(320, 8.0, None), 0);
+    }
+
+    #[test]
+    fn cached_texture_restores_preview_dimensions_after_capture_metadata_is_cleared() {
+        let dimensions = preview_dimensions(None, Some((960, 1080)), true);
+
+        assert_eq!(dimensions, Some((960, 1080)));
+        assert_eq!(frame_height_for_dimensions(320, 8.0, dimensions), 359);
+    }
+
+    #[test]
+    fn stale_dimensions_do_not_create_a_placeholder_without_the_texture() {
+        let dimensions = preview_dimensions(None, Some((960, 1080)), false);
+
+        assert_eq!(dimensions, None);
+        assert_eq!(frame_height_for_dimensions(320, 8.0, dimensions), 0);
+    }
+
+    #[test]
+    fn stale_source_dimensions_do_not_warn_when_no_preview_texture_is_drawn() {
+        let frame_rect = Rect {
+            x: 4.0,
+            y: 4.0,
+            width: 312.0,
+            height: 1.0,
+        };
+        let image_rect = aspect_fit_rect(frame_rect, 958, 511);
+
+        assert!(!should_warn_preview_aspect_mismatch(
+            958, 511, frame_rect, image_rect, false
+        ));
+        assert!(!preview_texture_is_drawable(true, frame_rect));
+    }
+
+    #[test]
+    fn visible_preview_with_a_real_aspect_mismatch_still_warns() {
+        let frame_rect = Rect {
+            x: 4.0,
+            y: 4.0,
+            width: 312.0,
+            height: 120.0,
+        };
+        let image_rect = aspect_fit_rect(frame_rect, 958, 511);
+
+        assert!(should_warn_preview_aspect_mismatch(
+            958, 511, frame_rect, image_rect, true
+        ));
+        assert!(preview_texture_is_drawable(true, frame_rect));
+    }
+
+    #[test]
+    fn active_frame_dimensions_are_used_before_a_texture_is_uploaded() {
+        assert_eq!(
+            preview_dimensions(Some((1920, 1080)), Some((960, 1080)), false),
+            Some((1920, 1080))
+        );
+    }
+
+    #[test]
+    fn missing_cached_texture_requests_frame_upload_even_without_new_generation() {
+        assert!(should_upload_preview_frame(false, false));
+        assert!(!should_upload_preview_frame(false, true));
+        assert!(should_upload_preview_frame(true, true));
+    }
+
+    #[test]
+    fn failed_frame_refresh_reuses_the_last_cached_preview() {
+        let cached = wgpu_api::TextureId::new(17);
+
+        assert_eq!(select_preview_texture(None, Some(cached)), Some(cached));
+    }
+
+    #[test]
     fn preview_target_dimensions_use_physical_block_size_at_output_scale() {
         let logical_block = preview_frame_rect(320.0, 184.0, 4.0);
         let physical_block = preview_frame_rect(640.0, 368.0, 8.0);
@@ -1229,9 +1913,20 @@ mod tests {
     }
 
     #[test]
+    fn preview_close_button_is_a_bounded_top_right_square() {
+        let rect = preview_close_button_rect(320.0, 180.0, 16.0, 8.0)
+            .expect("visible frame should have room for the close control");
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (296.0, 8.0, 16.0, 16.0));
+        assert!(preview_close_button_contains(rect, 300.0, 12.0));
+        assert!(!preview_close_button_contains(rect, 295.0, 12.0));
+        assert!(!preview_close_button_contains(rect, 300.0, 24.0));
+        assert!(preview_close_button_rect(320.0, 12.0, 16.0, 8.0).is_none());
+    }
+
+    #[test]
     fn preview_image_matches_block_when_block_uses_source_aspect_ratio() {
         let dimensions = Some((1920, 1080));
-        let frame_height = frame_height_for_dimensions(320, 8.0, dimensions, 240);
+        let frame_height = frame_height_for_dimensions(320, 8.0, dimensions);
         let block = preview_frame_rect(320.0, frame_height as f32, 4.0);
         let image = aspect_fit_rect(block, 1920, 1080);
 

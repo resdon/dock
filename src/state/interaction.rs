@@ -137,9 +137,16 @@ impl AppState {
 
     /// Sends an icon load request to the background worker pool asynchronously
     pub fn request_icon_load(&mut self, app_id: String) {
-        if self.icon_cache.contains_key(&app_id)
-            || !self.pending_icon_searches.insert(app_id.clone())
-        {
+        if self.icon_cache.contains_key(&app_id) {
+            crate::diagnostics::icon_debug(format_args!(
+                "request skipped app_id={app_id}: already cached"
+            ));
+            return;
+        }
+        if !self.pending_icon_searches.insert(app_id.clone()) {
+            crate::diagnostics::icon_debug(format_args!(
+                "request skipped app_id={app_id}: already pending"
+            ));
             return;
         }
 
@@ -148,6 +155,10 @@ impl AppState {
         self.needs_redraw = true;
 
         // Push into the channel queue instantly with zero thread-spawn overhead
+        crate::diagnostics::icon_debug(format_args!(
+            "request queued app_id={app_id} size={}",
+            self.config.icon_size
+        ));
         self.icon_load.request(app_id, self.config.icon_size);
     }
 
@@ -158,10 +169,16 @@ impl AppState {
         while let Ok(result) = self.icon_rx.try_recv() {
             self.pending_icon_searches.remove(&result.app_id);
             let app_id = result.app_id.clone();
+            crate::diagnostics::icon_debug(format_args!(
+                "result received app_id={app_id} size={}",
+                result.size
+            ));
             // FIX (v1.5.5): Store icon as Arc<[u8]> so the cache shares the
             // underlying data with Slint and GPU rendering paths instead of copying.
-            self.icon_cache
-                .insert(app_id.clone(), (Arc::from(result.rgba.as_slice()), result.size));
+            self.icon_cache.insert(
+                app_id.clone(),
+                (Arc::from(result.rgba.as_slice()), result.size),
+            );
             if let Some(anim) = result.animation {
                 self.animations.insert(app_id, anim);
             } else {

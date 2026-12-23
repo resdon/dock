@@ -144,17 +144,40 @@ Each SPA format request prefers the size reported for its portal stream, with a 
 When built with `cpu-profiler`, the CPU profile reports PipeWire buffer acquisition,
 copy/packing and crop normalization, RGBA conversion, frame publication to shared
 state, and frame reads delivered to the UI/render path as separate exclusive
-scopes. Conversion is measured only when the RGBA cache misses or cannot be read;
-direct BGRx/BGRA delivery is accounted for by the delivery scope.
+scopes. Conversion is measured on RGBA cache misses, when a stream's bounded
+inactive preview snapshot is created or refreshed, or when the cache cannot be
+read; direct BGRx/BGRA delivery is accounted for by the delivery scope.
 
-Only the currently hovered preview stream copies and retains frames. Other active
-PipeWire sessions dequeue and release incoming buffers without pixel copying; when
-the popup closes, retained CPU frame and RGBA cache data are cleared. This bounds
-Dock-owned preview pixels to the visible stream (plus transient reader references),
-but leaves capture sessions alive for responsive switching and does not guarantee
-that unrelated application memory or CPU usage can never grow.
+Only the currently hovered preview stream copies full-resolution frames. Each
+stream seeds a CPU-owned RGBA snapshot from its first usable buffer. Inactive
+streams refresh that snapshot at most once per second whether the window-list
+popup is open or closed; buffers between refreshes are drained without copying.
+When a stream is deselected, its latest full-resolution frame refreshes the
+snapshot before the raw payload and RGBA conversion cache are cleared; snapshot
+publication advances the stream generation so the popup invalidates its cached
+texture immediately. Snapshots are downscaled so neither dimension exceeds 320
+pixels. This keeps inactive previews current while the popup is in use, including
+streams that animate or update after their first frame, while bounding retained
+CPU image data to one small snapshot per stream plus the selected stream's live
+frame. Closing the popup clears live frame and conversion-cache payloads but
+keeps snapshots and captured dimensions for responsive reopening; inactive
+snapshots continue refreshing once per second.
+When a selected stream publishes a full-resolution frame while the popup is
+open, its worker signals a nonblocking eventfd shared with the Wayland event
+loop. The main loop polls both that descriptor and the Wayland socket, then
+invalidates the popup render as soon as the signal arrives; this avoids waiting
+for unrelated pointer or window events before displaying the new frame. If the
+eventfd cannot be created, the loop uses a short polling timeout while the
+window-list popup is open. If a concurrent stream-list update temporarily
+prevents the popup from resolving its selected stream index, Dock preserves the
+last valid selection instead of disabling frame publication; an explicit
+deselection still clears it.
+Capture sessions remain alive, and this policy does not guarantee that unrelated
+application memory or CPU usage can never grow.
 
-Window-list previews derive the frame block from the selected stream's effective captured dimensions and preserve the source aspect ratio. The preview content rectangle, configured border, and RGBA downscale limit use the same physical-pixel dimensions after output scaling; BGRx/BGRA frames keep their source resolution and are GPU-scaled into that rectangle. Dimension diagnostics flag a source/block aspect mismatch instead of silently hiding it. Opening the popup triggers an immediate monitor probe only when a known window has no stream; periodic retries remain as a fallback without adding continuous portal polling.
+Window-list previews derive the frame block from captured-frame dimensions and preserve the source aspect ratio. Negotiated dimensions alone do not reserve preview space: until a stream has delivered pixels, the preview block is omitted and the window rows start at the top of the popup. The selected full-resolution frame or an inactive stream's retained thumbnail can lay out a preview before its first upload; if no CPU pixels remain, retained dimensions are used only while the matching renderer texture exists. This lets a static preview reappear after hover changes or popup reopen without creating an empty placeholder. If the renderer cache is missing, Dock retries the upload even when the stream generation has not changed. The preview content rectangle, configured border, and RGBA downscale limit use the same physical-pixel dimensions after output scaling; BGRx/BGRA frames keep their source resolution and are GPU-scaled into that rectangle. Dimension diagnostics warn about aspect mismatches only when a valid preview texture is actually drawable, avoiding stale-dimension warnings while the preview area is collapsed. Opening the popup triggers an immediate monitor probe only when a known window has no stream; periodic retries remain as a fallback without adding continuous portal polling.
+
+Set `DOCK_PIPEWIRE_DEBUG=1` when launching Dock to print `[PIPEWIRE-DEBUG]` messages to stderr. The diagnostics report stream negotiation and periodic captured-buffer metadata (chunk offset/size/stride, crop, packed dimensions, and generation), selected-stream changes, and window-list preview/block geometry, frame-fetch and texture-cache decisions, and popup render failures. Popup state is rate-limited to a transition or one sample every two seconds; ordinary runs remain quiet.
 
 ## Key Types
 

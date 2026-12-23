@@ -1,6 +1,6 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.5.7
+pkgver=1.5.8
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
@@ -24,7 +24,7 @@ makedepends=(
 )
 # Source tarball contains the full project tree: wgpu-api/, build.rs, ui.slint,
 # bluetooth-widget.slint, Cargo.lock, scripts/, assets/, src/, and Cargo.toml.
-source=("$pkgname-$pkgver.tar.gz::https://github.com/resdon/dock/archive/refs/tags/$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/resdon/dock/archive/refs/heads/$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {
@@ -52,6 +52,8 @@ package() {
   # Shared Assets
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"
   install -Dm644 "assets/font.ttf" "$pkgdir/usr/share/dock/font.ttf"
+  install -Dm644 "assets/fonts/Final Draft.otf" \
+    "$pkgdir/usr/share/dock/fonts/Final Draft.otf"
 
   # Keyboard layout flag SVGs
   install -d "$pkgdir/usr/share/dock/flags"

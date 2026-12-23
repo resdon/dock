@@ -97,10 +97,16 @@ pub fn extract_icon_name(app_id: &str) -> String {
     // The bluetooth-widget-complete app is canonicalized to "bluetooth" but has
     // no .desktop file. Use the dock's bundled bluetooth.svg icon directly.
     if app_id.eq_ignore_ascii_case("bluetooth") {
+        crate::diagnostics::icon_debug(format_args!(
+            "selected icon name app_id={app_id} icon_name=bluetooth source=special_case"
+        ));
         return "bluetooth".to_string();
     }
 
     if let Some(icon) = get_icon_from_desktop(app_id) {
+        crate::diagnostics::icon_debug(format_args!(
+            "selected icon name app_id={app_id} icon_name={icon} source=desktop_id"
+        ));
         return icon;
     }
 
@@ -125,11 +131,16 @@ pub fn extract_icon_name(app_id: &str) -> String {
         for candidate in &candidates {
             let desktop_path = path.join(candidate);
             if desktop_path.exists() {
-                if let Ok(file) = File::open(desktop_path) {
+                if let Ok(file) = File::open(&desktop_path) {
                     let reader = BufReader::new(file);
                     for line in reader.lines().map_while(Result::ok) {
                         if let Some(rest) = line.strip_prefix("Icon=") {
-                            return rest.trim().to_string();
+                            let icon_name = rest.trim().to_string();
+                            crate::diagnostics::icon_debug(format_args!(
+                                "selected icon name app_id={app_id} desktop_id={candidate} path={} icon_name={icon_name} source=desktop_candidate",
+                                desktop_path.display()
+                            ));
+                            return icon_name;
                         }
                     }
                 }
@@ -139,10 +150,16 @@ pub fn extract_icon_name(app_id: &str) -> String {
 
     if let Some(resolved_id) = find_desktop_file_by_exec(app_id) {
         if let Some(icon) = get_icon_from_desktop(&resolved_id) {
+            crate::diagnostics::icon_debug(format_args!(
+                "selected icon name app_id={app_id} desktop_id={resolved_id} icon_name={icon} source=desktop_exec_match"
+            ));
             return icon;
         }
     }
 
+    crate::diagnostics::icon_debug(format_args!(
+        "no desktop icon name found app_id={app_id}; using app ID fallback"
+    ));
     app_id.to_string()
 }
 
@@ -201,6 +218,10 @@ pub fn search_icon_list_file(query: &str) -> Option<PathBuf> {
 
 pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
     if let Some(icon_path) = resolve_steam_icon_name(app_id) {
+        crate::diagnostics::icon_debug(format_args!(
+            "resolved icon path app_id={app_id} path={} source=steam_cache",
+            icon_path.display()
+        ));
         return Some(icon_path);
     }
 
@@ -211,6 +232,10 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         // Try dock's bundled asset
         let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/bluetooth.svg");
         if bundled.exists() {
+            crate::diagnostics::icon_debug(format_args!(
+                "resolved icon path app_id={app_id} path={} source=bundled_asset",
+                bundled.display()
+            ));
             return Some(bundled);
         }
         // Try system icon themes
@@ -221,6 +246,10 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         ] {
             let p = PathBuf::from(theme);
             if p.exists() {
+                crate::diagnostics::icon_debug(format_args!(
+                    "resolved icon path app_id={app_id} path={} source=system_icon",
+                    p.display()
+                ));
                 return Some(p);
             }
         }
@@ -244,6 +273,10 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
 
     for path in &search_paths {
         if let Some(found) = find_icon_path(path, &name) {
+            crate::diagnostics::icon_debug(format_args!(
+                "resolved icon path app_id={app_id} icon_name={name} path={} source=standard_icon_directory",
+                found.display()
+            ));
             return Some(found);
         }
     }
@@ -267,10 +300,25 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
             .map(|directory| Path::new(directory).join("icons")),
     );
     if let Some(found) = find_icon_in_theme_roots(&name, theme_roots) {
+        crate::diagnostics::icon_debug(format_args!(
+            "resolved icon path app_id={app_id} icon_name={name} path={} source=xdg_icon_theme",
+            found.display()
+        ));
         return Some(found);
     }
 
-    search_icon_list_file(&name)
+    if let Some(found) = search_icon_list_file(&name) {
+        crate::diagnostics::icon_debug(format_args!(
+            "resolved icon path app_id={app_id} icon_name={name} path={} source=icon_list",
+            found.display()
+        ));
+        return Some(found);
+    }
+
+    crate::diagnostics::icon_debug(format_args!(
+        "no icon path resolved app_id={app_id} icon_name={name}"
+    ));
+    None
 }
 
 fn find_icon_in_theme_roots(

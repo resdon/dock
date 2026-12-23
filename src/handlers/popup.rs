@@ -107,7 +107,7 @@ pub fn open_context_menu_for_app(
             item_type: MenuItemType::Focus,
         });
         items.push(ContextMenuItem {
-            label: "New Instance".into(),
+            label: "New".into(),
             item_type: MenuItemType::LaunchNew,
         });
         items.push(ContextMenuItem {
@@ -130,7 +130,7 @@ pub fn open_context_menu_for_app(
 
     items.push(ContextMenuItem {
         label: if is_pinned {
-            "Unpin from Dock".into()
+            "Unpin".into()
         } else {
             "Pin to Dock".into()
         },

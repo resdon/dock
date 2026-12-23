@@ -171,6 +171,12 @@ pub struct DockConfig {
     /// Popup close button size in pixels
     #[serde(default = "default_popup_close_button_size")]
     pub popup_close_button_size: u32,
+    /// Popup close-button background opacity (0.0 = transparent, 1.0 = opaque).
+    #[serde(default = "default_popup_close_button_alpha")]
+    pub popup_close_button_alpha: f32,
+    /// Popup close-button corner radius in logical pixels.
+    #[serde(default = "default_popup_close_button_radius")]
+    pub popup_close_button_radius: u32,
     /// Popup text padding from left edge in pixels
     #[serde(default = "default_popup_text_padding")]
     pub popup_text_padding: u32,
@@ -183,6 +189,9 @@ pub struct DockConfig {
     /// Popup frame border thickness in pixels
     #[serde(default = "default_popup_frame_border")]
     pub popup_frame_border: u32,
+    /// Popup preview frame background opacity (0.0 = transparent, 1.0 = opaque).
+    #[serde(default = "default_popup_frame_bg_alpha")]
+    pub popup_frame_bg_alpha: f32,
     /// Popup close button margin from right edge in pixels
     #[serde(default = "default_popup_close_button_margin")]
     pub popup_close_button_margin: u32,
@@ -192,14 +201,17 @@ pub struct DockConfig {
     pub popup_window_list_text_scale: f32,
     /// Additional vertical shift for window-list labels, in logical pixels.
     /// Positive values move labels down; both render paths scale this value for the output scale.
-    /// Keep the default at 2px to preserve the established label alignment.
+    /// Keep the default at 5px to place labels three pixels lower than the former baseline.
     #[serde(default = "default_popup_window_list_text_offset_y")]
     pub popup_window_list_text_offset_y: i32,
 
     // ── Window list colors ──
-    /// Popup background color in hex format (e.g., "#1D1C22")
+    /// Popup background color in hex format (default: "#4A0000").
     #[serde(default = "default_popup_bg_color")]
     pub popup_bg_color: String,
+    /// Window-list popup background opacity (0.0 = transparent, 1.0 = opaque).
+    #[serde(default = "default_popup_bg_alpha")]
+    pub popup_bg_alpha: f32,
     /// Popup window list text color in hex format.
     /// Default: #007AFF (blue) — matches the dashed block text color.
     #[serde(default = "default_popup_text_color")]
@@ -233,6 +245,15 @@ pub struct DockConfig {
     /// Popup border dash gap size in pixels
     #[serde(default = "default_popup_dash_gap")]
     pub popup_dash_gap: u32,
+    /// Popup outer-border thickness in logical pixels.
+    #[serde(default = "default_popup_border_thickness")]
+    pub popup_border_thickness: u32,
+    /// Window-list hovered-row perimeter thickness in logical pixels.
+    #[serde(default = "default_popup_hover_border_thickness")]
+    pub popup_hover_border_thickness: u32,
+    /// Inset of the window-list hovered-row perimeter from the row edge.
+    #[serde(default = "default_popup_hover_border_inset")]
+    pub popup_hover_border_inset: u32,
 
     // ── PipeWire capture ──
     /// PipeWire capture frame maximum quality cap (0.01–1.0).
@@ -259,6 +280,9 @@ pub struct DockConfig {
     /// Context menu row height in pixels
     #[serde(default = "default_context_menu_row_height")]
     pub context_menu_row_height: u32,
+    /// Context-menu label padding from the left edge in logical pixels.
+    #[serde(default = "default_context_menu_text_padding")]
+    pub context_menu_text_padding: u32,
     /// Additional vertical shift for context-menu labels, in logical pixels.
     /// Positive values move labels down; both render paths scale this value for the output scale.
     /// Keep the default at 6px to preserve the established label alignment.
@@ -268,9 +292,18 @@ pub struct DockConfig {
     /// A value of 1.2 means the context menu text is 1.2× the base popup font size.
     #[serde(default = "default_context_menu_text_scale")]
     pub context_menu_text_scale: f32,
-    /// Context menu background color in hex format
+    /// Context-menu hovered-row perimeter color in hex format.
+    #[serde(default = "default_context_menu_hover_border_color")]
+    pub context_menu_hover_border_color: String,
+    /// Context-menu hovered-row perimeter thickness in logical pixels.
+    #[serde(default = "default_context_menu_hover_border_thickness")]
+    pub context_menu_hover_border_thickness: u32,
+    /// Context menu background color in hex format.
     #[serde(default = "default_context_menu_bg_color")]
     pub context_menu_bg_color: String,
+    /// Context-menu background opacity (0.0 = transparent, 1.0 = opaque).
+    #[serde(default = "default_context_menu_bg_alpha")]
+    pub context_menu_bg_alpha: f32,
     /// Context menu text color in hex format (default action text)
     #[serde(default = "default_context_menu_text_color")]
     pub context_menu_text_color: String,
@@ -340,18 +373,30 @@ pub struct DockConfig {
     // TIME BOX — Date/time display (right side of dock)
     // ═══════════════════════════════════════════════════════════
     /// Enable the date/time block widget floating to the right of the dock.
-    /// The block displays time (HH:MM), day+month, and year.
+    /// The block displays the 12-hour time on the left and weekday/date on the right.
     #[serde(default = "default_date_time_block_enabled")]
     pub date_time_block_enabled: bool,
     /// Enable the dashed border around the date/time block.
     #[serde(default = "default_date_time_block_border_enabled")]
     pub date_time_block_border_enabled: bool,
-    /// Date/time block width in pixels (logical)
+    /// Date/time block width in logical pixels (48–512).
     #[serde(default = "default_date_time_block_width")]
     pub date_time_block_width: u32,
+    /// Fraction of the date/time block width assigned to the clock column (0.2–0.8).
+    #[serde(default = "default_date_time_block_time_column_ratio")]
+    pub date_time_block_time_column_ratio: f32,
+    /// Total horizontal inset deducted from each date/time text column, in logical pixels (0–64).
+    #[serde(default = "default_date_time_block_column_padding")]
+    pub date_time_block_column_padding: u32,
     /// Date/time block height in pixels (logical)
     #[serde(default = "default_date_time_block_height")]
     pub date_time_block_height: u32,
+    /// Date/time block fill color in hex format; its default opacity is transparent.
+    #[serde(default = "default_date_time_block_bg_color")]
+    pub date_time_block_bg_color: String,
+    /// Date/time block background opacity (0.0 = transparent, 1.0 = opaque); defaults to transparent.
+    #[serde(default = "default_date_time_block_bg_alpha")]
+    pub date_time_block_bg_alpha: f32,
     /// Date/time block border color in hex format
     #[serde(default = "default_date_time_block_border_color")]
     pub date_time_block_border_color: String,
@@ -364,27 +409,33 @@ pub struct DockConfig {
     /// Date/time block dash gap length in pixels
     #[serde(default = "default_date_time_block_gap_length")]
     pub date_time_block_gap_length: u32,
-    /// Date/time block text color in hex format
+    /// Date/time block text color in hex format; defaults to white.
     #[serde(default = "default_date_time_block_text_color")]
     pub date_time_block_text_color: String,
     /// Date/time block time font size in points
     #[serde(default = "default_date_time_block_time_font_size")]
     pub date_time_block_time_font_size: u32,
-    /// Date/time block time text y-position in pixels (from top)
+    /// Font family used by the clock, defaulting to the bundled Final Draft font.
+    #[serde(default = "default_date_time_block_time_font_family")]
+    pub date_time_block_time_font_family: String,
+    /// Clock baseline position relative to the default dock-aligned baseline.
     #[serde(default = "default_date_time_block_time_text_y")]
     pub date_time_block_time_text_y: u32,
     /// Additional vertical shift for the time label, in logical pixels.
     /// Positive values move it down; this is separate from the configured base y-position.
-    /// Keep the default at 7px to preserve the established GPU and CPU alignment.
+    /// The default +11px retains the established dock-aligned baseline.
     #[serde(default = "default_date_time_block_time_offset_y")]
     pub date_time_block_time_offset_y: i32,
     /// Date/time block date font size in points
     #[serde(default = "default_date_time_block_date_font_size")]
     pub date_time_block_date_font_size: u32,
-    /// Weekday row y-position in pixels (legacy JSON key: date_time_block_day_month_y)
+    /// Font family used by the weekday and date, defaulting to the bundled Final Draft font.
+    #[serde(default = "default_date_time_block_date_font_family")]
+    pub date_time_block_date_font_family: String,
+    /// Weekday baseline position relative to the default date baseline in the right column (legacy JSON key: date_time_block_day_month_y).
     #[serde(default = "default_date_time_block_day_month_y")]
     pub date_time_block_day_month_y: u32,
-    /// Date and abbreviated-year row y-position in pixels (from top)
+    /// Date and abbreviated-year baseline position relative to the dock-aligned clock baseline.
     #[serde(default = "default_date_time_block_year_y")]
     pub date_time_block_year_y: u32,
     /// Date/time block gap from the dock's right edge in pixels.
@@ -450,6 +501,9 @@ pub struct DockConfig {
     pub dashed_block_gap_from_dock: u32,
 
     // ── Running-app grid dashed border ──
+    /// Show the dashed outline around the running-app grid.
+    #[serde(default = "default_running_apps_block_border_enabled")]
+    pub running_apps_block_border_enabled: bool,
     /// Running-app grid border color in hex format.
     #[serde(default = "default_running_apps_block_border_color")]
     pub running_apps_block_border_color: String,
@@ -609,6 +663,12 @@ fn default_popup_font_size() -> u32 {
 fn default_popup_close_button_size() -> u32 {
     16
 }
+fn default_popup_close_button_alpha() -> f32 {
+    0.5
+}
+fn default_popup_close_button_radius() -> u32 {
+    4
+}
 
 fn default_popup_hover_border_color() -> String {
     "#6495E6".to_string()
@@ -695,6 +755,9 @@ fn default_popup_text_truncate() -> u32 {
 fn default_popup_frame_border() -> u32 {
     4
 }
+fn default_popup_frame_bg_alpha() -> f32 {
+    0.0
+}
 fn default_popup_close_button_margin() -> u32 {
     8
 }
@@ -702,23 +765,39 @@ fn default_popup_close_button_margin() -> u32 {
 fn default_popup_window_list_text_scale() -> f32 {
     1.4
 }
-/// Default: +2 logical px — shifts window-list labels down to the established visual baseline.
+/// Default: +5 logical px — shifts window-list labels three pixels below the former baseline.
 fn default_popup_window_list_text_offset_y() -> i32 {
-    2
+    5
 }
 fn default_popup_dash_gap() -> u32 {
     4
 }
+fn default_popup_border_thickness() -> u32 {
+    1
+}
+fn default_popup_hover_border_thickness() -> u32 {
+    1
+}
+fn default_popup_hover_border_inset() -> u32 {
+    1
+}
 
 fn default_popup_bg_color() -> String {
-    "#1D1C22".to_string()
+    "#4A0000".to_string()
+}
+
+fn default_popup_bg_alpha() -> f32 {
+    0.0
 }
 
 fn default_context_menu_width() -> u32 {
-    144
+    156
 }
 fn default_context_menu_row_height() -> u32 {
     29
+}
+fn default_context_menu_text_padding() -> u32 {
+    default_popup_text_padding()
 }
 /// Default: +6 logical px — shifts context-menu labels down to the established visual baseline.
 fn default_context_menu_text_offset_y() -> i32 {
@@ -728,8 +807,17 @@ fn default_context_menu_text_offset_y() -> i32 {
 fn default_context_menu_text_scale() -> f32 {
     1.2
 }
+fn default_context_menu_hover_border_color() -> String {
+    default_popup_border_color()
+}
+fn default_context_menu_hover_border_thickness() -> u32 {
+    1
+}
 fn default_context_menu_bg_color() -> String {
-    "#1D1C22".to_string()
+    "#4A0000".to_string()
+}
+fn default_context_menu_bg_alpha() -> f32 {
+    0.0
 }
 fn default_context_menu_text_color() -> String {
     "#CCCCCC".to_string()
@@ -785,13 +873,29 @@ fn default_date_time_block_enabled() -> bool {
 fn default_date_time_block_border_enabled() -> bool {
     false
 }
-/// Default: 128px — wide enough for a prominent 12-hour clock and date text.
+/// Default: 384px — gives the date column room to render the full date larger.
 fn default_date_time_block_width() -> u32 {
-    128
+    384
 }
-/// Default: 72px — accommodates the larger clock and two date rows.
+/// Default: 0.5 — split the date/time block evenly between the clock and details.
+fn default_date_time_block_time_column_ratio() -> f32 {
+    0.5
+}
+/// Default: 8 logical pixels of total horizontal inset for each text column.
+fn default_date_time_block_column_padding() -> u32 {
+    8
+}
+/// Default: 108px — 50% taller to accommodate the enlarged clock and two date rows.
 fn default_date_time_block_height() -> u32 {
-    72
+    108
+}
+/// Default: #000000 — fill color when background opacity is enabled.
+fn default_date_time_block_bg_color() -> String {
+    "#000000".to_string()
+}
+/// Default: 0.0 — leave the date/time widget background transparent.
+fn default_date_time_block_bg_alpha() -> f32 {
+    0.0
 }
 /// Default: #00FF00 (green) — matches the dock's text color scheme.
 fn default_date_time_block_border_color() -> String {
@@ -809,33 +913,39 @@ fn default_date_time_block_dash_length() -> u32 {
 fn default_date_time_block_gap_length() -> u32 {
     4
 }
-/// Default: #007AFF (blue) — used for time, date, and year text.
+/// Default: #FFFFFF (white) — used for time, weekday, and date text.
 fn default_date_time_block_text_color() -> String {
-    "#007AFF".to_string()
+    "#FFFFFF".to_string()
 }
-/// Default: 32pt — large, prominent time display (HH:MM).
+/// Default: 48pt — 50% larger time display (HH:MM).
 fn default_date_time_block_time_font_size() -> u32 {
-    32
+    48
 }
-/// Default: 25px — time text below the dashed border.
+fn default_date_time_block_time_font_family() -> String {
+    "Final Draft".to_owned()
+}
+/// Default: 91px — combined with the default +11px offset, aligns the clock to dock icons.
 fn default_date_time_block_time_text_y() -> u32 {
-    25
+    91
 }
-/// Default: +7 logical px — alignment correction applied after the configured time y-position.
+/// Default: +11 logical px — alignment correction in the larger layout.
 fn default_date_time_block_time_offset_y() -> i32 {
-    7
+    11
 }
-/// Default: 16pt — half the time font size for date lines.
+/// Default: 24pt — 50% larger date and weekday text.
 fn default_date_time_block_date_font_size() -> u32 {
-    16
+    24
 }
-/// Default: 52px — weekday row below the time.
+fn default_date_time_block_date_font_family() -> String {
+    "Final Draft".to_owned()
+}
+/// Default: 78px — weekday baseline 24px above the dock-aligned date.
 fn default_date_time_block_day_month_y() -> u32 {
-    52
+    78
 }
-/// Default: 68px — date and abbreviated year below the weekday.
+/// Default: 98px — date baseline four pixels above the dock icon row.
 fn default_date_time_block_year_y() -> u32 {
-    68
+    98
 }
 /// Default: 4px — gap from the dock's right edge to the date/time block.
 fn default_date_time_block_gap_from_dock() -> u32 {
@@ -915,6 +1025,9 @@ fn default_dashed_block_gap_from_dock() -> u32 {
 
 // === Running-app grid border defaults ===
 
+fn default_running_apps_block_border_enabled() -> bool {
+    false
+}
 fn default_running_apps_block_border_color() -> String {
     default_dashed_block_border_color()
 }
@@ -1010,15 +1123,19 @@ impl Default for DockConfig {
             popup_frame_height: default_popup_frame_height(),
             popup_font_size: default_popup_font_size(),
             popup_close_button_size: default_popup_close_button_size(),
+            popup_close_button_alpha: default_popup_close_button_alpha(),
+            popup_close_button_radius: default_popup_close_button_radius(),
             popup_text_padding: default_popup_text_padding(),
             popup_row_padding: default_popup_row_padding(),
             popup_text_truncate: default_popup_text_truncate(),
             popup_frame_border: default_popup_frame_border(),
+            popup_frame_bg_alpha: default_popup_frame_bg_alpha(),
             popup_close_button_margin: default_popup_close_button_margin(),
             popup_window_list_text_scale: default_popup_window_list_text_scale(),
             popup_window_list_text_offset_y: default_popup_window_list_text_offset_y(),
             // Window list colors
             popup_bg_color: default_popup_bg_color(),
+            popup_bg_alpha: default_popup_bg_alpha(),
             popup_text_color: default_popup_text_color(),
             popup_hover_border_color: default_popup_hover_border_color(),
             popup_close_hover_color: default_popup_close_hover_color(),
@@ -1030,15 +1147,22 @@ impl Default for DockConfig {
             popup_border_style: PopupBorderStyle::default(),
             popup_border_color: default_popup_border_color(),
             popup_dash_gap: default_popup_dash_gap(),
+            popup_border_thickness: default_popup_border_thickness(),
+            popup_hover_border_thickness: default_popup_hover_border_thickness(),
+            popup_hover_border_inset: default_popup_hover_border_inset(),
             // PipeWire capture
             pipewire_scale_factor: default_pipewire_scale_factor(),
             app_id_aliases: default_app_id_aliases(),
             // Context menu
             context_menu_width: default_context_menu_width(),
             context_menu_row_height: default_context_menu_row_height(),
+            context_menu_text_padding: default_context_menu_text_padding(),
             context_menu_text_offset_y: default_context_menu_text_offset_y(),
             context_menu_text_scale: default_context_menu_text_scale(),
+            context_menu_hover_border_color: default_context_menu_hover_border_color(),
+            context_menu_hover_border_thickness: default_context_menu_hover_border_thickness(),
             context_menu_bg_color: default_context_menu_bg_color(),
+            context_menu_bg_alpha: default_context_menu_bg_alpha(),
             context_menu_text_color: default_context_menu_text_color(),
             popup_focus_color: default_popup_focus_color(),
             popup_unpin_color: default_popup_unpin_color(),
@@ -1061,16 +1185,22 @@ impl Default for DockConfig {
             date_time_block_enabled: default_date_time_block_enabled(),
             date_time_block_border_enabled: default_date_time_block_border_enabled(),
             date_time_block_width: default_date_time_block_width(),
+            date_time_block_time_column_ratio: default_date_time_block_time_column_ratio(),
+            date_time_block_column_padding: default_date_time_block_column_padding(),
             date_time_block_height: default_date_time_block_height(),
+            date_time_block_bg_color: default_date_time_block_bg_color(),
+            date_time_block_bg_alpha: default_date_time_block_bg_alpha(),
             date_time_block_border_color: default_date_time_block_border_color(),
             date_time_block_border_thickness: default_date_time_block_border_thickness(),
             date_time_block_dash_length: default_date_time_block_dash_length(),
             date_time_block_gap_length: default_date_time_block_gap_length(),
             date_time_block_text_color: default_date_time_block_text_color(),
             date_time_block_time_font_size: default_date_time_block_time_font_size(),
+            date_time_block_time_font_family: default_date_time_block_time_font_family(),
             date_time_block_time_text_y: default_date_time_block_time_text_y(),
             date_time_block_time_offset_y: default_date_time_block_time_offset_y(),
             date_time_block_date_font_size: default_date_time_block_date_font_size(),
+            date_time_block_date_font_family: default_date_time_block_date_font_family(),
             date_time_block_day_month_y: default_date_time_block_day_month_y(),
             date_time_block_year_y: default_date_time_block_year_y(),
             date_time_block_gap_from_dock: default_date_time_block_gap_from_dock(),
@@ -1093,6 +1223,7 @@ impl Default for DockConfig {
             dashed_block_kb_text_offset_y: default_dashed_block_kb_text_offset_y(),
             dashed_block_gap_from_dock: default_dashed_block_gap_from_dock(),
             // Running-app grid border
+            running_apps_block_border_enabled: default_running_apps_block_border_enabled(),
             running_apps_block_border_color: default_running_apps_block_border_color(),
             running_apps_block_border_thickness: default_running_apps_block_border_thickness(),
             running_apps_block_dash_length: default_running_apps_block_dash_length(),
@@ -1154,6 +1285,15 @@ impl DockConfig {
         }
     }
 
+    fn validate_font_family(value: &str, default: &str) -> String {
+        let value = value.trim();
+        if value.is_empty() || value.chars().count() > 128 {
+            default.to_owned()
+        } else {
+            value.to_owned()
+        }
+    }
+
     /// Validate a size field, clamping to reasonable bounds
     fn validate_size(value: u32, _field: &str, min: u32, max: u32, default: u32) -> u32 {
         if value == 0 && min > 0 {
@@ -1185,6 +1325,14 @@ impl DockConfig {
             default
         } else {
             value
+        }
+    }
+
+    fn validate_float_range(value: f32, min: f32, max: f32, default: f32) -> f32 {
+        if value.is_finite() {
+            value.clamp(min, max)
+        } else {
+            default
         }
     }
 
@@ -1360,6 +1508,18 @@ impl DockConfig {
                 40,
                 default_cfg.popup_close_button_size,
             ),
+            popup_close_button_alpha: Self::validate_alpha(
+                self.popup_close_button_alpha,
+                "popup_close_button_alpha",
+                default_cfg.popup_close_button_alpha,
+            ),
+            popup_close_button_radius: Self::validate_size(
+                self.popup_close_button_radius,
+                "popup_close_button_radius",
+                0,
+                20,
+                default_cfg.popup_close_button_radius,
+            ),
             popup_text_padding: self.popup_text_padding,
             popup_row_padding: self.popup_row_padding,
             popup_text_truncate: Self::validate_size(
@@ -1370,6 +1530,11 @@ impl DockConfig {
                 default_cfg.popup_text_truncate,
             ),
             popup_frame_border: self.popup_frame_border,
+            popup_frame_bg_alpha: Self::validate_alpha(
+                self.popup_frame_bg_alpha,
+                "popup_frame_bg_alpha",
+                default_cfg.popup_frame_bg_alpha,
+            ),
             popup_close_button_margin: self.popup_close_button_margin,
             popup_window_list_text_scale: Self::validate_positive_float(
                 self.popup_window_list_text_scale,
@@ -1383,6 +1548,11 @@ impl DockConfig {
                 &self.popup_bg_color,
                 "popup_bg_color",
                 &default_cfg.popup_bg_color,
+            ),
+            popup_bg_alpha: Self::validate_alpha(
+                self.popup_bg_alpha,
+                "popup_bg_alpha",
+                default_cfg.popup_bg_alpha,
             ),
             popup_text_color: Self::validate_color(
                 &self.popup_text_color,
@@ -1426,6 +1596,27 @@ impl DockConfig {
                 &default_cfg.popup_border_color,
             ),
             popup_dash_gap: self.popup_dash_gap,
+            popup_border_thickness: Self::validate_size(
+                self.popup_border_thickness,
+                "popup_border_thickness",
+                1,
+                8,
+                default_cfg.popup_border_thickness,
+            ),
+            popup_hover_border_thickness: Self::validate_size(
+                self.popup_hover_border_thickness,
+                "popup_hover_border_thickness",
+                1,
+                8,
+                default_cfg.popup_hover_border_thickness,
+            ),
+            popup_hover_border_inset: Self::validate_size(
+                self.popup_hover_border_inset,
+                "popup_hover_border_inset",
+                0,
+                8,
+                default_cfg.popup_hover_border_inset,
+            ),
 
             // PipeWire capture
             pipewire_scale_factor: self.pipewire_scale_factor.clamp(0.01, 1.0),
@@ -1446,16 +1637,40 @@ impl DockConfig {
                 60,
                 default_cfg.context_menu_row_height,
             ),
+            context_menu_text_padding: Self::validate_size(
+                self.context_menu_text_padding,
+                "context_menu_text_padding",
+                0,
+                64,
+                default_cfg.context_menu_text_padding,
+            ),
             context_menu_text_offset_y: self.context_menu_text_offset_y,
             context_menu_text_scale: Self::validate_positive_float(
                 self.context_menu_text_scale,
                 "context_menu_text_scale",
                 default_cfg.context_menu_text_scale,
             ),
+            context_menu_hover_border_color: Self::validate_color(
+                &self.context_menu_hover_border_color,
+                "context_menu_hover_border_color",
+                &default_cfg.context_menu_hover_border_color,
+            ),
+            context_menu_hover_border_thickness: Self::validate_size(
+                self.context_menu_hover_border_thickness,
+                "context_menu_hover_border_thickness",
+                1,
+                8,
+                default_cfg.context_menu_hover_border_thickness,
+            ),
             context_menu_bg_color: Self::validate_color(
                 &self.context_menu_bg_color,
                 "context_menu_bg_color",
                 &default_cfg.context_menu_bg_color,
+            ),
+            context_menu_bg_alpha: Self::validate_alpha(
+                self.context_menu_bg_alpha,
+                "context_menu_bg_alpha",
+                default_cfg.context_menu_bg_alpha,
             ),
             context_menu_text_color: Self::validate_color(
                 &self.context_menu_text_color,
@@ -1543,8 +1758,21 @@ impl DockConfig {
                 self.date_time_block_width,
                 "date_time_block_width",
                 48,
-                256,
+                512,
                 default_cfg.date_time_block_width,
+            ),
+            date_time_block_time_column_ratio: Self::validate_float_range(
+                self.date_time_block_time_column_ratio,
+                0.2,
+                0.8,
+                default_cfg.date_time_block_time_column_ratio,
+            ),
+            date_time_block_column_padding: Self::validate_size(
+                self.date_time_block_column_padding,
+                "date_time_block_column_padding",
+                0,
+                64,
+                default_cfg.date_time_block_column_padding,
             ),
             date_time_block_height: Self::validate_size(
                 self.date_time_block_height,
@@ -1552,6 +1780,16 @@ impl DockConfig {
                 32,
                 256,
                 default_cfg.date_time_block_height,
+            ),
+            date_time_block_bg_color: Self::validate_color(
+                &self.date_time_block_bg_color,
+                "date_time_block_bg_color",
+                &default_cfg.date_time_block_bg_color,
+            ),
+            date_time_block_bg_alpha: Self::validate_alpha(
+                self.date_time_block_bg_alpha,
+                "date_time_block_bg_alpha",
+                default_cfg.date_time_block_bg_alpha,
             ),
             date_time_block_border_color: Self::validate_color(
                 &self.date_time_block_border_color,
@@ -1591,6 +1829,10 @@ impl DockConfig {
                 64,
                 default_cfg.date_time_block_time_font_size,
             ),
+            date_time_block_time_font_family: Self::validate_font_family(
+                &self.date_time_block_time_font_family,
+                &default_cfg.date_time_block_time_font_family,
+            ),
             date_time_block_time_text_y: self.date_time_block_time_text_y,
             date_time_block_time_offset_y: self.date_time_block_time_offset_y,
             date_time_block_date_font_size: Self::validate_size(
@@ -1599,6 +1841,10 @@ impl DockConfig {
                 8,
                 32,
                 default_cfg.date_time_block_date_font_size,
+            ),
+            date_time_block_date_font_family: Self::validate_font_family(
+                &self.date_time_block_date_font_family,
+                &default_cfg.date_time_block_date_font_family,
             ),
             date_time_block_day_month_y: self.date_time_block_day_month_y,
             date_time_block_year_y: self.date_time_block_year_y,
@@ -1673,6 +1919,7 @@ impl DockConfig {
             dashed_block_kb_text_offset_y: self.dashed_block_kb_text_offset_y,
             dashed_block_gap_from_dock: self.dashed_block_gap_from_dock,
             // Running-app grid border
+            running_apps_block_border_enabled: self.running_apps_block_border_enabled,
             running_apps_block_border_color: Self::validate_color(
                 &self.running_apps_block_border_color,
                 "running_apps_block_border_color",
@@ -1778,12 +2025,152 @@ impl DockConfig {
         }
     }
 
+    fn migrate_legacy_popup_background_colors(&mut self) {
+        if self.popup_bg_color.eq_ignore_ascii_case("#000000") {
+            self.popup_bg_color = default_popup_bg_color();
+        }
+        if self.context_menu_bg_color.eq_ignore_ascii_case("#000000") {
+            self.context_menu_bg_color = default_context_menu_bg_color();
+        }
+        if self.popup_bg_color.eq_ignore_ascii_case("#4A0000") && self.popup_bg_alpha == 1.0 {
+            self.popup_bg_alpha = default_popup_bg_alpha();
+        }
+        if self.context_menu_bg_color.eq_ignore_ascii_case("#4A0000")
+            && self.context_menu_bg_alpha == 1.0
+        {
+            self.context_menu_bg_alpha = default_context_menu_bg_alpha();
+        }
+        if self.popup_frame_bg_color.eq_ignore_ascii_case("#000000")
+            && self.popup_frame_bg_alpha == 1.0
+        {
+            self.popup_frame_bg_alpha = default_popup_frame_bg_alpha();
+        }
+    }
+
+    fn migrate_legacy_context_menu_width(&mut self) {
+        if self.context_menu_width == 144 {
+            self.context_menu_width = default_context_menu_width();
+        }
+    }
+
+    fn migrate_legacy_popup_text_offset(&mut self) {
+        if self.popup_window_list_text_offset_y == 2 {
+            self.popup_window_list_text_offset_y = default_popup_window_list_text_offset_y();
+        }
+    }
+
+    fn migrate_legacy_date_time_font_families(&mut self) {
+        if matches!(
+            self.date_time_block_time_font_family.as_str(),
+            "7LED" | "Karmatic Arcade" | "Pixel Gamer Personal use" | "Typo Draft Demo"
+        ) {
+            self.date_time_block_time_font_family = default_date_time_block_time_font_family();
+        }
+        if matches!(
+            self.date_time_block_date_font_family.as_str(),
+            "Karmatic Arcade" | "Polarized" | "Typo Draft Demo" | "Pixel Gamer Personal use"
+        ) {
+            self.date_time_block_date_font_family = default_date_time_block_date_font_family();
+        }
+    }
+
+    fn migrate_legacy_date_time_block_layout(&mut self) {
+        let legacy_transparent_black_background = self
+            .date_time_block_bg_color
+            .eq_ignore_ascii_case("#000000")
+            && self.date_time_block_bg_alpha == 0.0;
+        if legacy_transparent_black_background {
+            if self
+                .date_time_block_text_color
+                .eq_ignore_ascii_case("#007AFF")
+                || self
+                    .date_time_block_text_color
+                    .eq_ignore_ascii_case("#000000")
+            {
+                self.date_time_block_text_color = default_date_time_block_text_color();
+            }
+        }
+        if self
+            .date_time_block_bg_color
+            .eq_ignore_ascii_case("#000000")
+            && self.date_time_block_bg_alpha == 1.0
+            && self
+                .date_time_block_text_color
+                .eq_ignore_ascii_case("#FFFFFF")
+        {
+            self.date_time_block_bg_alpha = default_date_time_block_bg_alpha();
+        }
+        if self.date_time_block_width == 128
+            || self.date_time_block_width == 104
+            || self.date_time_block_width == 192
+        {
+            self.date_time_block_width = default_date_time_block_width();
+        }
+        if self.date_time_block_width == 320
+            && self.date_time_block_height == default_date_time_block_height()
+            && self.date_time_block_time_font_size == default_date_time_block_time_font_size()
+            && (self.date_time_block_time_text_y == default_date_time_block_time_text_y()
+                || self.date_time_block_time_text_y == 64
+                || self.date_time_block_time_text_y == 53)
+            && self.date_time_block_time_offset_y == default_date_time_block_time_offset_y()
+            && self.date_time_block_date_font_size == default_date_time_block_date_font_size()
+            && matches!(self.date_time_block_day_month_y, 73 | 78 | 79)
+            && matches!(self.date_time_block_year_y, 102 | 103)
+        {
+            self.date_time_block_width = default_date_time_block_width();
+        }
+        if self.date_time_block_height == 72 || self.date_time_block_height == 62 {
+            self.date_time_block_height = default_date_time_block_height();
+        }
+        if self.date_time_block_time_font_size == 32 {
+            self.date_time_block_time_font_size = default_date_time_block_time_font_size();
+        }
+        if self.date_time_block_time_offset_y == 7 {
+            self.date_time_block_time_offset_y = default_date_time_block_time_offset_y();
+        }
+        if self.date_time_block_time_text_y == 25
+            || self.date_time_block_time_text_y == 38
+            || ((self.date_time_block_time_text_y == 53 || self.date_time_block_time_text_y == 64)
+                && self.date_time_block_time_offset_y == default_date_time_block_time_offset_y())
+        {
+            self.date_time_block_time_text_y = default_date_time_block_time_text_y();
+        }
+        if self.date_time_block_date_font_size == 16 {
+            self.date_time_block_date_font_size = default_date_time_block_date_font_size();
+        }
+        if self.date_time_block_day_month_y == 40
+            || self.date_time_block_day_month_y == 43
+            || self.date_time_block_day_month_y == 52
+            || self.date_time_block_day_month_y == 73
+            || self.date_time_block_day_month_y == 78
+            || self.date_time_block_day_month_y == 79
+        {
+            self.date_time_block_day_month_y = default_date_time_block_day_month_y();
+        }
+        if self.date_time_block_year_y == 59
+            || self.date_time_block_year_y == 68
+            || self.date_time_block_year_y == 75
+            || self.date_time_block_year_y == 102
+            || self.date_time_block_year_y == 103
+        {
+            self.date_time_block_year_y = default_date_time_block_year_y();
+        }
+    }
+
     /// Load config from file, or return defaults if file doesn't exist
     pub fn load() -> Self {
         let path = get_config_path();
         if let Ok(data) = fs::read_to_string(&path) {
             match serde_json::from_str::<DockConfig>(&data) {
-                Ok(config) => config.validate(),
+                Ok(config) => {
+                    let mut config = config.validate();
+                    config.migrate_legacy_popup_background_colors();
+                    config.migrate_legacy_context_menu_width();
+                    config.migrate_legacy_popup_text_offset();
+                    config.migrate_legacy_date_time_block_layout();
+                    config.migrate_legacy_date_time_font_families();
+                    config
+                }
                 Err(_e) => Self::default(),
             }
         } else {
@@ -1807,10 +2194,197 @@ mod tests {
     use super::DockConfig;
 
     #[test]
+    fn context_menu_width_increases_and_migrates_only_the_old_default() {
+        assert_eq!(DockConfig::default().context_menu_width, 156);
+
+        let mut legacy_default = DockConfig {
+            context_menu_width: 144,
+            ..DockConfig::default()
+        };
+        legacy_default.migrate_legacy_context_menu_width();
+        assert_eq!(legacy_default.context_menu_width, 156);
+
+        let mut custom = DockConfig {
+            context_menu_width: 180,
+            ..DockConfig::default()
+        };
+        custom.migrate_legacy_context_menu_width();
+        assert_eq!(custom.context_menu_width, 180);
+    }
+
+    #[test]
+    fn popup_text_offset_moves_down_three_pixels_and_preserves_custom_values() {
+        assert_eq!(DockConfig::default().popup_window_list_text_offset_y, 5);
+
+        let mut legacy_default = DockConfig {
+            popup_window_list_text_offset_y: 2,
+            ..DockConfig::default()
+        };
+        legacy_default.migrate_legacy_popup_text_offset();
+        assert_eq!(legacy_default.popup_window_list_text_offset_y, 5);
+
+        let mut custom = DockConfig {
+            popup_window_list_text_offset_y: 9,
+            ..DockConfig::default()
+        };
+        custom.migrate_legacy_popup_text_offset();
+        assert_eq!(custom.popup_window_list_text_offset_y, 9);
+    }
+
+    #[test]
+    fn popup_background_settings_default_and_support_legacy_configs() {
+        let defaults = DockConfig::default();
+        assert_eq!(defaults.popup_bg_color, "#4A0000");
+        assert_eq!(defaults.popup_bg_alpha, 0.0);
+        assert_eq!(defaults.context_menu_bg_color, "#4A0000");
+        assert_eq!(defaults.context_menu_bg_alpha, 0.0);
+        assert_eq!(defaults.popup_frame_bg_alpha, 0.0);
+        assert_eq!(defaults.popup_close_button_alpha, 0.5);
+        assert_eq!(defaults.popup_close_button_radius, 4);
+        assert_eq!(
+            defaults.context_menu_text_padding,
+            defaults.popup_text_padding
+        );
+
+        let mut serialized = serde_json::to_value(defaults).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("popup_bg_alpha");
+        fields.remove("context_menu_bg_alpha");
+        fields.remove("popup_frame_bg_alpha");
+        fields.remove("popup_close_button_alpha");
+        fields.remove("popup_close_button_radius");
+        fields.remove("popup_border_thickness");
+        fields.remove("popup_hover_border_thickness");
+        fields.remove("popup_hover_border_inset");
+        fields.remove("context_menu_text_padding");
+        fields.remove("context_menu_hover_border_color");
+        fields.remove("context_menu_hover_border_thickness");
+
+        let loaded: DockConfig = serde_json::from_value(serialized)
+            .expect("load config without background opacity fields");
+        assert_eq!(loaded.popup_bg_alpha, 0.0);
+        assert_eq!(loaded.context_menu_bg_alpha, 0.0);
+        assert_eq!(loaded.popup_frame_bg_alpha, 0.0);
+        assert_eq!(loaded.popup_close_button_alpha, 0.5);
+        assert_eq!(loaded.popup_close_button_radius, 4);
+        assert_eq!(loaded.popup_border_thickness, 1);
+        assert_eq!(loaded.popup_hover_border_thickness, 1);
+        assert_eq!(loaded.popup_hover_border_inset, 1);
+        assert_eq!(loaded.context_menu_text_padding, loaded.popup_text_padding);
+        assert_eq!(loaded.context_menu_hover_border_thickness, 1);
+    }
+
+    #[test]
+    fn legacy_black_popup_backgrounds_migrate_and_custom_colors_are_preserved() {
+        let mut legacy = DockConfig {
+            popup_bg_color: "#000000".to_owned(),
+            context_menu_bg_color: "#000000".to_owned(),
+            ..DockConfig::default()
+        };
+        legacy.migrate_legacy_popup_background_colors();
+        assert_eq!(legacy.popup_bg_color, "#4A0000");
+        assert_eq!(legacy.context_menu_bg_color, "#4A0000");
+
+        let mut custom = DockConfig {
+            popup_bg_color: "#123456".to_owned(),
+            context_menu_bg_color: "#ABCDEF".to_owned(),
+            ..DockConfig::default()
+        };
+        custom.migrate_legacy_popup_background_colors();
+        assert_eq!(custom.popup_bg_color, "#123456");
+        assert_eq!(custom.context_menu_bg_color, "#ABCDEF");
+    }
+
+    #[test]
+    fn legacy_opaque_default_popup_backgrounds_migrate_to_transparent() {
+        let mut legacy = DockConfig {
+            popup_bg_alpha: 1.0,
+            context_menu_bg_alpha: 1.0,
+            popup_frame_bg_alpha: 1.0,
+            ..DockConfig::default()
+        };
+
+        legacy.migrate_legacy_popup_background_colors();
+
+        assert_eq!(legacy.popup_bg_alpha, 0.0);
+        assert_eq!(legacy.context_menu_bg_alpha, 0.0);
+        assert_eq!(legacy.popup_frame_bg_alpha, 0.0);
+    }
+
+    #[test]
+    fn popup_appearance_settings_validate_and_preserve_custom_values() {
+        let validated = DockConfig {
+            popup_close_button_alpha: 0.75,
+            popup_close_button_radius: 7,
+            popup_border_thickness: 3,
+            popup_hover_border_thickness: 2,
+            popup_hover_border_inset: 4,
+            context_menu_text_padding: 9,
+            context_menu_hover_border_color: "#123456".to_owned(),
+            context_menu_hover_border_thickness: 3,
+            ..DockConfig::default()
+        }
+        .validate();
+        assert_eq!(validated.popup_close_button_alpha, 0.75);
+        assert_eq!(validated.popup_close_button_radius, 7);
+        assert_eq!(validated.popup_border_thickness, 3);
+        assert_eq!(validated.popup_hover_border_thickness, 2);
+        assert_eq!(validated.popup_hover_border_inset, 4);
+        assert_eq!(validated.context_menu_text_padding, 9);
+        assert_eq!(validated.context_menu_hover_border_color, "#123456");
+        assert_eq!(validated.context_menu_hover_border_thickness, 3);
+
+        let clamped = DockConfig {
+            popup_close_button_alpha: 1.5,
+            popup_close_button_radius: 100,
+            popup_border_thickness: 0,
+            context_menu_hover_border_color: "invalid".to_owned(),
+            ..DockConfig::default()
+        }
+        .validate();
+        assert_eq!(clamped.popup_close_button_alpha, 1.0);
+        assert_eq!(clamped.popup_close_button_radius, 20);
+        assert_eq!(clamped.popup_border_thickness, 1);
+        assert_eq!(
+            clamped.context_menu_hover_border_color,
+            DockConfig::default().context_menu_hover_border_color
+        );
+    }
+
+    #[test]
+    fn popup_background_settings_validate_custom_colors_and_opacity() {
+        let defaults = DockConfig::default();
+        let validated = DockConfig {
+            popup_bg_color: "#123456".to_owned(),
+            popup_bg_alpha: 0.4,
+            context_menu_bg_color: "#ABCDEF".to_owned(),
+            context_menu_bg_alpha: 0.65,
+            ..defaults
+        }
+        .validate();
+
+        assert_eq!(validated.popup_bg_color, "#123456");
+        assert_eq!(validated.popup_bg_alpha, 0.4);
+        assert_eq!(validated.context_menu_bg_color, "#ABCDEF");
+        assert_eq!(validated.context_menu_bg_alpha, 0.65);
+
+        let clamped = DockConfig {
+            popup_bg_alpha: 1.5,
+            context_menu_bg_alpha: -0.5,
+            ..DockConfig::default()
+        }
+        .validate();
+        assert_eq!(clamped.popup_bg_alpha, 1.0);
+        assert_eq!(clamped.context_menu_bg_alpha, 0.0);
+    }
+
+    #[test]
     fn text_alignment_offsets_default_and_load_from_older_config() {
         let defaults = DockConfig::default();
         assert_eq!(defaults.context_menu_text_offset_y, 6);
-        assert_eq!(defaults.date_time_block_time_offset_y, 7);
+        assert_eq!(defaults.date_time_block_time_offset_y, 11);
         assert_eq!(defaults.dashed_block_kb_text_offset_y, 6);
 
         let mut serialized = serde_json::to_value(defaults).expect("serialize default config");
@@ -1824,13 +2398,304 @@ mod tests {
         let loaded: DockConfig =
             serde_json::from_value(serialized).expect("load config without new optional fields");
         assert_eq!(loaded.context_menu_text_offset_y, 6);
-        assert_eq!(loaded.date_time_block_time_offset_y, 7);
+        assert_eq!(loaded.date_time_block_time_offset_y, 11);
         assert_eq!(loaded.dashed_block_kb_text_offset_y, 6);
+    }
+
+    #[test]
+    fn date_time_background_defaults_transparent_and_loads_older_configs() {
+        let defaults = DockConfig::default();
+        assert_eq!(defaults.date_time_block_bg_color, "#000000");
+        assert_eq!(defaults.date_time_block_bg_alpha, 0.0);
+        assert_eq!(defaults.date_time_block_text_color, "#FFFFFF");
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("date_time_block_bg_color");
+        fields.remove("date_time_block_bg_alpha");
+
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load config without background fields");
+        assert_eq!(loaded.date_time_block_bg_color, "#000000");
+        assert_eq!(loaded.date_time_block_bg_alpha, 0.0);
+
+        let validated = DockConfig {
+            date_time_block_bg_color: "#123456".to_owned(),
+            date_time_block_bg_alpha: 0.4,
+            ..defaults.clone()
+        }
+        .validate();
+        assert_eq!(validated.date_time_block_bg_color, "#123456");
+        assert_eq!(validated.date_time_block_bg_alpha, 0.4);
+
+        let clamped = DockConfig {
+            date_time_block_bg_alpha: 1.5,
+            ..defaults
+        }
+        .validate();
+        assert_eq!(clamped.date_time_block_bg_alpha, 1.0);
+    }
+
+    #[test]
+    fn date_time_layout_settings_default_validate_and_support_legacy_configs() {
+        let defaults = DockConfig::default();
+        assert_eq!(defaults.date_time_block_width, 384);
+        assert_eq!(defaults.date_time_block_time_column_ratio, 0.5);
+        assert_eq!(defaults.date_time_block_column_padding, 8);
+
+        let validated = defaults.clone().validate();
+        assert_eq!(validated.date_time_block_width, 384);
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("date_time_block_time_column_ratio");
+        fields.remove("date_time_block_column_padding");
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load config without new layout fields");
+        assert_eq!(loaded.date_time_block_time_column_ratio, 0.5);
+        assert_eq!(loaded.date_time_block_column_padding, 8);
+
+        let custom = DockConfig {
+            date_time_block_width: 500,
+            date_time_block_time_column_ratio: 0.65,
+            date_time_block_column_padding: 12,
+            ..defaults.clone()
+        }
+        .validate();
+        assert_eq!(custom.date_time_block_width, 500);
+        assert_eq!(custom.date_time_block_time_column_ratio, 0.65);
+        assert_eq!(custom.date_time_block_column_padding, 12);
+
+        let clamped = DockConfig {
+            date_time_block_width: 900,
+            date_time_block_time_column_ratio: 1.0,
+            date_time_block_column_padding: 100,
+            ..defaults
+        }
+        .validate();
+        assert_eq!(clamped.date_time_block_width, 512);
+        assert_eq!(clamped.date_time_block_time_column_ratio, 0.8);
+        assert_eq!(clamped.date_time_block_column_padding, 64);
+    }
+
+    #[test]
+    fn date_time_font_family_defaults_validate_and_support_legacy_config() {
+        let defaults = DockConfig::default();
+        assert_eq!(defaults.date_time_block_time_font_family, "Final Draft");
+        assert_eq!(defaults.date_time_block_date_font_family, "Final Draft");
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        let fields = serialized
+            .as_object_mut()
+            .expect("serialized config should be an object");
+        fields.remove("date_time_block_time_font_family");
+        fields.remove("date_time_block_date_font_family");
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load legacy config without font fields");
+        assert_eq!(loaded.date_time_block_time_font_family, "Final Draft");
+        assert_eq!(loaded.date_time_block_date_font_family, "Final Draft");
+
+        let custom = DockConfig {
+            date_time_block_time_font_family: "  Custom Clock  ".to_owned(),
+            date_time_block_date_font_family: String::new(),
+            ..defaults
+        }
+        .validate();
+        assert_eq!(custom.date_time_block_time_font_family, "Custom Clock");
+        assert_eq!(custom.date_time_block_date_font_family, "Final Draft");
+    }
+
+    #[test]
+    fn legacy_date_time_font_families_migrate_without_overriding_custom_fonts() {
+        let mut older_legacy = DockConfig {
+            date_time_block_time_font_family: "7LED".to_owned(),
+            date_time_block_date_font_family: "Polarized".to_owned(),
+            ..DockConfig::default()
+        };
+        older_legacy.migrate_legacy_date_time_font_families();
+        assert_eq!(older_legacy.date_time_block_time_font_family, "Final Draft");
+        assert_eq!(older_legacy.date_time_block_date_font_family, "Final Draft");
+
+        let mut previous_default = DockConfig {
+            date_time_block_time_font_family: "Pixel Gamer Personal use".to_owned(),
+            date_time_block_date_font_family: "Pixel Gamer Personal use".to_owned(),
+            ..DockConfig::default()
+        };
+        previous_default.migrate_legacy_date_time_font_families();
+        assert_eq!(
+            previous_default.date_time_block_time_font_family,
+            "Final Draft"
+        );
+        assert_eq!(
+            previous_default.date_time_block_date_font_family,
+            "Final Draft"
+        );
+
+        let mut older_default = DockConfig {
+            date_time_block_time_font_family: "Typo Draft Demo".to_owned(),
+            date_time_block_date_font_family: "Typo Draft Demo".to_owned(),
+            ..DockConfig::default()
+        };
+        older_default.migrate_legacy_date_time_font_families();
+        assert_eq!(
+            older_default.date_time_block_time_font_family,
+            "Final Draft"
+        );
+        assert_eq!(
+            older_default.date_time_block_date_font_family,
+            "Final Draft"
+        );
+
+        let mut previous_clock_default = DockConfig {
+            date_time_block_time_font_family: "Karmatic Arcade".to_owned(),
+            date_time_block_date_font_family: "Karmatic Arcade".to_owned(),
+            ..DockConfig::default()
+        };
+        previous_clock_default.migrate_legacy_date_time_font_families();
+        assert_eq!(
+            previous_clock_default.date_time_block_time_font_family,
+            "Final Draft"
+        );
+        assert_eq!(
+            previous_clock_default.date_time_block_date_font_family,
+            "Final Draft"
+        );
+
+        let mut custom = DockConfig {
+            date_time_block_time_font_family: "Custom Clock".to_owned(),
+            date_time_block_date_font_family: "Custom Date".to_owned(),
+            ..DockConfig::default()
+        };
+        custom.migrate_legacy_date_time_font_families();
+        assert_eq!(custom.date_time_block_time_font_family, "Custom Clock");
+        assert_eq!(custom.date_time_block_date_font_family, "Custom Date");
+    }
+
+    #[test]
+    fn old_default_date_time_layouts_migrate_and_custom_values_are_preserved() {
+        let mut legacy = DockConfig {
+            date_time_block_width: 128,
+            date_time_block_height: 72,
+            date_time_block_time_font_size: 32,
+            date_time_block_time_text_y: 25,
+            date_time_block_time_offset_y: 7,
+            date_time_block_date_font_size: 16,
+            date_time_block_day_month_y: 52,
+            date_time_block_year_y: 68,
+            ..DockConfig::default()
+        };
+        legacy.migrate_legacy_date_time_block_layout();
+        assert_eq!(legacy.date_time_block_width, 384);
+        assert_eq!(legacy.date_time_block_height, 108);
+        assert_eq!(legacy.date_time_block_time_font_size, 48);
+        assert_eq!(legacy.date_time_block_time_text_y, 91);
+        assert_eq!(legacy.date_time_block_time_offset_y, 11);
+        assert_eq!(legacy.date_time_block_date_font_size, 24);
+        assert_eq!(legacy.date_time_block_day_month_y, 78);
+        assert_eq!(legacy.date_time_block_year_y, 98);
+
+        let mut older_legacy = DockConfig {
+            date_time_block_width: 104,
+            date_time_block_height: 62,
+            date_time_block_day_month_y: 43,
+            date_time_block_year_y: 59,
+            ..DockConfig::default()
+        };
+        older_legacy.migrate_legacy_date_time_block_layout();
+        assert_eq!(older_legacy.date_time_block_width, 384);
+        assert_eq!(older_legacy.date_time_block_height, 108);
+        assert_eq!(older_legacy.date_time_block_day_month_y, 78);
+        assert_eq!(older_legacy.date_time_block_year_y, 98);
+
+        let mut previous_default = DockConfig {
+            date_time_block_time_text_y: 64,
+            date_time_block_time_offset_y: 11,
+            date_time_block_day_month_y: 79,
+            date_time_block_year_y: 103,
+            date_time_block_width: 320,
+            ..DockConfig::default()
+        };
+        previous_default.migrate_legacy_date_time_block_layout();
+        assert_eq!(previous_default.date_time_block_time_text_y, 91);
+        assert_eq!(previous_default.date_time_block_day_month_y, 78);
+        assert_eq!(previous_default.date_time_block_year_y, 98);
+        assert_eq!(previous_default.date_time_block_width, 384);
+
+        let mut older_time_default = DockConfig {
+            date_time_block_time_text_y: 53,
+            date_time_block_time_offset_y: 11,
+            ..DockConfig::default()
+        };
+        older_time_default.migrate_legacy_date_time_block_layout();
+        assert_eq!(older_time_default.date_time_block_time_text_y, 91);
+
+        let mut custom = DockConfig {
+            date_time_block_width: 220,
+            date_time_block_height: 96,
+            date_time_block_time_font_size: 40,
+            date_time_block_time_text_y: 48,
+            date_time_block_time_offset_y: 13,
+            date_time_block_date_font_size: 20,
+            date_time_block_day_month_y: 84,
+            date_time_block_year_y: 101,
+            date_time_block_text_color: "#123456".to_owned(),
+            ..DockConfig::default()
+        };
+        custom.migrate_legacy_date_time_block_layout();
+        assert_eq!(custom.date_time_block_width, 220);
+        assert_eq!(custom.date_time_block_height, 96);
+        assert_eq!(custom.date_time_block_time_font_size, 40);
+        assert_eq!(custom.date_time_block_time_text_y, 48);
+        assert_eq!(custom.date_time_block_time_offset_y, 13);
+        assert_eq!(custom.date_time_block_date_font_size, 20);
+        assert_eq!(custom.date_time_block_day_month_y, 84);
+        assert_eq!(custom.date_time_block_year_y, 101);
+        assert_eq!(custom.date_time_block_text_color, "#123456");
+
+        let mut legacy_color = DockConfig {
+            date_time_block_bg_alpha: 0.0,
+            date_time_block_text_color: "#007aff".to_owned(),
+            ..DockConfig::default()
+        };
+        legacy_color.migrate_legacy_date_time_block_layout();
+        assert_eq!(legacy_color.date_time_block_text_color, "#FFFFFF");
+
+        let mut opaque_default = DockConfig {
+            date_time_block_bg_color: "#000000".to_owned(),
+            date_time_block_bg_alpha: 1.0,
+            date_time_block_text_color: "#FFFFFF".to_owned(),
+            ..DockConfig::default()
+        };
+        opaque_default.migrate_legacy_date_time_block_layout();
+        assert_eq!(opaque_default.date_time_block_bg_alpha, 0.0);
+
+        let mut legacy_palette = DockConfig {
+            date_time_block_bg_color: "#000000".to_owned(),
+            date_time_block_bg_alpha: 0.0,
+            date_time_block_text_color: "#000000".to_owned(),
+            ..DockConfig::default()
+        };
+        legacy_palette.migrate_legacy_date_time_block_layout();
+        assert_eq!(legacy_palette.date_time_block_bg_alpha, 0.0);
+        assert_eq!(legacy_palette.date_time_block_text_color, "#FFFFFF");
+
+        let mut custom_black_text = DockConfig {
+            date_time_block_bg_color: "#FFFFFF".to_owned(),
+            date_time_block_text_color: "#000000".to_owned(),
+            ..DockConfig::default()
+        };
+        custom_black_text.migrate_legacy_date_time_block_layout();
+        assert_eq!(custom_black_text.date_time_block_text_color, "#000000");
     }
 
     #[test]
     fn running_apps_grid_border_config_defaults_and_loads_older_configs() {
         let defaults = DockConfig::default();
+        assert!(!defaults.running_apps_block_border_enabled);
         assert_eq!(defaults.running_apps_block_border_color, "#00FF00");
         assert_eq!(defaults.running_apps_block_border_thickness, 2);
         assert_eq!(defaults.running_apps_block_dash_length, 6);
@@ -1840,6 +2705,7 @@ mod tests {
         let fields = serialized
             .as_object_mut()
             .expect("serialized config should be an object");
+        fields.remove("running_apps_block_border_enabled");
         fields.remove("running_apps_block_border_color");
         fields.remove("running_apps_block_border_thickness");
         fields.remove("running_apps_block_dash_length");
@@ -1847,12 +2713,14 @@ mod tests {
 
         let loaded: DockConfig =
             serde_json::from_value(serialized).expect("load config without grid border fields");
+        assert!(!loaded.running_apps_block_border_enabled);
         assert_eq!(loaded.running_apps_block_border_color, "#00FF00");
         assert_eq!(loaded.running_apps_block_border_thickness, 2);
         assert_eq!(loaded.running_apps_block_dash_length, 6);
         assert_eq!(loaded.running_apps_block_gap_length, 4);
 
         let validated = DockConfig {
+            running_apps_block_border_enabled: true,
             running_apps_block_border_color: "#123456".to_owned(),
             running_apps_block_border_thickness: 3,
             running_apps_block_dash_length: 8,
@@ -1860,6 +2728,7 @@ mod tests {
             ..defaults
         }
         .validate();
+        assert!(validated.running_apps_block_border_enabled);
         assert_eq!(validated.running_apps_block_border_color, "#123456");
         assert_eq!(validated.running_apps_block_border_thickness, 3);
         assert_eq!(validated.running_apps_block_dash_length, 8);

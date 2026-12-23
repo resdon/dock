@@ -69,6 +69,8 @@ SVG file → usvg (parse + layout) → resvg (rasterize) → pixel buffer → GP
 #### Integration Notes
 
 - usvg produces a tree of SVG elements; resvg renders that tree to pixels.
+- Compressed SVGZ icons are gzip-decoded before parsing, with expanded input
+  limited to 16 MiB to avoid unbounded decompression.
 - The output is typically RGBA8 pixel data ready for GPU upload.
 - SVG rendering is CPU-bound; cache rendered results for frequently used icons.
 

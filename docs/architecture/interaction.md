@@ -65,6 +65,17 @@ flowchart TD
 
 ## Two-Layer Design
 
+In the dock's window-list popup, left-clicking the PipeWire preview activates
+the window represented by that frame. Its top-right close square closes that
+same window; both controls use the popup's shared configured close-button
+geometry and the preview's first sorted window when the pointer is over the
+frame.
+
+The date/time widget is a visual-only layer surface with an empty Wayland input
+region. Pointer input passes through its entire surface, including transparent
+space above or beside the text; click routing also ignores any date/time
+surface events defensively.
+
 ### Layer 1: Input Normalization (`wgpu-api/src/interaction/`)
 
 Converts raw Wayland events into standardized types:
@@ -112,6 +123,15 @@ High-level semantic operations that abstract away implementation details:
 | `TouchInputEvent` | Normalized touch event |
 | `KeyInputEvent` | Normalized keyboard event |
 
+## Separate Widget Surface Input
+
+The date/time block is a separate Wayland layer surface. Its pointer events are
+kept out of main-dock icon hit-testing and popup occupancy tracking, so the
+block's surface-local coordinates cannot open a dock app's window list.
+The dashed keyboard/status block is also an independent layer surface. Its
+pointer motion does not enter main-dock icon hit-testing; its dedicated control
+clicks continue to use that surface's local coordinates.
+
 ## Coordinate Space
 
 - **Input events**: Logical pixels (UI coordinates)
@@ -140,13 +160,15 @@ icons and merges them with registered tray apps, preferring the tray entry when
 the same app is present in both sources. Ordinary foreground/window processes
 are not added. Process-backed icons launch their desktop app on left click and
 use the shared app context menu on right click.
-It uses two rows: the collapsed 64-pixel block shows five item cells and a `<`
-control in the bottom row; expanding reveals a `>` control in the same bottom
-row and extends the content leftward to twice the width, revealing up to eleven
-arranged items. Its border color, thickness, dash length, and dash gap are
-configured independently through `running_apps_block_*` settings. The fixed
-maximum-size surface keeps its compositor configuration stable, while its input
-region follows the visible block and the background remains transparent.
+It uses two rows: the collapsed 44-pixel-wide 2×2 block shows three item cells
+and a `<` control in the bottom-right cell; expanding reveals a `>` control in
+the same cell and extends the content leftward to 4×2, revealing up to seven
+arranged items. Its dashed outline is hidden by default and can be enabled with
+`running_apps_block_border_enabled`; color, thickness, dash length, and dash gap
+are independently configured through the other `running_apps_block_*` settings.
+The fixed maximum-size surface keeps its compositor configuration stable, while
+its input region follows the visible block and the background remains
+transparent.
 Dragging an icon to an occupied cell swaps entries, while a drop on an empty
 item cell moves the icon there. A left click sends the item's StatusNotifier
 `Activate` action (or its context-menu action when the item is menu-only); a

@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "1.5.7"
+version = "1.5.8"
 dependencies = [
  "anyhow",
  "base64",
@@ -688,6 +688,7 @@ dependencies = [
  "dhat",
  "dirs",
  "fast_image_resize",
+ "flate2",
  "futures-util",
  "image",
  "imgref",

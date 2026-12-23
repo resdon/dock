@@ -198,6 +198,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
+        if state
+            .pipewire_capture
+            .as_ref()
+            .is_some_and(|service| service.take_frame_ready_notification())
+        {
+            state.needs_redraw = true;
+            frame_scheduler.mark_content_changed();
+        }
         if state.desktop_file_grid.revision != screen_grid_revision_before_dispatch {
             state.needs_redraw = true;
             frame_scheduler.mark_content_changed();
@@ -607,6 +615,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             timeout_ms = timeout_ms.min(16);
         }
 
+        let frame_ready_fd = state
+            .pipewire_capture
+            .as_ref()
+            .and_then(|service| service.frame_ready_fd());
+        if frame_ready_fd.is_none()
+            && state.pipewire_capture.as_ref().is_some_and(|service| {
+                service
+                    .window_list_open
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
+        {
+            // Keep frame updates responsive if eventfd creation was unavailable.
+            timeout_ms = timeout_ms.min(100);
+        }
+
         for anim in state.animations.values() {
             if anim.is_active {
                 let ms = anim
@@ -620,16 +643,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = state.connection.flush();
         if let Some(guard) = state.connection.prepare_read() {
             let raw_fd = std::os::unix::io::AsRawFd::as_raw_fd(&guard.connection_fd());
-            let mut pfd = libc::pollfd {
-                fd: raw_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
+            let mut pfds = [
+                libc::pollfd {
+                    fd: raw_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: frame_ready_fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let poll_fd_count = if frame_ready_fd.is_some() { 2 } else { 1 };
 
             // Safe wrapper around libc::poll with proper EINTR handling.
             // Retries on EINTR to avoid missing Wayland events.
             loop {
-                let poll_res = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                let poll_res = unsafe { libc::poll(pfds.as_mut_ptr(), poll_fd_count, timeout_ms) };
                 if poll_res == -1 {
                     let err = std::io::Error::last_os_error();
                     if err.kind() == std::io::ErrorKind::Interrupted {
@@ -640,7 +671,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tracing::warn!("poll failed: {}", err);
                     break;
                 }
-                if poll_res > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                if poll_res > 0 && (pfds[0].revents & libc::POLLIN) != 0 {
                     let _ = guard.read();
                 }
                 break;

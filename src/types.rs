@@ -275,7 +275,7 @@ pub struct DashedBlockSurface {
 }
 
 /// Number of tray-item positions in the expanded background-app grid.
-pub const RUNNING_APP_GRID_CAPACITY: usize = 11;
+pub const RUNNING_APP_GRID_CAPACITY: usize = 7;
 
 /// A pending left-button press on a tray item in the expandable grid.
 #[derive(Clone, Debug, PartialEq)]

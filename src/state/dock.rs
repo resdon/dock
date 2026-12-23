@@ -12,6 +12,61 @@ pub const BOX_SIZE: f64 = 48.0;
 pub const SPACING: f64 = 8.0;
 pub const DOCK_HEIGHT: f64 = 60.0;
 
+pub(crate) fn date_time_block_right_margin(
+    output_width: i32,
+    dock_width: i32,
+    gap: i32,
+    block_width: i32,
+) -> i32 {
+    let dock_right_edge = (output_width / 2) + (dock_width / 2);
+    (output_width - dock_right_edge - gap - block_width).max(0)
+}
+
+pub(crate) fn date_time_block_horizontal_margins(
+    output_width: i32,
+    dock_width: i32,
+    gap: i32,
+    block_width: i32,
+    margin: i32,
+    anchor: &crate::config::DockAnchor,
+) -> (i32, i32) {
+    const LEFT_SHIFT: i32 = 14;
+
+    let current_left = match anchor {
+        crate::config::DockAnchor::Bottom | crate::config::DockAnchor::Top => {
+            output_width - date_time_block_right_margin(output_width, dock_width, gap, block_width)
+                - block_width
+        }
+        crate::config::DockAnchor::Left => margin,
+        crate::config::DockAnchor::Right => output_width - margin - block_width,
+    };
+    let left = (current_left - LEFT_SHIFT).clamp(0, (output_width - block_width).max(0));
+    let right = (output_width - left - block_width).max(0);
+
+    match anchor {
+        crate::config::DockAnchor::Left => (0, left),
+        crate::config::DockAnchor::Bottom
+        | crate::config::DockAnchor::Top
+        | crate::config::DockAnchor::Right => (right, 0),
+    }
+}
+
+pub(crate) fn date_time_block_bottom_margin(
+    output_height: i32,
+    dock_height: i32,
+    margin: i32,
+    anchor: &crate::config::DockAnchor,
+) -> i32 {
+    let dock_bottom_edge = match anchor {
+        crate::config::DockAnchor::Bottom => output_height - margin,
+        crate::config::DockAnchor::Top => margin + dock_height,
+        crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => {
+            (output_height / 2) + (dock_height / 2)
+        }
+    };
+    (output_height - dock_bottom_edge).max(0)
+}
+
 fn raw_window_app_id(window: &crate::state::WindowState) -> String {
     window
         .app_id
@@ -416,10 +471,10 @@ impl AppState {
         }
     }
 
-    /// Reposition the date/time block layer surface when the dock's width changes.
+    /// Reposition the date/time block when the dock's geometry changes.
     ///
-    /// The date/time block is anchored to BOTTOM|RIGHT (for bottom dock), so we
-    /// recalculate the right margin to keep it beside the dock.
+    /// Keep the block beside the dock and align its bottom edge with the dock's
+    /// bottom edge for each configured anchor.
     pub fn sync_date_time_block_position(&mut self) {
         let config = &self.config;
         let gap = config.date_time_block_gap_from_dock as i32;
@@ -438,27 +493,37 @@ impl AppState {
             let dock_width = dock.width as i32;
             let surface_height = dock.height as i32;
             let dt_width = config.date_time_block_width as i32;
+            let (dt_right_margin, dt_left_margin) = date_time_block_horizontal_margins(
+                output_width,
+                dock_width,
+                gap,
+                dt_width,
+                margin,
+                &config.anchor,
+            );
+            let bottom_margin = date_time_block_bottom_margin(
+                output_size.1,
+                surface_height,
+                margin,
+                &config.anchor,
+            );
 
             match config.anchor {
                 crate::config::DockAnchor::Bottom => {
-                    let dock_right_edge = (output_width / 2) + (dock_width / 2);
-                    let right_margin = output_width - dock_right_edge - gap - dt_width;
-                    dt.surface.set_margin(0, right_margin.max(0), margin, 0);
+                    dt.surface
+                        .set_margin(0, dt_right_margin, bottom_margin, 0);
                 }
                 crate::config::DockAnchor::Top => {
-                    let dock_right_edge = (output_width / 2) + (dock_width / 2);
-                    let right_margin = output_width - dock_right_edge - gap - dt_width;
-                    dt.surface.set_margin(margin, right_margin.max(0), 0, 0);
+                    dt.surface
+                        .set_margin(0, dt_right_margin, bottom_margin, 0);
                 }
                 crate::config::DockAnchor::Left => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap;
-                    dt.surface.set_margin(0, 0, bottom_margin.max(0), margin);
+                    dt.surface
+                        .set_margin(0, 0, bottom_margin.max(0), dt_left_margin);
                 }
                 crate::config::DockAnchor::Right => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap;
-                    dt.surface.set_margin(0, margin, bottom_margin.max(0), 0);
+                    dt.surface
+                        .set_margin(0, dt_right_margin, bottom_margin.max(0), 0);
                 }
             }
             dt.surface.wl_surface().commit();
@@ -487,6 +552,88 @@ impl AppState {
                 effective_width,
                 qh,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        date_time_block_bottom_margin, date_time_block_horizontal_margins,
+        date_time_block_right_margin,
+    };
+    use crate::config::DockAnchor;
+
+    #[test]
+    fn date_time_block_respects_the_configured_dock_gap() {
+        let output_width = 1920;
+        let dock_width = 1000;
+        let gap = 4;
+        let block_width = 384;
+        let dock_right_edge = (output_width / 2) + (dock_width / 2);
+        let right_margin = date_time_block_right_margin(output_width, dock_width, gap, block_width);
+        let block_left_edge = output_width - right_margin - block_width;
+
+        assert_eq!(block_left_edge, dock_right_edge + gap);
+    }
+
+    #[test]
+    fn date_time_block_shifts_left_and_clamps_at_output_bounds() {
+        let output_width = 1920;
+        let dock_width = 1000;
+        let gap = 4;
+        let block_width = 384;
+        let margin = 20;
+
+        for anchor in [DockAnchor::Bottom, DockAnchor::Top, DockAnchor::Right] {
+            let (right, left_margin) = date_time_block_horizontal_margins(
+                output_width,
+                dock_width,
+                gap,
+                block_width,
+                margin,
+                &anchor,
+            );
+            assert_eq!(left_margin, 0);
+            let shifted_left = output_width - right - block_width;
+            let original_left = match anchor {
+                DockAnchor::Right => output_width - margin - block_width,
+                _ => {
+                    let original_right =
+                        date_time_block_right_margin(output_width, dock_width, gap, block_width);
+                    output_width - original_right - block_width
+                }
+            };
+            assert_eq!(original_left - shifted_left, 14);
+        }
+
+        let (right, left) = date_time_block_horizontal_margins(
+            output_width,
+            dock_width,
+            gap,
+            block_width,
+            margin,
+            &DockAnchor::Left,
+        );
+        assert_eq!((right, left), (0, 6));
+        assert_eq!(margin - left, margin.min(14));
+    }
+
+    #[test]
+    fn date_time_block_bottom_edge_matches_dock_for_each_anchor() {
+        let output_height = 1080;
+        let dock_height = 72;
+        let margin = 20;
+
+        for (anchor, dock_bottom_edge) in [
+            (DockAnchor::Bottom, output_height - margin),
+            (DockAnchor::Top, margin + dock_height),
+            (DockAnchor::Left, output_height / 2 + dock_height / 2),
+            (DockAnchor::Right, output_height / 2 + dock_height / 2),
+        ] {
+            let bottom_margin =
+                date_time_block_bottom_margin(output_height, dock_height, margin, &anchor);
+            assert_eq!(output_height - bottom_margin, dock_bottom_edge);
         }
     }
 }

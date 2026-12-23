@@ -252,7 +252,17 @@ RUST_LOG=dock=debug,wgpu_api=info ./dock
 
 # Production: errors and warnings only
 RUST_LOG=dock=warn,wgpu_api=error ./dock
+
+# Icon cache and resolution diagnostics
+DOCK_ICON_DEBUG=1 cargo run
+
+# Or use the tracing filter
+RUST_LOG=library::app::icon_load=debug cargo run
 ```
+
+`DOCK_ICON_DEBUG=1` writes `[ICON-DEBUG]` messages directly to stderr,
+independent of the tracing filter. The `RUST_LOG` target also emits the same
+startup cache, request, resolution, decode, and fallback diagnostics.
 
 ## Cross-Subsystem Error Scenarios
 

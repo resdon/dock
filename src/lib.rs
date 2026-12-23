@@ -61,10 +61,12 @@ pub use types::{
 pub mod terminal_graphics {
     use super::*;
     use std::fs;
+    use std::io::Read;
 
     /// Pre-cache directory for rasterized SVG icons.
     /// SVGs are rasterized once to PNG and cached here, avoiding per-frame CPU rasterization.
     const SVG_CACHE_DIR: &str = ".icon_cache";
+    const MAX_SVG_DATA_SIZE: u64 = 16 * 1024 * 1024;
 
     fn svg_cache_path(svg_path: &Path, target_size: u32) -> Option<String> {
         use std::collections::hash_map::DefaultHasher;
@@ -86,19 +88,42 @@ pub mod terminal_graphics {
     }
 
     pub fn load_image_raw_rgba(path: &Path, target_size: u32) -> Option<(u32, u32, Vec<u8>)> {
+        load_image_raw_rgba_with_cache(path, target_size, true)
+    }
+
+    fn load_image_raw_rgba_with_cache(
+        path: &Path,
+        target_size: u32,
+        use_svg_cache: bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         let extension = path.extension().and_then(|s| s.to_str())?.to_lowercase();
 
-        if extension == "svg" {
+        if extension == "svg" || extension == "svgz" {
             // Try to load pre-cached PNG first
-            if let Some(cache_path) = svg_cache_path(path, target_size) {
-                if let Ok(img) = image::open(&cache_path) {
-                    let rgba = img.to_rgba8();
-                    return Some((rgba.width(), rgba.height(), rgba.into_raw()));
+            if use_svg_cache {
+                if let Some(cache_path) = svg_cache_path(path, target_size) {
+                    if let Ok(img) = image::open(&cache_path) {
+                        let rgba = img.to_rgba8();
+                        return Some((rgba.width(), rgba.height(), rgba.into_raw()));
+                    }
                 }
             }
 
-            // Rasterize SVG and cache as PNG
-            let svg_data = fs::read(path).ok()?;
+            let svg_data = if extension == "svgz" {
+                let decoder = flate2::read::GzDecoder::new(fs::File::open(path).ok()?);
+                let mut svg_data = Vec::new();
+                decoder
+                    .take(MAX_SVG_DATA_SIZE + 1)
+                    .read_to_end(&mut svg_data)
+                    .ok()?;
+                if svg_data.len() as u64 > MAX_SVG_DATA_SIZE {
+                    return None;
+                }
+                svg_data
+            } else {
+                fs::read(path).ok()?
+            };
+
             let tree =
                 resvg::usvg::Tree::from_data(&svg_data, &resvg::usvg::Options::default()).ok()?;
             let mut pixmap = resvg::tiny_skia::Pixmap::new(target_size, target_size)?;
@@ -110,10 +135,16 @@ pub mod terminal_graphics {
             resvg::render(&tree, transform, &mut pixmap.as_mut());
 
             // Cache the rasterized SVG as PNG for future loads
-            if let Some(cache_path) = svg_cache_path(path, target_size) {
-                let img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
-                    image::ImageBuffer::from_raw(target_size, target_size, pixmap.data().to_vec())?;
-                let _ = img.save(&cache_path);
+            if use_svg_cache {
+                if let Some(cache_path) = svg_cache_path(path, target_size) {
+                    let img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
+                        image::ImageBuffer::from_raw(
+                            target_size,
+                            target_size,
+                            pixmap.data().to_vec(),
+                        )?;
+                    let _ = img.save(&cache_path);
+                }
             }
 
             Some((target_size, target_size, pixmap.data().to_vec()))
@@ -140,6 +171,56 @@ pub mod terminal_graphics {
             format!("\x1b_Ga=T,f=32,s={},v={};{}\x1b\\", w, h, b64_data)
         } else {
             "📁 [Rasterize Error]".to_string()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn temp_svgz_path() -> std::path::PathBuf {
+            std::env::temp_dir().join(format!(
+                "dock-svgz-icon-test-{}-{}.svgz",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+        }
+
+        #[test]
+        fn compressed_svg_icons_are_rasterized() {
+            let path = temp_svgz_path();
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##;
+            let file = fs::File::create(&path).unwrap();
+            let mut encoder = GzEncoder::new(file, Compression::default());
+            encoder.write_all(svg).unwrap();
+            encoder.finish().unwrap();
+
+            let result = load_image_raw_rgba_with_cache(&path, 48, false);
+            let _ = fs::remove_file(&path);
+
+            let (width, height, rgba) = result.expect("SVGZ icon should be decoded");
+            assert_eq!((width, height), (48, 48));
+            assert_eq!(rgba.len(), 48 * 48 * 4);
+            assert!(rgba
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 200 && pixel[3] > 0));
+        }
+
+        #[test]
+        fn malformed_svgz_icons_are_rejected() {
+            let path = temp_svgz_path();
+            fs::write(&path, b"not a gzip stream").unwrap();
+
+            let result = load_image_raw_rgba_with_cache(&path, 48, false);
+            let _ = fs::remove_file(&path);
+
+            assert!(result.is_none());
         }
     }
 }

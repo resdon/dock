@@ -7,6 +7,9 @@ use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use std::collections::HashMap;
 use wayland_client::backend::ObjectId;
 
+use crate::app::popup_layout::{
+    context_menu_rows, row_index_at_scaled_y, total_row_height, window_list_rows,
+};
 use crate::geometry::popup::{PopupGeometry, PopupType};
 use crate::handlers::dock::{get_windows_for_app, handle_dock_press, handle_dock_release};
 use crate::handlers::popup::{execute_menu_action, open_context_menu, open_tray_context_menu};
@@ -19,6 +22,32 @@ use crate::AppState;
 const BTN_LEFT: u32 = 272;
 const BTN_RIGHT: u32 = 273;
 const BTN_MIDDLE: u32 = 274;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewFrameClickAction {
+    Focus,
+    Close,
+}
+
+fn preview_frame_click_action(
+    button: u32,
+    x: f32,
+    y: f32,
+    frame_height: i32,
+    close_button: Option<wgpu_api::Rect>,
+) -> Option<PreviewFrameClickAction> {
+    if button != BTN_LEFT || frame_height <= 0 || y < 0.0 || y >= frame_height as f32 {
+        return None;
+    }
+
+    if close_button.is_some_and(|rect| {
+        crate::app::window_list::preview_close_button_contains(rect, x, y)
+    }) {
+        Some(PreviewFrameClickAction::Close)
+    } else {
+        Some(PreviewFrameClickAction::Focus)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusPanel {
@@ -114,9 +143,14 @@ pub fn handle_click_events(
 
     let phys_width = (dock_width as f64 * dock_scale).round() as i32;
     let phys_dock_height = (dock_height_val as f64 * dock_scale).round() as i32;
-    let item_h = (state.config.popup_row_height as f64 * dock_scale).round() as i32;
-
     for event in events {
+        if state.docks.iter().any(|dock| {
+            dock.date_time_block_surface
+                .as_ref()
+                .is_some_and(|block| block.surface.wl_surface() == &event.surface)
+        }) {
+            continue;
+        }
         if crate::app::running_apps_block::is_running_apps_block_surface(state, &event.surface) {
             continue;
         }
@@ -751,14 +785,24 @@ pub fn handle_click_events(
                             let anchor_y = 0;
                             (anchor_x, anchor_y)
                         };
-                    let item_count = state.menu_state.items.len() as i32;
+                    let labels: Vec<&str> = state
+                        .menu_state
+                        .items
+                        .iter()
+                        .map(|item| item.label.as_str())
+                        .collect();
+                    let rows = context_menu_rows(&labels, &state.config);
+                    let rows_height = total_row_height(&rows).max(1);
                     let geom = PopupGeometry::compute_bounds(
-                        PopupType::ContextMenu,
+                        PopupType::Custom {
+                            width: state.config.context_menu_width as i32,
+                            height: rows_height,
+                        },
                         anchor_x,
                         anchor_y,
                         phys_width,
                         phys_dock_height,
-                        item_count,
+                        1,
                         dock_scale as f32,
                     );
                     let menu_x = geom.x;
@@ -795,13 +839,10 @@ pub fn handle_click_events(
                             && ptr_phys_y >= menu_y
                             && ptr_phys_y <= menu_y + menu_height)
                     {
-                        let clicked_idx = ((ptr_phys_y - menu_y) / item_h.max(1))
-                            .clamp(0, (item_count - 1).max(0))
-                            as usize;
-                        let item_type_opt = state
-                            .menu_state
-                            .items
-                            .get(clicked_idx)
+                        let clicked_idx =
+                            row_index_at_scaled_y(ptr_phys_y - menu_y, dock_scale as f32, &rows);
+                        let item_type_opt = clicked_idx
+                            .and_then(|index| state.menu_state.items.get(index))
                             .map(|item| item.item_type.clone());
 
                         if let Some(item_type) = item_type_opt {
@@ -843,7 +884,14 @@ pub fn handle_click_events(
                                 .cmp(titles.get(b).unwrap_or(&String::new()))
                         });
                         if !windows.is_empty() {
-                            let item_count = windows.len() as i32;
+                            let row_titles: Vec<&str> = windows
+                                .iter()
+                                .map(|id| titles.get(id).map(String::as_str).unwrap_or_default())
+                                .collect();
+                            let popup_rows = window_list_rows(&row_titles, &state.config);
+                            let rows_logical_height = total_row_height(&popup_rows);
+                            let rows_physical_height =
+                                (rows_logical_height as f32 * dock_scale as f32).round() as i32;
 
                             // Use the actual popup's position and dimensions instead of
                             // recomputing them — the popup calculates frame height dynamically
@@ -872,12 +920,16 @@ pub fn handle_click_events(
                                         layout,
                                     );
                                     let geom = PopupGeometry::compute_bounds(
-                                        PopupType::WindowList,
+                                        PopupType::Custom {
+                                            width: state.config.popup_width as i32,
+                                            height: rows_logical_height
+                                                + PopupGeometry::WINDOW_LIST_FRAME_HEIGHT,
+                                        },
                                         anchor_x,
                                         0,
                                         phys_width,
                                         phys_dock_height,
-                                        item_count,
+                                        1,
                                         dock_scale as f32,
                                     );
                                     let mw =
@@ -922,29 +974,32 @@ pub fn handle_click_events(
                                 // The popup geometry uses the first stream's aspect ratio, so we must
                                 // use the same frame height — not the active stream's — to avoid
                                 // rows_y mismatch when hovering over different rows.
-                                let phys_item_h =
-                                    (state.config.popup_row_height as f32 * dock_scale as f32)
-                                        .round() as i32;
-                                let rows_phys_h = item_count * phys_item_h;
-                                let frame_phys_h = menu_height - rows_phys_h;
+                                let frame_phys_h = menu_height - rows_physical_height;
                                 let rows_y = menu_y + frame_phys_h;
-                                let rows_height = menu_height - frame_phys_h;
+                                let rows_height = rows_physical_height;
 
                                 // Only process clicks in the rows area, not the frame area
-                                if ptr_phys_y >= rows_y && ptr_phys_y <= rows_y + rows_height {
-                                    // Calculate row index the same way window_list.rs does for hover:
-                                    // divide the Y offset from the rows area start by the physical row height.
-                                    let clicked_idx = ((ptr_phys_y - rows_y).max(0)
-                                        / phys_item_h.max(1))
-                                    .clamp(0, item_count.saturating_sub(1))
-                                        as usize;
+                                if ptr_phys_y >= rows_y && ptr_phys_y < rows_y + rows_height {
+                                    let clicked_idx = row_index_at_scaled_y(
+                                        ptr_phys_y - rows_y,
+                                        dock_scale as f32,
+                                        &popup_rows,
+                                    );
                                     let mut should_close_window_list = true;
 
-                                    if let Some(handle_id) = windows.get(clicked_idx) {
-                                        let close_btn_size =
-                                            (16.0 * dock_scale as f32).round() as i32;
+                                    if let Some(handle_id) =
+                                        clicked_idx.and_then(|index| windows.get(index))
+                                    {
+                                        let close_btn_size = (state.config.popup_close_button_size
+                                            as f32
+                                            * dock_scale as f32)
+                                            .round()
+                                            as i32;
                                         let close_btn_right_padding =
-                                            (8.0 * dock_scale as f32).round() as i32;
+                                            (state.config.popup_close_button_margin as f32
+                                                * dock_scale as f32)
+                                                .round()
+                                                as i32;
                                         let close_box_x_start = menu_x + menu_width
                                             - close_btn_right_padding
                                             - close_btn_size;
@@ -988,8 +1043,57 @@ pub fn handle_click_events(
                                     layer_changed = true;
                                     continue;
                                 } else {
-                                    // Click in frame area - just close the popup
-                                    state.request_window_list_close();
+                                    let frame_phys_h = frame_phys_h.max(0);
+                                    let popup_local_x = (ptr_phys_x - menu_x) as f32;
+                                    let popup_local_y = (ptr_phys_y - menu_y) as f32;
+                                    let close_size = (state.config.popup_close_button_size as f32
+                                        * dock_scale as f32)
+                                        .round();
+                                    let close_margin = (state.config.popup_close_button_margin
+                                        as f32
+                                        * dock_scale as f32)
+                                        .round();
+                                    let close_button =
+                                        crate::app::window_list::preview_close_button_rect(
+                                            menu_width as f32,
+                                            frame_phys_h as f32,
+                                            close_size,
+                                            close_margin,
+                                        );
+                                    let action = preview_frame_click_action(
+                                        button,
+                                        popup_local_x,
+                                        popup_local_y,
+                                        frame_phys_h,
+                                        close_button,
+                                    );
+                                    let mut should_close_window_list = true;
+                                    if let (Some(action), Some(handle_id)) =
+                                        (action, windows.first())
+                                    {
+                                        match action {
+                                            PreviewFrameClickAction::Close => {
+                                                if let Some(win) = state.window_handle(handle_id) {
+                                                    win.close();
+                                                    should_close_window_list = false;
+                                                }
+                                            }
+                                            PreviewFrameClickAction::Focus => {
+                                                if let Some(seat) = &state.wl_seat {
+                                                    let win = state
+                                                        .window_handles
+                                                        .get(handle_id)
+                                                        .cloned();
+                                                    if let Some(win) = win {
+                                                        win.activate(seat);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if should_close_window_list {
+                                        state.request_window_list_close();
+                                    }
                                     layer_changed = true;
                                     continue;
                                 }
@@ -1075,4 +1179,31 @@ pub fn handle_click_events(
     }
 
     layer_changed
+}
+
+#[cfg(test)]
+mod preview_frame_click_tests {
+    use super::{preview_frame_click_action, PreviewFrameClickAction, BTN_LEFT, BTN_MIDDLE};
+
+    #[test]
+    fn preview_click_focuses_frame_and_top_right_control_closes_it() {
+        let close_button = Some(wgpu_api::Rect::new(296.0, 8.0, 16.0, 16.0));
+
+        assert_eq!(
+            preview_frame_click_action(BTN_LEFT, 100.0, 80.0, 180, close_button),
+            Some(PreviewFrameClickAction::Focus)
+        );
+        assert_eq!(
+            preview_frame_click_action(BTN_LEFT, 300.0, 12.0, 180, close_button),
+            Some(PreviewFrameClickAction::Close)
+        );
+        assert_eq!(
+            preview_frame_click_action(BTN_LEFT, 300.0, 12.0, 0, close_button),
+            None
+        );
+        assert_eq!(
+            preview_frame_click_action(BTN_MIDDLE, 100.0, 80.0, 180, close_button),
+            None
+        );
+    }
 }

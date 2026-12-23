@@ -2,11 +2,23 @@
 //!
 //! Detects which UI element the pointer is over and updates hover state.
 
-use crate::pointer::coordinates::map_coordinates;
 use crate::AppState;
+use crate::pointer::coordinates::map_coordinates;
 use smithay_client_toolkit::seat::pointer::PointerEvent;
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_surface::WlSurface;
+
+fn is_dock_hover_surface(
+    is_popup_surface: bool,
+    is_running_apps_grid_surface: bool,
+    is_date_time_surface: bool,
+    is_dashed_block_surface: bool,
+) -> bool {
+    !is_popup_surface
+        && !is_running_apps_grid_surface
+        && !is_date_time_surface
+        && !is_dashed_block_surface
+}
 
 /// Handles pointer motion, entry, and leave events.
 pub fn handle_motion_events(
@@ -33,6 +45,8 @@ pub fn handle_motion_events(
         let mut is_tray_bar_surface = false;
         let mut is_bottom_status_surface = false;
         let mut is_running_apps_grid_surface = false;
+        let mut is_dashed_block_surface = false;
+        let mut is_date_time_surface = false;
 
         // Single pass over docks to classify the event surface (#379).
         for dock in &state.docks {
@@ -120,6 +134,20 @@ pub fn handle_motion_events(
             {
                 is_running_apps_grid_surface = true;
             }
+            if dock
+                .dashed_block_surface
+                .as_ref()
+                .is_some_and(|block| block.surface.wl_surface() == &event.surface)
+            {
+                is_dashed_block_surface = true;
+            }
+            if dock
+                .date_time_block_surface
+                .as_ref()
+                .is_some_and(|block| block.surface.wl_surface() == &event.surface)
+            {
+                is_date_time_surface = true;
+            }
         }
 
         let is_popup_surface = is_context_menu_surface
@@ -133,7 +161,29 @@ pub fn handle_motion_events(
             || is_audio_player_surface
             || is_tray_bar_surface
             || is_bottom_status_surface;
-        let is_special_surface = is_popup_surface || is_running_apps_grid_surface;
+        let is_special_surface = !is_dock_hover_surface(
+            is_popup_surface,
+            is_running_apps_grid_surface,
+            is_date_time_surface,
+            is_dashed_block_surface,
+        );
+
+        if is_date_time_surface {
+            if state.interaction.pointer_inside {
+                state.interaction.pointer_inside = false;
+                layer_changed = true;
+            }
+            if state.interaction.hovered_icon.take().is_some() {
+                layer_changed = true;
+            }
+            if state.menu_state.pointer_inside_popup || state.window_list_state.pointer_inside_popup
+            {
+                layer_changed = true;
+            }
+            state.menu_state.pointer_inside_popup = false;
+            state.window_list_state.pointer_inside_popup = false;
+            continue;
+        }
 
         match event.kind {
             smithay_client_toolkit::seat::pointer::PointerEventKind::Leave { .. } => {
@@ -200,12 +250,18 @@ pub fn handle_motion_events(
                     state.window_list_state.pointer_inside_popup = true;
                 }
 
-                if is_running_apps_grid_surface {
+                if is_running_apps_grid_surface || is_dashed_block_surface {
                     state.menu_state.pointer_inside_popup = false;
                     state.window_list_state.pointer_inside_popup = false;
+                    if is_dashed_block_surface && state.interaction.pointer_inside {
+                        state.interaction.pointer_inside = false;
+                        layer_changed = true;
+                    }
                     if state.interaction.hovered_icon.take().is_some() {
                         layer_changed = true;
                     }
+                    // These independent surfaces use their own local coordinates;
+                    // do not pass them through the main dock's icon hit-testing.
                     continue;
                 }
 
@@ -322,4 +378,24 @@ pub fn handle_motion_events(
     }
 
     layer_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dock_hover_surface;
+
+    #[test]
+    fn date_time_surface_is_not_routed_to_dock_hover() {
+        assert!(!is_dock_hover_surface(false, false, true, false));
+    }
+
+    #[test]
+    fn dashed_status_block_is_not_routed_to_dock_hover() {
+        assert!(!is_dock_hover_surface(false, false, false, true));
+    }
+
+    #[test]
+    fn main_dock_surface_keeps_dock_hover_routing() {
+        assert!(is_dock_hover_surface(false, false, false, false));
+    }
 }
