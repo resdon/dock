@@ -45,16 +45,16 @@ run_detached() {
     fi
 }
 
-# Locate the desktop file belonging to this application. The launcher uses
-# this only for DBusActivatable entries: gtk-launch normally delegates those to
-# the session/systemd activation environment, which can re-introduce toolkit
-# scale overrides that were removed from this process.
+# Locate the desktop file by its desktop ID or StartupWMClass alias. For
+# DBusActivatable entries, launch a sanitized copy because gtk-launch can
+# delegate to the session/systemd activation environment and restore inherited
+# toolkit scale overrides.
 find_desktop_entry() {
     local desktop_id="$1"
     desktop_id="${desktop_id%.desktop}"
     local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
     local data_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-    local candidate base
+    local candidate base applications_dir
 
     candidate="$data_home/applications/$desktop_id.desktop"
     if [ -f "$candidate" ]; then
@@ -73,7 +73,48 @@ find_desktop_entry() {
         fi
     done
     IFS="$old_ifs"
+
+    # Pins can use a window's StartupWMClass rather than the desktop-file ID.
+    # Resolve that alias to the real entry ID before calling gtk-launch.
+    applications_dir="$data_home/applications"
+    for candidate in "$applications_dir"/*.desktop; do
+        [ -f "$candidate" ] || continue
+        if desktop_entry_matches_wm_class "$candidate" "$desktop_id"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+
+    old_ifs="$IFS"
+    IFS=:
+    for base in $data_dirs; do
+        applications_dir="$base/applications"
+        for candidate in "$applications_dir"/*.desktop; do
+            [ -f "$candidate" ] || continue
+            if desktop_entry_matches_wm_class "$candidate" "$desktop_id"; then
+                IFS="$old_ifs"
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+    IFS="$old_ifs"
     return 1
+}
+
+desktop_entry_matches_wm_class() {
+    awk -v wanted="$2" '
+        BEGIN { in_entry=0; found=0 }
+        /^\[Desktop Entry\][[:space:]]*$/ { in_entry=1; next }
+        /^\[/ { in_entry=0 }
+        in_entry && /^StartupWMClass[[:space:]]*=/ {
+            value=$0
+            sub(/^[^=]*=/, "", value)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+            if (tolower(value) == tolower(wanted)) found=1
+        }
+        END { exit !found }
+    ' "$1"
 }
 
 is_dbus_activatable_with_exec() {
@@ -149,33 +190,49 @@ if [[ "$APP_ID" =~ ^steam_(icon|app)_([0-9]+)$ ]]; then
     exit 0
 fi
 
-# 1. Try gtk-launch (gtk-launch supports passing files: gtk-launch <desktop-id> [files...])
-# Note: gtk-launch usually delegates spawning to D-Bus/systemd user services, but detaching
-# prevents gtk-launch itself from holding onto the parent shell's FDs.
-if command -v gtk-launch >/dev/null 2>&1; then
-    desktop_file="$(find_desktop_entry "$APP_ID" 2>/dev/null || true)"
-    if [ -n "$desktop_file" ] && is_dbus_activatable_with_exec "$desktop_file"; then
-        launch_dbus_entry_without_session_activation "$desktop_file" "$@"
+# 1. Resolve a desktop entry and launch it by its installed desktop-file ID.
+desktop_file="$(find_desktop_entry "$APP_ID" 2>/dev/null || true)"
+if [ -n "$desktop_file" ]; then
+    desktop_launch_id="${desktop_file##*/}"
+    desktop_launch_id="${desktop_launch_id%.desktop}"
+    if [ "${DOCK_LAUNCH_DEBUG:-0}" = "1" ]; then
+        printf '[DOCK-LAUNCH] resolved desktop entry app=%s path=%s desktop_id=%s\n' \
+            "$APP_ID" "$desktop_file" "$desktop_launch_id" >&2
+    fi
+
+    if command -v gtk-launch >/dev/null 2>&1; then
+        if is_dbus_activatable_with_exec "$desktop_file"; then
+            launch_dbus_entry_without_session_activation "$desktop_file" "$@"
+            exit $?
+        fi
+
+        run_detached gtk-launch "$desktop_launch_id" "$@"
         exit $?
     fi
-    run_detached gtk-launch "$APP_ID" "$@"
-    exit 0
+
+    if command -v gio >/dev/null 2>&1; then
+        run_detached gio launch "$desktop_file" "$@"
+        exit $?
+    fi
+
+    echo "Cannot launch $APP_ID: neither gtk-launch nor gio is available" >&2
+    exit 1
 fi
 
-# 2. Try as a direct command
+# 2. Try as a direct command when no desktop entry matches.
 if command -v "$APP_ID" >/dev/null 2>&1; then
     run_detached "$APP_ID" "$@"
-    exit 0
+    exit $?
 fi
 
-# 3. Try stripping prefixes (e.g., org.xfce.mousepad -> mousepad)
+# 3. Try stripping a reverse-DNS prefix (e.g. org.xfce.mousepad -> mousepad).
 if [[ "$APP_ID" == *.* ]]; then
     SHORT_NAME="${APP_ID##*.}"
     if command -v "$SHORT_NAME" >/dev/null 2>&1; then
         run_detached "$SHORT_NAME" "$@"
-        exit 0
+        exit $?
     fi
 fi
 
-echo "Failed to launch $APP_ID"
+echo "Failed to launch $APP_ID: no matching desktop entry or executable" >&2
 exit 1

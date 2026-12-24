@@ -66,9 +66,7 @@ pub fn draw_audio_player_bar(
     let (x, y) = player_position();
     let scale = dock.scale_factor.max(0.25);
     let pw = (PLAYER_WIDTH as f64 * scale).round().max(1.0) as i32;
-    let ph = (PLAYER_HEIGHT as f64 * scale)
-        .round()
-        .max(1.0) as i32;
+    let ph = (PLAYER_HEIGHT as f64 * scale).round().max(1.0) as i32;
     let expanded = dock.audio_player_expanded;
     let Some(bar) = dock.audio_player_bar.as_mut() else {
         tracing::warn!("Audio player bar not initialized");
@@ -99,7 +97,11 @@ pub fn draw_audio_player_bar(
     // Track info
     if let Some(ref title) = snapshot.media_title {
         let short = title.chars().take(20).collect::<String>()
-            + if title.chars().count() > 20 { "..." } else { "" };
+            + if title.chars().count() > 20 {
+                "..."
+            } else {
+                ""
+            };
         draw_commands.push(wgpu_api::DrawCommand::Text {
             position: wgpu_api::Point::new(8.0 * scale_f32, 16.0 * scale_f32),
             content: short,
@@ -115,7 +117,11 @@ pub fn draw_audio_player_bar(
     }
     if let Some(ref artist) = snapshot.media_artist {
         let short = artist.chars().take(20).collect::<String>()
-            + if artist.chars().count() > 20 { "..." } else { "" };
+            + if artist.chars().count() > 20 {
+                "..."
+            } else {
+                ""
+            };
         draw_commands.push(wgpu_api::DrawCommand::Text {
             position: wgpu_api::Point::new(8.0 * scale_f32, 30.0 * scale_f32),
             content: short,
@@ -134,14 +140,18 @@ pub fn draw_audio_player_bar(
     let gpu_success = if let Some(ref mut renderer) = gpu_context {
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             match dmabuf_pool.acquire_texture(
-                adapter, device, qh, dmabuf_state,
-                pw as u32, ph as u32,
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                pw as u32,
+                ph as u32,
             ) {
                 Ok((texture, export_info, slot_handle)) => {
-                    if renderer.render_to_texture(
-                        &texture, pw as u32, ph as u32,
-                        1.0, &draw_commands,
-                    ).is_err() {
+                    if renderer
+                        .render_to_texture(&texture, pw as u32, ph as u32, 1.0, &draw_commands)
+                        .is_err()
+                    {
                         false
                     } else {
                         match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -153,7 +163,9 @@ pub fn draw_audio_player_bar(
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {
-                                    Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                    Some((k, idx)) => {
+                                        dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                    }
                                     None => dmabuf_pool.set_fallback_buffer_id(
                                         wl_buffer.id(),
                                         (pw as u64) * (ph as u64) * 4,

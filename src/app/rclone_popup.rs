@@ -21,16 +21,21 @@ pub const RCLONE_POPUP_HEIGHT: i32 = 200;
 const BUTTON_SIZE: i32 = 28;
 const BUTTON_XS: [i32; 4] = [7, 41, 7, 41];
 
-fn widget_bar_position(dock_width: i32, tray_item_count: usize, _surface_height: i32) -> (i32, i32) {
+fn widget_bar_position(
+    dock_width: i32,
+    tray_item_count: usize,
+    _surface_height: i32,
+) -> (i32, i32) {
     let tray_box_width = 76;
     let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
     let y = (app_row_height - 72) / 2;
-    let tray_width = if tray_item_count == 0 { 0 } else { tray_box_width };
+    let tray_width = if tray_item_count == 0 {
+        0
+    } else {
+        tray_box_width
+    };
     (
-        dock_width.max(0)
-            + 8
-            + tray_width
-            + if tray_width > 0 { 8 } else { 0 },
+        dock_width.max(0) + 8 + tray_width + if tray_width > 0 { 8 } else { 0 },
         y,
     )
 }
@@ -182,7 +187,11 @@ pub fn draw_rclone_popup(
 
             // Mount name
             let name = mount.mount_point.chars().take(16).collect::<String>()
-                + if mount.mount_point.chars().count() > 16 { "..." } else { "" };
+                + if mount.mount_point.chars().count() > 16 {
+                    "..."
+                } else {
+                    ""
+                };
             draw_commands.push(wgpu_api::DrawCommand::Text {
                 position: wgpu_api::Point::new(8.0 * scale_f32, row_y),
                 content: name,
@@ -197,7 +206,11 @@ pub fn draw_rclone_popup(
             });
             // Source
             let source = mount.source.chars().take(10).collect::<String>()
-                + if mount.source.chars().count() > 10 { "..." } else { "" };
+                + if mount.source.chars().count() > 10 {
+                    "..."
+                } else {
+                    ""
+                };
             draw_commands.push(wgpu_api::DrawCommand::Text {
                 position: wgpu_api::Point::new(100.0 * scale_f32, row_y),
                 content: source,
@@ -217,14 +230,24 @@ pub fn draw_rclone_popup(
     let gpu_success = if let Some(ref mut renderer) = gpu_context {
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             match dmabuf_pool.acquire_texture(
-                adapter, device, qh, dmabuf_state,
-                phys_width as u32, phys_height as u32,
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                phys_width as u32,
+                phys_height as u32,
             ) {
                 Ok((texture, export_info, slot_handle)) => {
-                    if renderer.render_to_texture(
-                        &texture, phys_width as u32, phys_height as u32,
-                        1.0, &draw_commands,
-                    ).is_err() {
+                    if renderer
+                        .render_to_texture(
+                            &texture,
+                            phys_width as u32,
+                            phys_height as u32,
+                            1.0,
+                            &draw_commands,
+                        )
+                        .is_err()
+                    {
                         false
                     } else {
                         match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -236,13 +259,17 @@ pub fn draw_rclone_popup(
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {
-                                    Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                    Some((k, idx)) => {
+                                        dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                    }
                                     None => dmabuf_pool.set_fallback_buffer_id(
                                         wl_buffer.id(),
                                         (phys_width as u64) * (phys_height as u64) * 4,
                                     ),
                                 }
-                                popup.surface.set_buffer_scale(scale.round().max(1.0) as i32);
+                                popup
+                                    .surface
+                                    .set_buffer_scale(scale.round().max(1.0) as i32);
                                 popup.surface.attach(Some(&wl_buffer), 0, 0);
                                 popup.surface.damage_buffer(0, 0, phys_width, phys_height);
                                 let region = compositor_state.wl_compositor().create_region(qh, ());

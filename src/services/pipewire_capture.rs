@@ -297,8 +297,7 @@ impl FrameReadyNotifier {
             if read == std::mem::size_of::<u64>() as isize {
                 return true;
             }
-            if read < 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            if read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
             {
                 continue;
             }
@@ -315,8 +314,7 @@ fn should_process_pipewire_frame(
     popup_open && selected_node_id == u64::from(stream_node_id)
 }
 
-const PREVIEW_SNAPSHOT_REFRESH_INTERVAL: std::time::Duration =
-    std::time::Duration::from_secs(1);
+const PREVIEW_SNAPSHOT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn should_process_or_refresh_preview(
     is_selected: bool,
@@ -471,7 +469,8 @@ impl PipewireCaptureService {
         stream.shutdown.store(true, Ordering::Release);
 
         // Unblock the PipeWire main loop so it checks the flag immediately
-        if let Some(sender) = stream.mainloop_quit
+        if let Some(sender) = stream
+            .mainloop_quit
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
             .and_then(|mut g| g.take())
         {
@@ -481,7 +480,8 @@ impl PipewireCaptureService {
         // Drop the thread handle — the thread will exit on its own.
         // Do NOT join() here: blocking on thread exit from the event-handling
         // path can freeze the dock if the PipeWire thread is stuck.
-        if let Some(mut handle_lock) = stream.thread_handle
+        if let Some(mut handle_lock) = stream
+            .thread_handle
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
         {
             *handle_lock = None;
@@ -502,9 +502,7 @@ impl PipewireCaptureService {
     pub fn set_window_list_open(&self, open: bool) {
         let was_open = self.window_list_open.swap(open, Ordering::AcqRel);
         if was_open != open {
-            crate::diagnostics::pipewire_debug(format_args!(
-                "window-list popup open={open}"
-            ));
+            crate::diagnostics::pipewire_debug(format_args!("window-list popup open={open}"));
         }
         if !open {
             self.set_selected_node_id(None);
@@ -625,7 +623,8 @@ impl PipewireCaptureService {
     /// Clamps the value to the valid range [0.01, 1.0] to prevent
     /// division by zero or meaningless full-resolution captures.
     pub fn set_scale_factor(&self, factor: f32) {
-        if let Some(mut f) = self.scale_factor
+        if let Some(mut f) = self
+            .scale_factor
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
         {
             *f = factor.clamp(0.01, 1.0);
@@ -728,11 +727,13 @@ impl PipewireCaptureService {
         // Clear the stream's window_id field so Phase 1b can rebind it.
         // Do NOT shut down the stream — keeping it alive allows rebinding.
         if let Some(idx) = stream_idx {
-            if let Some(stream) = self.stream_frames
+            if let Some(stream) = self
+                .stream_frames
                 .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
                 .and_then(|frames| frames.get(idx).cloned())
             {
-                if let Some(mut wid_lock) = stream.window_id
+                if let Some(mut wid_lock) = stream
+                    .window_id
                     .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
                 {
                     *wid_lock = None;
@@ -740,18 +741,24 @@ impl PipewireCaptureService {
             }
         } else {
             // Not in bindings — scan streams by window_id field and clear
-            if let Some(frames) = self.stream_frames
+            if let Some(frames) = self
+                .stream_frames
                 .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
             {
                 for stream in frames.iter() {
-                    if let Some(wid) = stream.window_id
+                    if let Some(wid) = stream
+                        .window_id
                         .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
                         .map(|g| *g)
                         .flatten()
                     {
                         if wid == window_id {
-                            if let Some(mut wid_lock) = stream.window_id
-                                .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+                            if let Some(mut wid_lock) =
+                                stream
+                                    .window_id
+                                    .try_lock_for(std::time::Duration::from_millis(
+                                        Self::LOCK_TIMEOUT_MS,
+                                    ))
                             {
                                 *wid_lock = None;
                             }
@@ -978,7 +985,10 @@ impl PipewireCaptureService {
             Some(g) => *g,
             None => {
                 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
+                if COUNTER
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .is_multiple_of(120)
+                {
                     tracing::debug!("PipeWire active-row lock timed out");
                 }
                 return None;
@@ -1001,7 +1011,10 @@ impl PipewireCaptureService {
                 .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
             else {
                 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                if COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
+                if COUNTER
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .is_multiple_of(120)
+                {
                     tracing::debug!("PipeWire stream-list lock timed out");
                 }
                 return None;
@@ -1053,7 +1066,10 @@ impl PipewireCaptureService {
                 // waiting for the stream thread's mutex.
                 let current_gen = stream.generation.load(std::sync::atomic::Ordering::Acquire);
                 {
-                    let cache = match stream.cached_rgba.try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS)) {
+                    let cache = match stream
+                        .cached_rgba
+                        .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+                    {
                         Some(g) => g,
                         None => {
                             // Can't read cache — skip cache, convert directly
@@ -1061,7 +1077,16 @@ impl PipewireCaptureService {
                             return Some((out_w, out_h, Arc::from(rgba.as_slice())));
                         }
                     };
-                    if let Some((cached_gen, cached_src_w, cached_src_h, cached_scale, cached_out_w, cached_out_h, cached_rgba)) = cache.as_ref() {
+                    if let Some((
+                        cached_gen,
+                        cached_src_w,
+                        cached_src_h,
+                        cached_scale,
+                        cached_out_w,
+                        cached_out_h,
+                        cached_rgba,
+                    )) = cache.as_ref()
+                    {
                         // FIX (v1.5.5): Cache key includes source dimensions and scale factor
                         // so that downscaled frames still hit. Previously only source dimensions
                         // were checked, but output dimensions were stored, causing misses when
@@ -1081,7 +1106,10 @@ impl PipewireCaptureService {
                 // Cache miss or stale — convert and store the result
                 let (out_w, out_h, rgba) = convert_to_rgba(w, h, fmt, &bytes, scale);
                 let rgba_arc: Arc<[u8]> = Arc::from(rgba.as_slice());
-                if let Some(mut cache) = stream.cached_rgba.try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS)) {
+                if let Some(mut cache) = stream
+                    .cached_rgba
+                    .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+                {
                     // Store source dimensions, scale, and output dimensions separately
                     // so the cache key matches on lookup regardless of downscaling
                     cache.replace((current_gen, w, h, scale, out_w, out_h, rgba_arc.clone()));
@@ -1111,9 +1139,7 @@ impl PipewireCaptureService {
     /// # Returns
     /// `(width, height, raw_bgrx_bytes)` — the original frame dimensions and
     /// the raw pixel data ready for direct GPU upload.
-    pub fn get_active_frame_bgfx(
-        &self,
-    ) -> Option<(u32, u32, Arc<[u8]>)> {
+    pub fn get_active_frame_bgfx(&self) -> Option<(u32, u32, Arc<[u8]>)> {
         let _cpu_scope = crate::services::cpu_profiler::scope(
             crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
         );
@@ -1147,9 +1173,7 @@ impl PipewireCaptureService {
                 // Only BGRx and BGRA can be uploaded directly as Bgra8UnormSrgb
                 match fmt {
                     pw::spa::param::video::VideoFormat::BGRx
-                    | pw::spa::param::video::VideoFormat::BGRA => {
-                        Some((w, h, bytes))
-                    }
+                    | pw::spa::param::video::VideoFormat::BGRA => Some((w, h, bytes)),
                     // For other formats (RGBA, RGB), fall back to conversion
                     _ => None,
                 }
@@ -1187,15 +1211,11 @@ impl PipewireCaptureService {
         let frame_data = stream.frame.try_lock().and_then(|guard| (*guard).clone());
 
         match frame_data {
-            Some((w, h, fmt, bytes)) => {
-                match fmt {
-                    pw::spa::param::video::VideoFormat::BGRx
-                    | pw::spa::param::video::VideoFormat::BGRA => {
-                        Some((w, h, bytes))
-                    }
-                    _ => None,
-                }
-            }
+            Some((w, h, fmt, bytes)) => match fmt {
+                pw::spa::param::video::VideoFormat::BGRx
+                | pw::spa::param::video::VideoFormat::BGRA => Some((w, h, bytes)),
+                _ => None,
+            },
             None => None,
         }
     }
@@ -1276,7 +1296,16 @@ impl PipewireCaptureService {
                             return Some((out_w, out_h, Arc::from(rgba.as_slice())));
                         }
                     };
-                    if let Some((cached_gen, cached_src_w, cached_src_h, cached_scale, cached_out_w, cached_out_h, cached_rgba)) = cache.as_ref() {
+                    if let Some((
+                        cached_gen,
+                        cached_src_w,
+                        cached_src_h,
+                        cached_scale,
+                        cached_out_w,
+                        cached_out_h,
+                        cached_rgba,
+                    )) = cache.as_ref()
+                    {
                         if *cached_gen == current_gen
                             && *cached_src_w == w
                             && *cached_src_h == h
@@ -1408,7 +1437,11 @@ impl PipewireCaptureService {
         if idx >= frames.len() {
             return None;
         }
-        Some(frames[idx].generation.load(std::sync::atomic::Ordering::Acquire))
+        Some(
+            frames[idx]
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 
     /// Get the stable PipeWire node ID for a stream index.
@@ -1552,7 +1585,13 @@ impl PipewireCaptureService {
     ///
     /// Uses a timeout lock so the draw thread never freezes if the monitor task
     /// holds the lock for an extended period.
-    pub fn find_stream_by_title(&self, title: &str, exclude: &[usize], window_id: Option<u32>, app_id: &Option<String>) -> Option<usize> {
+    pub fn find_stream_by_title(
+        &self,
+        title: &str,
+        exclude: &[usize],
+        window_id: Option<u32>,
+        app_id: &Option<String>,
+    ) -> Option<usize> {
         if title.is_empty() {
             return None;
         }
@@ -1574,7 +1613,8 @@ impl PipewireCaptureService {
         // just closed and reopened with a new ID. Allow title matching to
         // use such streams so thumbnails reappear for reopened windows.
         let should_skip_bound = |stream: &StreamFrameData, window_id: Option<u32>| -> bool {
-            let stream_wid = stream.window_id
+            let stream_wid = stream
+                .window_id
                 .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
                 .map(|g| *g)
                 .flatten();
@@ -1769,22 +1809,30 @@ pub async fn init_capture_service(
     pw::init();
 
     // Get the saved restore token to bypass the portal dialog
-    let restore_token = service.restore_token
+    let restore_token = service
+        .restore_token
         .try_lock_for(std::time::Duration::from_millis(50))
         .map(|g| g.clone())
         .unwrap_or_default();
     // Capture all windows
-    let (results, new_restore_token) =
-        match capture_windows_range(connection, desktop, 0, max_windows, restore_token.clone(), None)
-            .await
-        {
-            Ok(r) => r,
-            Err(_e) => (Vec::new(), None),
-        };
+    let (results, new_restore_token) = match capture_windows_range(
+        connection,
+        desktop,
+        0,
+        max_windows,
+        restore_token.clone(),
+        None,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_e) => (Vec::new(), None),
+    };
 
     // Update the in-memory restore token from the portal response
     if let Some(ref token) = new_restore_token {
-        if let Some(mut saved_token) = service.restore_token
+        if let Some(mut saved_token) = service
+            .restore_token
             .try_lock_for(std::time::Duration::from_millis(50))
         {
             *saved_token = Some(token.clone());
@@ -1793,7 +1841,8 @@ pub async fn init_capture_service(
 
     if results.is_empty() {
         // If capture failed, clear the stale restore token
-        if let Some(mut token) = service.restore_token
+        if let Some(mut token) = service
+            .restore_token
             .try_lock_for(std::time::Duration::from_millis(50))
         {
             *token = None;
@@ -1810,7 +1859,8 @@ pub async fn init_capture_service(
     let count = results.len();
 
     // Update capture state
-    if let Some(mut state) = service.capture_state
+    if let Some(mut state) = service
+        .capture_state
         .try_lock_for(std::time::Duration::from_millis(50))
     {
         state.pw_fds = pw_fds;
@@ -1845,7 +1895,8 @@ pub async fn init_capture_service(
         // before this index in the chooser file, then pick the corresponding unbound ID.
         let window_id = {
             // Release window_ids before bindings to avoid lock ordering issues
-            let ids = service.window_ids
+            let ids = service
+                .window_ids
                 .try_lock_for(std::time::Duration::from_millis(50))
                 .map(|map| {
                     let clean_title = PipewireCaptureService::strip_portal_hash(&title);
@@ -1853,7 +1904,8 @@ pub async fn init_capture_service(
                 })
                 .flatten();
             let matched_ids = ids.as_ref().and_then(|v| {
-                let bindings = service.bindings
+                let bindings = service
+                    .bindings
                     .try_lock_for(std::time::Duration::from_millis(50))?;
                 if v.len() <= 1 {
                     // Only one window with this title — pick it directly
@@ -1863,8 +1915,7 @@ pub async fn init_capture_service(
                     // Count how many streams with this title (hash-stripped) appear
                     // before this index in the chooser file. That count tells us which
                     // unbound ID to pick from the sorted window_ids vec.
-                    let clean_title_for_count =
-                        PipewireCaptureService::strip_portal_hash(&title);
+                    let clean_title_for_count = PipewireCaptureService::strip_portal_hash(&title);
                     let mut same_title_count_before = 0;
                     for ci in 0..idx {
                         if let Some(chooser_title) = chooser_titles.get(ci) {
@@ -1902,7 +1953,8 @@ pub async fn init_capture_service(
             node_id,
         });
 
-        if let Some(mut frames) = service.stream_frames
+        if let Some(mut frames) = service
+            .stream_frames
             .try_lock_for(std::time::Duration::from_millis(50))
         {
             if idx < frames.len() {
@@ -1932,7 +1984,8 @@ pub async fn init_capture_service(
             service.frame_ready_notifier.clone(),
             preferred_size,
         );
-        if let Some(mut g) = stream_data.thread_handle
+        if let Some(mut g) = stream_data
+            .thread_handle
             .try_lock_for(std::time::Duration::from_millis(50))
         {
             *g = Some(handle);
@@ -2278,10 +2331,8 @@ async fn start_capture(
                                             if key_str == "size" {
                                                 stream_size = parse_portal_stream_size(v);
                                             }
-                                            stream_props.insert(
-                                                key_str.to_string(),
-                                                format!("{}", v),
-                                            );
+                                            stream_props
+                                                .insert(key_str.to_string(), format!("{}", v));
                                         }
                                     }
                                 }
@@ -2290,8 +2341,7 @@ async fn start_capture(
                                         if let Variant::Structure(entry_tup) = entry {
                                             let mut entry_key = String::new();
                                             let mut entry_val = String::new();
-                                            for (j, f) in entry_tup.fields().iter().enumerate()
-                                            {
+                                            for (j, f) in entry_tup.fields().iter().enumerate() {
                                                 match f {
                                                     Variant::Str(s) if j == 0 => {
                                                         entry_key = s.to_string();
@@ -2348,9 +2398,7 @@ fn parse_portal_stream_size(value: &Variant<'_>) -> Option<(u32, u32)> {
 }
 
 fn preferred_capture_size(size: Option<(u32, u32)>) -> (u32, u32) {
-    size.filter(|(width, height)| {
-        (1..=7680).contains(width) && (1..=4320).contains(height)
-    })
+    size.filter(|(width, height)| (1..=7680).contains(width) && (1..=4320).contains(height))
         .unwrap_or((1920, 1080))
 }
 
@@ -2535,9 +2583,7 @@ async fn capture_windows_range(
                     .clone()
             });
             match fd.try_clone() {
-                Ok(cloned_fd) => {
-                    results.push((cloned_fd, *node_id, title, *preferred_size))
-                }
+                Ok(cloned_fd) => results.push((cloned_fd, *node_id, title, *preferred_size)),
                 Err(e) => {
                     tracing::warn!("Failed to clone PipeWire FD for node {}: {}", node_id, e);
                 }
@@ -3117,8 +3163,11 @@ pub async fn start_monitor_inner(
     let service_window_list_open = service.window_list_open.clone();
     let service_selected_node_id = service.selected_stream_node_id.clone();
     let service_frame_ready_notifier = service.frame_ready_notifier.clone();
-    let initial_count = service.capture_state
-        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+    let initial_count = service
+        .capture_state
+        .try_lock_for(std::time::Duration::from_millis(
+            PipewireCaptureService::LOCK_TIMEOUT_MS,
+        ))
         .map(|s| s.count)
         .unwrap_or(0);
 
@@ -3132,15 +3181,24 @@ pub async fn start_monitor_inner(
         let has_unbound_windows = {
             // Use if let instead of let...else to avoid divergence requirement.
             // If locks are contended, default to true (shorter interval) to be safe.
-            if let Some(window_ids_map) = service.window_ids
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            if let Some(window_ids_map) =
+                service
+                    .window_ids
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
             {
-                if let Some(bindings) = service.bindings
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                if let Some(bindings) =
+                    service
+                        .bindings
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
                 {
                     let bound_ids: HashSet<u32> = bindings.keys().copied().collect();
                     drop(bindings);
-                    window_ids_map.values()
+                    window_ids_map
+                        .values()
                         .flatten()
                         .any(|id| !bound_ids.contains(id))
                 } else {
@@ -3165,15 +3223,13 @@ pub async fn start_monitor_inner(
             // First iteration uses 1-second timeout to handle pre-existing windows.
             // When unbound windows exist, use 3-second interval for faster retries.
             // Otherwise, use 10-second interval to reduce CPU usage.
-            let periodic_delay = tokio::time::sleep(
-                if first_iter {
-                    std::time::Duration::from_secs(1)
-                } else if has_unbound_windows {
-                    std::time::Duration::from_secs(3)
-                } else {
-                    std::time::Duration::from_secs(10)
-                }
-            );
+            let periodic_delay = tokio::time::sleep(if first_iter {
+                std::time::Duration::from_secs(1)
+            } else if has_unbound_windows {
+                std::time::Duration::from_secs(3)
+            } else {
+                std::time::Duration::from_secs(10)
+            });
             tokio::pin!(periodic_delay);
             first_iter = false;
             tokio::select! {
@@ -3196,8 +3252,12 @@ pub async fn start_monitor_inner(
                     Err(_) => return,
                 };
                 let portal_restore_token = {
-                    let Some(token) = service.restore_token
-                        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                    let Some(token) =
+                        service
+                            .restore_token
+                            .try_lock_for(std::time::Duration::from_millis(
+                                PipewireCaptureService::LOCK_TIMEOUT_MS,
+                            ))
                     else {
                         return;
                     };
@@ -3265,9 +3325,10 @@ pub async fn start_monitor_inner(
         // Minimize lock hold time: extract only what we need, then release locks.
         {
             // Quick snapshot of stream titles and count
-            let (stream_count, stream_titles): (usize, Vec<String>) = if let Some(frames) = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-            {
+            let (stream_count, stream_titles): (usize, Vec<String>) = if let Some(frames) =
+                service_frames.try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                )) {
                 let titles: Vec<String> = frames.iter().map(|s| s.title.clone()).collect();
                 (frames.len(), titles)
             } else {
@@ -3297,9 +3358,9 @@ pub async fn start_monitor_inner(
                 };
 
                 if counts_match {
-                    if let Some(mut state) = service_state
-                        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                    {
+                    if let Some(mut state) = service_state.try_lock_for(
+                        std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
+                    ) {
                         state.titles = chooser_titles.clone();
                         state.count = stream_count;
                     }
@@ -3317,16 +3378,22 @@ pub async fn start_monitor_inner(
         // After removal, we'll remap active_row to the new index of this window.
         //
         // Minimize lock hold time: extract data quickly, release locks, then compute.
-        let (active_window_id_before_removal, stream_count_before) = if let Some(frames) = service_frames
-            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-        {
-            let row = service.active_row
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+        let (active_window_id_before_removal, stream_count_before) = if let Some(frames) =
+            service_frames.try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            )) {
+            let row = service
+                .active_row
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
                 .map(|g| *g)
                 .unwrap_or(0);
             let wid = frames.get(row).and_then(|s| {
                 s.window_id
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
                     .and_then(|g| *g)
             });
             (wid, frames.len())
@@ -3338,16 +3405,19 @@ pub async fn start_monitor_inner(
         // If we can't get the lock, skip this entire monitor cycle rather than
         // proceeding with an empty valid_window_ids set, which would cause ALL
         // streams to be marked as stale and removed.
-        let valid_window_ids: HashSet<u32> = match service.window_ids
-            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-        {
-            Some(m) => m.values().flatten().copied().collect(),
-            None => {
-                // Can't determine valid window IDs — skip this cycle entirely.
-                // Proceeding with an empty set would remove all streams.
-                continue;
-            }
-        };
+        let valid_window_ids: HashSet<u32> =
+            match service
+                .window_ids
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                )) {
+                Some(m) => m.values().flatten().copied().collect(),
+                None => {
+                    // Can't determine valid window IDs — skip this cycle entirely.
+                    // Proceeding with an empty set would remove all streams.
+                    continue;
+                }
+            };
 
         // Count how many times each portal title appears (hash-stripped)
         let mut portal_counts: std::collections::HashMap<String, usize> =
@@ -3359,16 +3429,19 @@ pub async fn start_monitor_inner(
 
         // Phase 1: Remove stale streams
         // First, collect which indices to remove, then remove them in one pass.
-        let indices_to_remove: Vec<usize> = if let Some(frames) = service_frames
-            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-        {
+        let indices_to_remove: Vec<usize> = if let Some(frames) = service_frames.try_lock_for(
+            std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
+        ) {
             let mut to_remove = Vec::new();
 
             // First pass: mark streams whose window_id is no longer valid
             let mut bound_kept: std::collections::HashSet<usize> = std::collections::HashSet::new();
             for (i, stream) in frames.iter().enumerate() {
-                let wid = stream.window_id
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                let wid = stream
+                    .window_id
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
                     .map(|g| *g)
                     .flatten();
                 if let Some(wid_val) = wid {
@@ -3398,8 +3471,7 @@ pub async fn start_monitor_inner(
                 if bound_kept.contains(&i) {
                     continue;
                 }
-                let clean_title =
-                    PipewireCaptureService::strip_portal_hash(&stream.title);
+                let clean_title = PipewireCaptureService::strip_portal_hash(&stream.title);
                 let max_keep = *portal_counts.get(&clean_title).unwrap_or(&0);
                 // If the title is not in the chooser file at all, this stream is stale.
                 // The window it captured has closed and no new window has that title.
@@ -3426,7 +3498,9 @@ pub async fn start_monitor_inner(
             // the stream data references before acquiring the write lock so we
             // can shut down threads without holding the stream_frames lock.
             let streams_to_shutdown: Vec<Arc<StreamFrameData>> = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
                 .map(|frames| {
                     indices_to_remove
                         .iter()
@@ -3441,9 +3515,9 @@ pub async fn start_monitor_inner(
             }
 
             // Now remove the stream entries from the vector
-            if let Some(mut frames) = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-            {
+            if let Some(mut frames) = service_frames.try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            )) {
                 // Remove in reverse order to preserve indices
                 for idx in indices_to_remove.iter().rev() {
                     if *idx < frames.len() {
@@ -3459,20 +3533,27 @@ pub async fn start_monitor_inner(
         // This runs regardless of whether streams were removed, because a stream
         // with a stale window_id might survive Phase 1 (title matches the chooser).
         {
-            let Some(frames) = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-            else {
+            let Some(frames) = service_frames.try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            )) else {
                 continue;
             };
             for stream in frames.iter() {
-                let wid = stream.window_id
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                let wid = stream
+                    .window_id
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
                     .map(|g| *g)
                     .flatten();
                 if let Some(wid_val) = wid {
                     if !valid_window_ids.contains(&wid_val) {
-                        if let Some(mut window_id_lock) = stream.window_id
-                            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                        if let Some(mut window_id_lock) =
+                            stream
+                                .window_id
+                                .try_lock_for(std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ))
                         {
                             *window_id_lock = None;
                         }
@@ -3483,20 +3564,27 @@ pub async fn start_monitor_inner(
 
         // Rebuild bindings from retained streams (always, not just after removals)
         {
-            let Some(mut bindings) = service.bindings
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            let Some(mut bindings) =
+                service
+                    .bindings
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
             else {
                 continue;
             };
-            let Some(frames) = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-            else {
+            let Some(frames) = service_frames.try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            )) else {
                 continue;
             };
             bindings.clear();
             for (i, stream) in frames.iter().enumerate() {
-                let sid = stream.window_id
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                let sid = stream
+                    .window_id
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
                     .map(|g| *g)
                     .flatten();
                 if let Some(sid_val) = sid {
@@ -3507,13 +3595,20 @@ pub async fn start_monitor_inner(
 
         // Phase 1b: For retained streams without a window_id, try to bind them now.
         {
-            let Some(window_ids_map) = service.window_ids
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            let Some(window_ids_map) =
+                service
+                    .window_ids
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
             else {
                 continue;
             };
-            let Some(bindings) = service.bindings
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            let Some(bindings) = service
+                .bindings
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
             else {
                 continue;
             };
@@ -3522,14 +3617,19 @@ pub async fn start_monitor_inner(
 
             // Collect unbound streams info
             let unbound_streams: Vec<(usize, String)> = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
                 .map(|frames| {
                     frames
                         .iter()
                         .enumerate()
                         .filter_map(|(i, stream)| {
-                            let current_id = stream.window_id
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                            let current_id = stream
+                                .window_id
+                                .try_lock_for(std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ))
                                 .map(|g| *g);
                             if current_id.flatten().is_none() {
                                 Some((i, stream.title.clone()))
@@ -3548,13 +3648,21 @@ pub async fn start_monitor_inner(
             for (i, title) in &unbound_streams {
                 let clean_title = PipewireCaptureService::strip_portal_hash(title);
                 let normalized = PipewireCaptureService::normalize_title(&clean_title);
-                let Some(window_ids_map) = service.window_ids
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                let Some(window_ids_map) =
+                    service
+                        .window_ids
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
                 else {
                     continue;
                 };
-                let Some(bindings) = service.bindings
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                let Some(bindings) =
+                    service
+                        .bindings
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
                 else {
                     continue;
                 };
@@ -3603,7 +3711,8 @@ pub async fn start_monitor_inner(
                             if let Some(chooser_title) = chooser_titles.get(ci) {
                                 let chooser_clean =
                                     PipewireCaptureService::strip_portal_hash(chooser_title);
-                                let chooser_norm = PipewireCaptureService::normalize_title(&chooser_clean);
+                                let chooser_norm =
+                                    PipewireCaptureService::normalize_title(&chooser_clean);
                                 if chooser_norm == normalized {
                                     same_title_count_before += 1;
                                 }
@@ -3615,14 +3724,20 @@ pub async fn start_monitor_inner(
                             .copied()
                     };
                     if let Some(id) = id_to_use {
-                        let Some(frames) = service_frames
-                            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                        let Some(frames) =
+                            service_frames.try_lock_for(std::time::Duration::from_millis(
+                                PipewireCaptureService::LOCK_TIMEOUT_MS,
+                            ))
                         else {
                             continue;
                         };
                         if let Some(stream) = frames.get(*i) {
-                            if let Some(mut wid_lock) = stream.window_id
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                            if let Some(mut wid_lock) =
+                                stream
+                                    .window_id
+                                    .try_lock_for(std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ))
                             {
                                 *wid_lock = Some(id);
                             }
@@ -3645,7 +3760,9 @@ pub async fn start_monitor_inner(
         // Remap active_row after Phase 1 removal: if the previously active window
         // still has a stream, point active_row to its new index.
         let stream_count_after = service_frames
-            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            .try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            ))
             .map(|f| f.len())
             .unwrap_or(0);
         let streams_removed = stream_count_before > stream_count_after;
@@ -3662,13 +3779,17 @@ pub async fn start_monitor_inner(
         }
         // Always clamp active_row to the valid range after removal
         {
-            let Some(frames) = service_frames
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-            else {
+            let Some(frames) = service_frames.try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            )) else {
                 continue;
             };
-            if let Some(mut row) = service.active_row
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            if let Some(mut row) =
+                service
+                    .active_row
+                    .try_lock_for(std::time::Duration::from_millis(
+                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                    ))
             {
                 if frames.is_empty() {
                     *row = 0;
@@ -3680,7 +3801,9 @@ pub async fn start_monitor_inner(
 
         // Re-read existing titles after removal (collect before any .await)
         let existing_titles: Vec<String> = service_frames
-            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            .try_lock_for(std::time::Duration::from_millis(
+                PipewireCaptureService::LOCK_TIMEOUT_MS,
+            ))
             .map(|frames| frames.iter().map(|f| f.title.clone()).collect())
             .unwrap_or_default();
         let current_stream_count = existing_titles.len();
@@ -3734,9 +3857,9 @@ pub async fn start_monitor_inner(
         if to_capture.is_empty() {
             // Update titles in capture state even if nothing changed structurally
             {
-                if let Some(mut state) = service_state
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                {
+                if let Some(mut state) = service_state.try_lock_for(
+                    std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
+                ) {
                     state.titles = chooser_titles.clone();
                     state.count = current_stream_count;
                 }
@@ -3750,66 +3873,86 @@ pub async fn start_monitor_inner(
             // skip Phase 2 capture this cycle. Phase 3 will still run below
             // to retry unbound windows. This prevents the monitor task from
             // dying on lock contention.
-            let current_restore_token = service.restore_token
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            let current_restore_token = service
+                .restore_token
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
                 .and_then(|g| g.clone());
             if let Some(current_restore_token) = current_restore_token {
                 for (_idx, portal_idx) in to_capture.into_iter().enumerate() {
-                if let Ok((new_streams, _new_token)) = capture_windows_range(
-                    &connection,
-                    &desktop,
-                    portal_idx,
-                    portal_idx + 1,
-                    Some(current_restore_token.clone()),
-                    Some(chooser_titles.len()),
-                )
-                .await {
-                    for (fd, node_id, captured_title, preferred_size) in new_streams {
-                        // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
-                        // constructing stream_data, so we can do index lookup + insertion
-                        // under a single lock. If insertion fails, skip the stream entirely
-                        // rather than binding or spawning a thread for a non-existent stream.
-                        let window_id = {
-                            let map = service.window_ids
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS));
-                            let bindings = service.bindings
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS));
+                    if let Ok((new_streams, _new_token)) = capture_windows_range(
+                        &connection,
+                        &desktop,
+                        portal_idx,
+                        portal_idx + 1,
+                        Some(current_restore_token.clone()),
+                        Some(chooser_titles.len()),
+                    )
+                    .await
+                    {
+                        for (fd, node_id, captured_title, preferred_size) in new_streams {
+                            // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
+                            // constructing stream_data, so we can do index lookup + insertion
+                            // under a single lock. If insertion fails, skip the stream entirely
+                            // rather than binding or spawning a thread for a non-existent stream.
+                            let window_id = {
+                                let map = service.window_ids.try_lock_for(
+                                    std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ),
+                                );
+                                let bindings = service.bindings.try_lock_for(
+                                    std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ),
+                                );
 
-                            match (map, bindings) {
-                                (Some(map), Some(bindings)) => {
-                                    let bound_ids: std::collections::HashSet<u32> = bindings.keys().copied().collect();
-                                    drop(bindings);
+                                match (map, bindings) {
+                                    (Some(map), Some(bindings)) => {
+                                        let bound_ids: std::collections::HashSet<u32> =
+                                            bindings.keys().copied().collect();
+                                        drop(bindings);
 
-                                    let clean_title = PipewireCaptureService::strip_portal_hash(&captured_title);
-                                    let normalized = PipewireCaptureService::normalize_title(&clean_title);
+                                        let clean_title = PipewireCaptureService::strip_portal_hash(
+                                            &captured_title,
+                                        );
+                                        let normalized =
+                                            PipewireCaptureService::normalize_title(&clean_title);
 
-                                    // Try exact match first
-                                    let matched_ids: Option<Vec<u32>> = {
-                                        if let Some(ids) = map.get(&clean_title) {
-                                            Some(ids.clone())
-                                        } else if let Some(ids) = map.get(&normalized) {
-                                            Some(ids.clone())
-                                        } else {
-                                            // Fuzzy: try startswith against each key
-                                            let mut found = None;
-                                            for (map_key, ids) in map.iter() {
-                                                let map_clean = PipewireCaptureService::strip_portal_hash(map_key);
-                                                let map_norm = PipewireCaptureService::normalize_title(&map_clean);
-                                                let map_lower = map_norm.to_lowercase();
-                                                let title_lower = normalized.to_lowercase();
-                                                if map_lower == title_lower
-                                                    || map_lower.starts_with(&title_lower)
-                                                    || title_lower.starts_with(&map_lower)
-                                                {
-                                                    found = Some(ids.clone());
-                                                    break;
+                                        // Try exact match first
+                                        let matched_ids: Option<Vec<u32>> = {
+                                            if let Some(ids) = map.get(&clean_title) {
+                                                Some(ids.clone())
+                                            } else if let Some(ids) = map.get(&normalized) {
+                                                Some(ids.clone())
+                                            } else {
+                                                // Fuzzy: try startswith against each key
+                                                let mut found = None;
+                                                for (map_key, ids) in map.iter() {
+                                                    let map_clean =
+                                                        PipewireCaptureService::strip_portal_hash(
+                                                            map_key,
+                                                        );
+                                                    let map_norm =
+                                                        PipewireCaptureService::normalize_title(
+                                                            &map_clean,
+                                                        );
+                                                    let map_lower = map_norm.to_lowercase();
+                                                    let title_lower = normalized.to_lowercase();
+                                                    if map_lower == title_lower
+                                                        || map_lower.starts_with(&title_lower)
+                                                        || title_lower.starts_with(&map_lower)
+                                                    {
+                                                        found = Some(ids.clone());
+                                                        break;
+                                                    }
                                                 }
+                                                found
                                             }
-                                            found
-                                        }
-                                    };
+                                        };
 
-                                    matched_ids.and_then(|ids| {
+                                        matched_ids.and_then(|ids| {
                                         if ids.len() <= 1 {
                                             ids.iter().find(|id| !bound_ids.contains(id)).copied()
                                         } else {
@@ -3842,81 +3985,87 @@ pub async fn start_monitor_inner(
                                                 .copied()
                                         }
                                     })
+                                    }
+                                    _ => None,
                                 }
-                                _ => None,
-                            }
-                        };
-
-                        let (quit_tx, quit_rx) = std::sync::mpsc::channel();
-                        let stream_data = Arc::new(StreamFrameData {
-                            frame: Arc::new(Mutex::new(None)),
-                            preview_snapshot: Arc::new(Mutex::new(None)),
-                            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                            cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
-                            format_info: Arc::new(Mutex::new(None)),
-                            ready: Arc::new(AtomicBool::new(false)),
-                            title: captured_title.clone(),
-                            window_id: Arc::new(Mutex::new(window_id)),
-                            app_id: None,
-                            shutdown: Arc::new(AtomicBool::new(false)),
-                            thread_handle: Arc::new(Mutex::new(None)),
-                            mainloop_quit: Arc::new(Mutex::new(Some(quit_tx))),
-                            node_id,
-                        });
-
-                        // P1 FIX (atomic): Calculate index and insert under a single lock.
-                        // If the lock fails, skip this stream entirely — don't bind or spawn.
-                        let stream_idx = {
-                            let Some(mut frames) = service_frames
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                            else {
-                                // Can't acquire lock — skip this stream to avoid
-                                // binding or spawning a thread for an unregistered stream.
-                                drop(quit_rx);
-                                continue;
                             };
-                            let idx = frames.len();
-                            frames.push(stream_data.clone());
-                            idx
-                        };
 
-                        // Bind the new stream to the window in the persistent registry
-                        if let Some(wid) = window_id {
-                            service.bind_window_to_stream(wid, stream_idx, &captured_title);
-                        }
+                            let (quit_tx, quit_rx) = std::sync::mpsc::channel();
+                            let stream_data = Arc::new(StreamFrameData {
+                                frame: Arc::new(Mutex::new(None)),
+                                preview_snapshot: Arc::new(Mutex::new(None)),
+                                last_captured_dimensions: Arc::new(
+                                    std::sync::atomic::AtomicU64::new(0),
+                                ),
+                                generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                                cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
+                                format_info: Arc::new(Mutex::new(None)),
+                                ready: Arc::new(AtomicBool::new(false)),
+                                title: captured_title.clone(),
+                                window_id: Arc::new(Mutex::new(window_id)),
+                                app_id: None,
+                                shutdown: Arc::new(AtomicBool::new(false)),
+                                thread_handle: Arc::new(Mutex::new(None)),
+                                mainloop_quit: Arc::new(Mutex::new(Some(quit_tx))),
+                                node_id,
+                            });
 
-                        // FIX (v1.5.5): Pass visibility info for streams spawned by the monitor.
-                        let vis = StreamVisibility {
-                            window_list_open: service_window_list_open.clone(),
-                            selected_node_id: service_selected_node_id.clone(),
-                        };
-                        let handle = spawn_stream_thread(
-                            fd,
-                            node_id,
-                            stream_idx,
-                            stream_data.clone(),
-                            vis,
-                            service_frame_ready_notifier.clone(),
-                            preferred_size,
-                        );
-                        if let Some(mut th) = stream_data.thread_handle
-                            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                        {
-                            *th = Some(handle);
+                            // P1 FIX (atomic): Calculate index and insert under a single lock.
+                            // If the lock fails, skip this stream entirely — don't bind or spawn.
+                            let stream_idx = {
+                                let Some(mut frames) =
+                                    service_frames.try_lock_for(std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ))
+                                else {
+                                    // Can't acquire lock — skip this stream to avoid
+                                    // binding or spawning a thread for an unregistered stream.
+                                    drop(quit_rx);
+                                    continue;
+                                };
+                                let idx = frames.len();
+                                frames.push(stream_data.clone());
+                                idx
+                            };
+
+                            // Bind the new stream to the window in the persistent registry
+                            if let Some(wid) = window_id {
+                                service.bind_window_to_stream(wid, stream_idx, &captured_title);
+                            }
+
+                            // FIX (v1.5.5): Pass visibility info for streams spawned by the monitor.
+                            let vis = StreamVisibility {
+                                window_list_open: service_window_list_open.clone(),
+                                selected_node_id: service_selected_node_id.clone(),
+                            };
+                            let handle = spawn_stream_thread(
+                                fd,
+                                node_id,
+                                stream_idx,
+                                stream_data.clone(),
+                                vis,
+                                service_frame_ready_notifier.clone(),
+                                preferred_size,
+                            );
+                            if let Some(mut th) = stream_data.thread_handle.try_lock_for(
+                                std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ),
+                            ) {
+                                *th = Some(handle);
+                            }
+                            drop(quit_rx); // Receiver not needed outside the thread
+                            added_count += 1;
                         }
-                        drop(quit_rx); // Receiver not needed outside the thread
-                        added_count += 1;
                     }
                 }
-            }
             }
 
             // Update capture state
             {
-                if let Some(mut state) = service_state
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                {
+                if let Some(mut state) = service_state.try_lock_for(
+                    std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
+                ) {
                     state.count = current_stream_count + added_count;
                     state.titles = chooser_titles.clone();
                 }
@@ -3933,11 +4082,17 @@ pub async fn start_monitor_inner(
         // that still have no PipeWire stream.
         {
             // Find windows tracked by foreign_toplevel that have no stream binding
-            let mut unbound_window_ids: Vec<u32> = service.window_ids
-                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+            let mut unbound_window_ids: Vec<u32> = service
+                .window_ids
+                .try_lock_for(std::time::Duration::from_millis(
+                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                ))
                 .and_then(|window_ids_map| {
-                    service.bindings
-                        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                    service
+                        .bindings
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
                         .map(|bindings| {
                             let bound_ids: HashSet<u32> = bindings.keys().copied().collect();
                             window_ids_map
@@ -3963,293 +4118,329 @@ pub async fn start_monitor_inner(
                 // portal session but not the next. More retries increase the chance of
                 // catching the window when it's listed.
                 for retry in 0..5 {
-                if unbound_window_ids.is_empty() {
-                    break;
-                }
+                    if unbound_window_ids.is_empty() {
+                        break;
+                    }
 
-                // Small delay before retry to let the portal register new windows
-                tokio::time::sleep(std::time::Duration::from_millis(100 * (retry as u64 + 1))).await;
+                    // Small delay before retry to let the portal register new windows
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * (retry as u64 + 1)))
+                        .await;
 
-                // Re-run a portal session to refresh the chooser file
-                let _ = std::fs::write("/tmp/chooser-index.txt", "0");
-                let _portal_result = tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    async {
-                        let session = match create_session(&connection, &desktop).await {
-                            Ok(s) => s,
-                            Err(_) => return,
+                    // Re-run a portal session to refresh the chooser file
+                    let _ = std::fs::write("/tmp/chooser-index.txt", "0");
+                    let _portal_result =
+                        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                            let session = match create_session(&connection, &desktop).await {
+                                Ok(s) => s,
+                                Err(_) => return,
+                            };
+                            let portal_restore_token = {
+                                let Some(token) = service.restore_token.try_lock_for(
+                                    std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ),
+                                ) else {
+                                    return;
+                                };
+                                token.clone()
+                            };
+                            if select_sources(
+                                &connection,
+                                &desktop,
+                                &session,
+                                portal_restore_token.as_deref(),
+                            )
+                            .await
+                            .is_ok()
+                            {
+                                let _ = start_capture(&connection, &desktop, &session).await;
+                            }
+                        })
+                        .await;
+
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+                    // Re-read the chooser file after the retry
+                    let retry_chooser_titles: Vec<String> =
+                        if let Ok(content) = std::fs::read_to_string("/tmp/chooser-windows.txt") {
+                            content
+                                .lines()
+                                .filter(|l| !l.is_empty())
+                                .map(|l| l.trim().to_string())
+                                .collect()
+                        } else {
+                            continue;
                         };
-                        let portal_restore_token = {
-                            let Some(token) = service.restore_token
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                            else {
-                                return;
+
+                    if retry_chooser_titles.is_empty() {
+                        continue;
+                    }
+
+                    // Check which unbound windows now appear in the portal list
+                    let current_stream_count_before = service_frames
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
+                        .map(|f| f.len())
+                        .unwrap_or(0);
+
+                    // Count existing streams per title (hash-stripped)
+                    let mut stream_title_counts: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
+                    if let Some(frames) = service_frames.try_lock_for(
+                        std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
+                    ) {
+                        for s in frames.iter() {
+                            let clean = PipewireCaptureService::strip_portal_hash(&s.title);
+                            *stream_title_counts.entry(clean).or_insert(0) += 1;
+                        }
+                    }
+
+                    // Count portal windows per title (hash-stripped)
+                    let mut portal_title_counts: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
+                    for ct in &retry_chooser_titles {
+                        let clean = PipewireCaptureService::strip_portal_hash(ct);
+                        *portal_title_counts.entry(clean).or_insert(0) += 1;
+                    }
+
+                    // Find titles that need more streams
+                    let mut retry_to_capture: Vec<usize> = Vec::new();
+                    let mut matched_so_far: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
+
+                    for (i, title) in retry_chooser_titles.iter().enumerate() {
+                        let clean_title = PipewireCaptureService::strip_portal_hash(title);
+                        let streams_with_title =
+                            *stream_title_counts.get(&clean_title).unwrap_or(&0);
+                        let portal_with_title =
+                            *portal_title_counts.get(&clean_title).unwrap_or(&0);
+                        let already_matched = *matched_so_far.get(&clean_title).unwrap_or(&0);
+                        let total_have = streams_with_title + already_matched;
+                        if total_have < portal_with_title {
+                            if retry_to_capture.len() >= max_windows - current_stream_count_before {
+                                break;
+                            }
+                            retry_to_capture.push(i);
+                            *matched_so_far.entry(clean_title).or_insert(0) += 1;
+                        }
+                    }
+
+                    if retry_to_capture.is_empty() {
+                        continue;
+                    }
+
+                    // Capture the newly discovered windows
+                    let retry_restore_token =
+                        {
+                            let Some(token) = service.restore_token.try_lock_for(
+                                std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ),
+                            ) else {
+                                continue;
                             };
                             token.clone()
                         };
-                        if select_sources(
+                    let mut retry_added = 0;
+                    for (_idx, portal_idx) in retry_to_capture.into_iter().enumerate() {
+                        if let Ok((new_streams, _new_token)) = capture_windows_range(
                             &connection,
                             &desktop,
-                            &session,
-                            portal_restore_token.as_deref(),
+                            portal_idx,
+                            portal_idx + 1,
+                            retry_restore_token.clone(),
+                            Some(retry_chooser_titles.len()),
                         )
                         .await
-                        .is_ok()
                         {
-                            let _ = start_capture(&connection, &desktop, &session).await;
-                        }
-                    },
-                )
-                .await;
+                            for (fd, node_id, captured_title, preferred_size) in new_streams {
+                                // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
+                                // constructing stream_data, so we can do index lookup + insertion
+                                // under a single lock. If insertion fails, skip the stream entirely.
+                                let window_id = {
+                                    let Some(window_ids_map) = service.window_ids.try_lock_for(
+                                        std::time::Duration::from_millis(
+                                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                        ),
+                                    ) else {
+                                        continue;
+                                    };
+                                    let Some(bindings) = service.bindings.try_lock_for(
+                                        std::time::Duration::from_millis(
+                                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                        ),
+                                    ) else {
+                                        continue;
+                                    };
+                                    let bound_ids: HashSet<u32> =
+                                        bindings.keys().copied().collect();
+                                    drop(bindings);
 
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                    let clean_title =
+                                        PipewireCaptureService::strip_portal_hash(&captured_title);
+                                    let normalized =
+                                        PipewireCaptureService::normalize_title(&clean_title);
 
-                // Re-read the chooser file after the retry
-                let retry_chooser_titles: Vec<String> =
-                    if let Ok(content) = std::fs::read_to_string("/tmp/chooser-windows.txt") {
-                        content
-                            .lines()
-                            .filter(|l| !l.is_empty())
-                            .map(|l| l.trim().to_string())
-                            .collect()
-                    } else {
-                        continue;
-                    };
-
-                if retry_chooser_titles.is_empty() {
-                    continue;
-                }
-
-                // Check which unbound windows now appear in the portal list
-                let current_stream_count_before = service_frames
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                    .map(|f| f.len())
-                    .unwrap_or(0);
-
-                // Count existing streams per title (hash-stripped)
-                let mut stream_title_counts: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                if let Some(frames) = service_frames
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                {
-                    for s in frames.iter() {
-                        let clean = PipewireCaptureService::strip_portal_hash(&s.title);
-                        *stream_title_counts.entry(clean).or_insert(0) += 1;
-                    }
-                }
-
-                // Count portal windows per title (hash-stripped)
-                let mut portal_title_counts: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                for ct in &retry_chooser_titles {
-                    let clean = PipewireCaptureService::strip_portal_hash(ct);
-                    *portal_title_counts.entry(clean).or_insert(0) += 1;
-                }
-
-                // Find titles that need more streams
-                let mut retry_to_capture: Vec<usize> = Vec::new();
-                let mut matched_so_far: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-
-                for (i, title) in retry_chooser_titles.iter().enumerate() {
-                    let clean_title = PipewireCaptureService::strip_portal_hash(title);
-                    let streams_with_title = *stream_title_counts.get(&clean_title).unwrap_or(&0);
-                    let portal_with_title = *portal_title_counts.get(&clean_title).unwrap_or(&0);
-                    let already_matched = *matched_so_far.get(&clean_title).unwrap_or(&0);
-                    let total_have = streams_with_title + already_matched;
-                    if total_have < portal_with_title {
-                        if retry_to_capture.len() >= max_windows - current_stream_count_before {
-                            break;
-                        }
-                        retry_to_capture.push(i);
-                        *matched_so_far.entry(clean_title).or_insert(0) += 1;
-                    }
-                }
-
-                if retry_to_capture.is_empty() {
-                    continue;
-                }
-
-                // Capture the newly discovered windows
-                let retry_restore_token = {
-                    let Some(token) = service.restore_token
-                        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                    else {
-                        continue;
-                    };
-                    token.clone()
-                };
-                let mut retry_added = 0;
-                for (_idx, portal_idx) in retry_to_capture.into_iter().enumerate() {
-                    if let Ok((new_streams, _new_token)) = capture_windows_range(
-                        &connection,
-                        &desktop,
-                        portal_idx,
-                        portal_idx + 1,
-                        retry_restore_token.clone(),
-                        Some(retry_chooser_titles.len()),
-                    )
-                    .await
-                    {
-                        for (fd, node_id, captured_title, preferred_size) in new_streams {
-                            // P1 FIX (atomic): Use fuzzy matching to find the window_id BEFORE
-                            // constructing stream_data, so we can do index lookup + insertion
-                            // under a single lock. If insertion fails, skip the stream entirely.
-                            let window_id = {
-                                let Some(window_ids_map) = service.window_ids
-                                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                                else {
-                                    continue;
-                                };
-                                let Some(bindings) = service.bindings
-                                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                                else {
-                                    continue;
-                                };
-                                let bound_ids: HashSet<u32> = bindings.keys().copied().collect();
-                                drop(bindings);
-
-                                let clean_title = PipewireCaptureService::strip_portal_hash(&captured_title);
-                                let normalized = PipewireCaptureService::normalize_title(&clean_title);
-
-                                // Try exact match first
-                                let matched_ids: Option<Vec<u32>> = {
-                                    if let Some(ids) = window_ids_map.get(&clean_title) {
-                                        Some(ids.clone())
-                                    } else if let Some(ids) = window_ids_map.get(&normalized) {
-                                        Some(ids.clone())
-                                    } else {
-                                        // Fuzzy: try startswith against each key
-                                        let mut found = None;
-                                        for (map_key, ids) in window_ids_map.iter() {
-                                            let map_clean = PipewireCaptureService::strip_portal_hash(map_key);
-                                            let map_norm = PipewireCaptureService::normalize_title(&map_clean);
-                                            let map_lower = map_norm.to_lowercase();
-                                            let title_lower = normalized.to_lowercase();
-                                            if map_lower == title_lower
-                                                || map_lower.starts_with(&title_lower)
-                                                || title_lower.starts_with(&map_lower)
-                                            {
-                                                found = Some(ids.clone());
-                                                break;
+                                    // Try exact match first
+                                    let matched_ids: Option<Vec<u32>> = {
+                                        if let Some(ids) = window_ids_map.get(&clean_title) {
+                                            Some(ids.clone())
+                                        } else if let Some(ids) = window_ids_map.get(&normalized) {
+                                            Some(ids.clone())
+                                        } else {
+                                            // Fuzzy: try startswith against each key
+                                            let mut found = None;
+                                            for (map_key, ids) in window_ids_map.iter() {
+                                                let map_clean =
+                                                    PipewireCaptureService::strip_portal_hash(
+                                                        map_key,
+                                                    );
+                                                let map_norm =
+                                                    PipewireCaptureService::normalize_title(
+                                                        &map_clean,
+                                                    );
+                                                let map_lower = map_norm.to_lowercase();
+                                                let title_lower = normalized.to_lowercase();
+                                                if map_lower == title_lower
+                                                    || map_lower.starts_with(&title_lower)
+                                                    || title_lower.starts_with(&map_lower)
+                                                {
+                                                    found = Some(ids.clone());
+                                                    break;
+                                                }
                                             }
+                                            found
                                         }
-                                        found
-                                    }
-                                };
+                                    };
 
-                                if let Some(ids) = matched_ids {
-                                    if ids.len() <= 1 {
-                                        ids.iter().find(|id| !bound_ids.contains(id)).copied()
+                                    if let Some(ids) = matched_ids {
+                                        if ids.len() <= 1 {
+                                            ids.iter().find(|id| !bound_ids.contains(id)).copied()
+                                        } else {
+                                            ids.iter()
+                                                .filter(|id| !bound_ids.contains(id))
+                                                .next()
+                                                .copied()
+                                        }
                                     } else {
-                                        ids.iter()
-                                            .filter(|id| !bound_ids.contains(id))
-                                            .next()
-                                            .copied()
+                                        // Title matching failed — leave unbound.
+                                        // Phase 1b will bind it later when the title stabilizes.
+                                        None
                                     }
-                                } else {
-                                    // Title matching failed — leave unbound.
-                                    // Phase 1b will bind it later when the title stabilizes.
-                                    None
-                                }
-                            };
-
-                            let (quit_tx, quit_rx) = std::sync::mpsc::channel();
-                            let stream_data = Arc::new(StreamFrameData {
-                                frame: Arc::new(Mutex::new(None)),
-                                preview_snapshot: Arc::new(Mutex::new(None)),
-                                last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                                generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                                cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
-                                format_info: Arc::new(Mutex::new(None)),
-                                ready: Arc::new(AtomicBool::new(false)),
-                                title: captured_title.clone(),
-                                window_id: Arc::new(Mutex::new(window_id)),
-                                app_id: None,
-                                shutdown: Arc::new(AtomicBool::new(false)),
-                                thread_handle: Arc::new(Mutex::new(None)),
-                                mainloop_quit: Arc::new(Mutex::new(Some(quit_tx))),
-                                node_id,
-                            });
-
-                            // P1 FIX (atomic): Calculate index and insert under a single lock.
-                            // If the lock fails, skip this stream entirely — don't bind or spawn.
-                            let stream_idx = {
-                                let Some(mut frames) = service_frames
-                                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                                else {
-                                    drop(quit_rx);
-                                    continue;
                                 };
-                                let idx = frames.len();
-                                frames.push(stream_data.clone());
-                                idx
-                            };
 
-                            if let Some(wid) = window_id {
-                                service.bind_window_to_stream(wid, stream_idx, &captured_title);
-                            }
+                                let (quit_tx, quit_rx) = std::sync::mpsc::channel();
+                                let stream_data = Arc::new(StreamFrameData {
+                                    frame: Arc::new(Mutex::new(None)),
+                                    preview_snapshot: Arc::new(Mutex::new(None)),
+                                    last_captured_dimensions: Arc::new(
+                                        std::sync::atomic::AtomicU64::new(0),
+                                    ),
+                                    generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                                    cached_rgba: Arc::new(parking_lot::Mutex::new(None)),
+                                    format_info: Arc::new(Mutex::new(None)),
+                                    ready: Arc::new(AtomicBool::new(false)),
+                                    title: captured_title.clone(),
+                                    window_id: Arc::new(Mutex::new(window_id)),
+                                    app_id: None,
+                                    shutdown: Arc::new(AtomicBool::new(false)),
+                                    thread_handle: Arc::new(Mutex::new(None)),
+                                    mainloop_quit: Arc::new(Mutex::new(Some(quit_tx))),
+                                    node_id,
+                                });
 
-                            let vis = StreamVisibility {
-                                window_list_open: service_window_list_open.clone(),
-                                selected_node_id: service_selected_node_id.clone(),
-                            };
-                            let handle = spawn_stream_thread(
-                                fd,
-                                node_id,
-                                stream_idx,
-                                stream_data.clone(),
-                                vis,
-                                service_frame_ready_notifier.clone(),
-                                preferred_size,
-                            );
-                            if let Some(mut th) = stream_data.thread_handle
-                                .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                            {
-                                *th = Some(handle);
+                                // P1 FIX (atomic): Calculate index and insert under a single lock.
+                                // If the lock fails, skip this stream entirely — don't bind or spawn.
+                                let stream_idx = {
+                                    let Some(mut frames) = service_frames.try_lock_for(
+                                        std::time::Duration::from_millis(
+                                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                        ),
+                                    ) else {
+                                        drop(quit_rx);
+                                        continue;
+                                    };
+                                    let idx = frames.len();
+                                    frames.push(stream_data.clone());
+                                    idx
+                                };
+
+                                if let Some(wid) = window_id {
+                                    service.bind_window_to_stream(wid, stream_idx, &captured_title);
+                                }
+
+                                let vis = StreamVisibility {
+                                    window_list_open: service_window_list_open.clone(),
+                                    selected_node_id: service_selected_node_id.clone(),
+                                };
+                                let handle = spawn_stream_thread(
+                                    fd,
+                                    node_id,
+                                    stream_idx,
+                                    stream_data.clone(),
+                                    vis,
+                                    service_frame_ready_notifier.clone(),
+                                    preferred_size,
+                                );
+                                if let Some(mut th) = stream_data.thread_handle.try_lock_for(
+                                    std::time::Duration::from_millis(
+                                        PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                    ),
+                                ) {
+                                    *th = Some(handle);
+                                }
+                                drop(quit_rx);
+                                retry_added += 1;
                             }
-                            drop(quit_rx);
-                            retry_added += 1;
                         }
                     }
-                }
 
-                // Update capture state with retry results
-                {
-                    if let Some(mut state) = service_state
-                        .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
+                    // Update capture state with retry results
                     {
-                        state.count = current_stream_count_before + retry_added;
-                        state.titles = retry_chooser_titles.clone();
+                        if let Some(mut state) =
+                            service_state.try_lock_for(std::time::Duration::from_millis(
+                                PipewireCaptureService::LOCK_TIMEOUT_MS,
+                            ))
+                        {
+                            state.count = current_stream_count_before + retry_added;
+                            state.titles = retry_chooser_titles.clone();
+                        }
                     }
-                }
 
-                // Re-check which windows are still unbound after this retry
-                let still_unbound: Vec<u32> = service.window_ids
-                    .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                    .and_then(|window_ids_map| {
-                        service.bindings
-                            .try_lock_for(std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS))
-                            .map(|bindings| {
-                                let bound_ids: HashSet<u32> = bindings.keys().copied().collect();
-                                window_ids_map
-                                    .values()
-                                    .flatten()
-                                    .filter(|id| !bound_ids.contains(id))
-                                    .copied()
-                                    .collect()
-                            })
-                    })
-                    .unwrap_or_default();
-                if retry_added > 0 {
-                    tracing::debug!(
-                        retry,
-                        captured_streams = retry_added,
-                        still_unbound = still_unbound.len(),
-                        "PipeWire capture retry completed"
-                    );
-                }
-                unbound_window_ids = still_unbound;
+                    // Re-check which windows are still unbound after this retry
+                    let still_unbound: Vec<u32> = service
+                        .window_ids
+                        .try_lock_for(std::time::Duration::from_millis(
+                            PipewireCaptureService::LOCK_TIMEOUT_MS,
+                        ))
+                        .and_then(|window_ids_map| {
+                            service
+                                .bindings
+                                .try_lock_for(std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ))
+                                .map(|bindings| {
+                                    let bound_ids: HashSet<u32> =
+                                        bindings.keys().copied().collect();
+                                    window_ids_map
+                                        .values()
+                                        .flatten()
+                                        .filter(|id| !bound_ids.contains(id))
+                                        .copied()
+                                        .collect()
+                                })
+                        })
+                        .unwrap_or_default();
+                    if retry_added > 0 {
+                        tracing::debug!(
+                            retry,
+                            captured_streams = retry_added,
+                            still_unbound = still_unbound.len(),
+                            "PipeWire capture retry completed"
+                        );
+                    }
+                    unbound_window_ids = still_unbound;
                 }
             }
             // After all retries, report remaining unbound windows
@@ -4634,8 +4825,12 @@ fn copy_tightly_packed_frame(
             let y = u32::try_from(y).ok()?;
             let right = x.checked_add(crop_width)?;
             let bottom = y.checked_add(crop_height)?;
-            (crop_width > 0 && crop_height > 0 && right <= width && bottom <= height)
-                .then_some((x, y, crop_width, crop_height))
+            (crop_width > 0 && crop_height > 0 && right <= width && bottom <= height).then_some((
+                x,
+                y,
+                crop_width,
+                crop_height,
+            ))
         })
         .unwrap_or((0, 0, width, height));
 
@@ -4663,10 +4858,8 @@ fn copy_tightly_packed_frame(
         for row in 0..crop_height as usize {
             let source_row = (crop_y as usize).checked_add(row)?;
             let row_offset = source_row.checked_mul(row_stride)?;
-            let row_start = offset
-                .checked_add(row_offset)?
-                .checked_add(crop_x_bytes)?
-                % samples.len();
+            let row_start =
+                offset.checked_add(row_offset)?.checked_add(crop_x_bytes)? % samples.len();
             let first_part_len = crop_row_bytes.min(samples.len() - row_start);
             packed.extend_from_slice(&samples[row_start..row_start + first_part_len]);
             if first_part_len < crop_row_bytes {
@@ -4719,12 +4912,9 @@ fn uniform_black_border_bounds(
         let start = (y as usize * width as usize + x as usize) * bytes_per_pixel;
         pixels[start..start + 3].iter().all(|channel| *channel == 0)
     };
-    let row_is_black = |y: u32, left: u32, right: u32| {
-        (left..right).all(|x| pixel_is_black(x, y))
-    };
-    let column_is_black = |x: u32, top: u32, bottom: u32| {
-        (top..bottom).all(|y| pixel_is_black(x, y))
-    };
+    let row_is_black = |y: u32, left: u32, right: u32| (left..right).all(|x| pixel_is_black(x, y));
+    let column_is_black =
+        |x: u32, top: u32, bottom: u32| (top..bottom).all(|y| pixel_is_black(x, y));
 
     let mut top = 0;
     let mut bottom = height;
@@ -4747,8 +4937,7 @@ fn uniform_black_border_bounds(
         right -= 1;
     }
 
-    (left > 0 || top > 0 || right < width || bottom < height)
-        .then_some((left, top, right, bottom))
+    (left > 0 || top > 0 || right < width || bottom < height).then_some((left, top, right, bottom))
 }
 
 fn video_crop_metadata_param_bytes() -> Vec<u8> {
@@ -4812,13 +5001,9 @@ mod tests {
                 pixels,
             )))),
             preview_snapshot: Arc::new(Mutex::new(None)),
-            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new(
-                (1u64 << 32) | 1,
-            )),
+            last_captured_dimensions: Arc::new(std::sync::atomic::AtomicU64::new((1u64 << 32) | 1)),
             generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            cached_rgba: Arc::new(parking_lot::Mutex::new(Some((
-                1, 1, 1, 1.0, 1, 1, rgba,
-            )))),
+            cached_rgba: Arc::new(parking_lot::Mutex::new(Some((1, 1, 1, 1.0, 1, 1, rgba)))),
             format_info: Arc::new(Mutex::new(Some((
                 1,
                 1,
@@ -4847,10 +5032,7 @@ mod tests {
         let _frames_guard = service.stream_frames.lock();
         service.set_selected_stream(Some(0));
 
-        assert_eq!(
-            service.selected_stream_node_id.load(Ordering::Acquire),
-            42
-        );
+        assert_eq!(service.selected_stream_node_id.load(Ordering::Acquire), 42);
 
         drop(_frames_guard);
         service.set_selected_stream(None);
@@ -4925,8 +5107,10 @@ mod tests {
         assert_eq!((snapshot.0, snapshot.1), (320, 240));
         assert_eq!(snapshot.2, pw::spa::param::video::VideoFormat::RGBA);
         assert_eq!(snapshot.3.len(), 320 * 240 * 4);
-        assert!(make_preview_snapshot(0, 480, pw::spa::param::video::VideoFormat::RGB, &frame,)
-            .is_none());
+        assert!(
+            make_preview_snapshot(0, 480, pw::spa::param::video::VideoFormat::RGB, &frame,)
+                .is_none()
+        );
     }
 
     #[test]
@@ -5013,16 +5197,12 @@ mod tests {
         let service = PipewireCaptureService::new();
         let uncaptured_stream = test_stream_frame_data(42);
         *uncaptured_stream.frame.lock() = None;
-        uncaptured_stream.last_captured_dimensions.store(0, Ordering::Release);
-        *uncaptured_stream.format_info.lock() = Some((
-            1920,
-            1080,
-            pw::spa::param::video::VideoFormat::BGRx,
-        ));
-        service
-            .stream_frames
-            .lock()
-            .push(uncaptured_stream.clone());
+        uncaptured_stream
+            .last_captured_dimensions
+            .store(0, Ordering::Release);
+        *uncaptured_stream.format_info.lock() =
+            Some((1920, 1080, pw::spa::param::video::VideoFormat::BGRx));
+        service.stream_frames.lock().push(uncaptured_stream.clone());
 
         assert_eq!(service.get_stream_dimensions(0), Some((1920, 1080)));
         assert_eq!(service.get_stream_frame_dimensions(0), None);
@@ -5093,9 +5273,7 @@ mod tests {
 
         assert_eq!(
             rgba,
-            [
-                30, 20, 10, 255, 31, 21, 11, 255, 60, 50, 40, 255, 61, 51, 41, 255,
-            ]
+            [30, 20, 10, 255, 31, 21, 11, 255, 60, 50, 40, 255, 61, 51, 41, 255,]
         );
     }
 
@@ -5119,10 +5297,9 @@ mod tests {
     #[test]
     fn pipewire_frame_crop_removes_top_left_padding_and_updates_dimensions() {
         let frame = [
-            0xee, 0xee,
-            0, 0, 0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0xcc, 0xcc, 0xcc, 0xcc,
-            10, 10, 10, 0, 11, 11, 11, 0, 12, 12, 12, 0, 0xcc, 0xcc, 0xcc, 0xcc,
-            20, 20, 20, 0, 21, 21, 21, 0, 22, 22, 22, 0, 0xcc, 0xcc, 0xcc, 0xcc,
+            0xee, 0xee, 0, 0, 0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0xcc, 0xcc, 0xcc, 0xcc, 10, 10, 10, 0,
+            11, 11, 11, 0, 12, 12, 12, 0, 0xcc, 0xcc, 0xcc, 0xcc, 20, 20, 20, 0, 21, 21, 21, 0, 22,
+            22, 22, 0, 0xcc, 0xcc, 0xcc, 0xcc,
         ];
 
         let (width, height, packed) = copy_tightly_packed_frame(

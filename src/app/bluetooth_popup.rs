@@ -152,18 +152,27 @@ pub fn draw_bluetooth_popup(
     // FIX (v1.5.5): Content-hash caching — skip rendering if Bluetooth state
     // hasn't changed. The popup is typically static once opened.
     let mut content_hash: u64 = if snapshot.available { 1 } else { 0 };
-    content_hash = content_hash.wrapping_mul(31).wrapping_add(snapshot.powered as u64);
-    content_hash = content_hash.wrapping_mul(31).wrapping_add(snapshot.discovering as u64);
-    content_hash = content_hash.wrapping_mul(31).wrapping_add(snapshot.discovery_owned as u64);
+    content_hash = content_hash
+        .wrapping_mul(31)
+        .wrapping_add(snapshot.powered as u64);
+    content_hash = content_hash
+        .wrapping_mul(31)
+        .wrapping_add(snapshot.discovering as u64);
+    content_hash = content_hash
+        .wrapping_mul(31)
+        .wrapping_add(snapshot.discovery_owned as u64);
     for b in snapshot.adapter_name.bytes() {
         content_hash = content_hash.wrapping_mul(37).wrapping_add(b as u64);
     }
-    content_hash = content_hash.wrapping_mul(41).wrapping_add(snapshot.devices.len() as u64);
+    content_hash = content_hash
+        .wrapping_mul(41)
+        .wrapping_add(snapshot.devices.len() as u64);
     for dev in &snapshot.devices {
         for b in dev.name.bytes() {
             content_hash = content_hash.wrapping_mul(37).wrapping_add(b as u64);
         }
-        content_hash = content_hash.wrapping_mul(43)
+        content_hash = content_hash
+            .wrapping_mul(43)
             .wrapping_add(dev.paired as u64)
             .wrapping_add(dev.connected as u64);
     }
@@ -249,9 +258,19 @@ pub fn draw_bluetooth_popup(
 
         // Power button
         let power_bg = if snapshot.powered {
-            wgpu_api::Color { r: 0.2, g: 0.6, b: 0.2, a: 0.3 }
+            wgpu_api::Color {
+                r: 0.2,
+                g: 0.6,
+                b: 0.2,
+                a: 0.3,
+            }
         } else {
-            wgpu_api::Color { r: 0.6, g: 0.2, b: 0.2, a: 0.3 }
+            wgpu_api::Color {
+                r: 0.6,
+                g: 0.2,
+                b: 0.2,
+                a: 0.3,
+            }
         };
         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
             rect: wgpu_api::Rect::new(
@@ -283,9 +302,19 @@ pub fn draw_bluetooth_popup(
 
         // Scan button
         let scan_bg = if snapshot.discovering {
-            wgpu_api::Color { r: 0.2, g: 0.4, b: 0.8, a: 0.3 }
+            wgpu_api::Color {
+                r: 0.2,
+                g: 0.4,
+                b: 0.8,
+                a: 0.3,
+            }
         } else {
-            wgpu_api::Color { r: 0.3, g: 0.3, b: 0.3, a: 0.3 }
+            wgpu_api::Color {
+                r: 0.3,
+                g: 0.3,
+                b: 0.3,
+                a: 0.3,
+            }
         };
         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
             rect: wgpu_api::Rect::new(
@@ -304,7 +333,12 @@ pub fn draw_bluetooth_popup(
                 (SCAN_BUTTON_X + SCAN_BUTTON_W / 2) as f32 * scale_f32,
                 ((SCAN_BUTTON_Y + SCAN_BUTTON_H / 2 + 5) as f32) * scale_f32,
             ),
-            content: if snapshot.discovering { "Scanning" } else { "Scan" }.to_string(),
+            content: if snapshot.discovering {
+                "Scanning"
+            } else {
+                "Scan"
+            }
+            .to_string(),
             font_size: config.popup_font_size as f32 * scale_f32,
             color: wgpu_api::Color {
                 r: popup_text.0 as f32 / 255.0,
@@ -321,7 +355,10 @@ pub fn draw_bluetooth_popup(
 
         // Discovered list header
         draw_commands.push(wgpu_api::DrawCommand::Text {
-            position: wgpu_api::Point::new(22.0 * scale_f32, (DEVICE_LIST_Y - 12) as f32 * scale_f32),
+            position: wgpu_api::Point::new(
+                22.0 * scale_f32,
+                (DEVICE_LIST_Y - 12) as f32 * scale_f32,
+            ),
             content: "Discovered".to_string(),
             font_size: config.popup_font_size as f32 * 0.85 * scale_f32,
             color: wgpu_api::Color {
@@ -360,7 +397,12 @@ pub fn draw_bluetooth_popup(
             // Device card background
             draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(card_x, card_y, card_w, card_h),
-                color: wgpu_api::Color { r: 0.15, g: 0.15, b: 0.15, a: 0.5 },
+                color: wgpu_api::Color {
+                    r: 0.15,
+                    g: 0.15,
+                    b: 0.15,
+                    a: 0.5,
+                },
                 radius: 4.0 * scale_f32,
                 stroke: None,
                 stroke_width: 0.0,
@@ -381,7 +423,11 @@ pub fn draw_bluetooth_popup(
             });
 
             // Action button
-            let action_text = if device.connected { "Disconnect" } else { "Pair" };
+            let action_text = if device.connected {
+                "Disconnect"
+            } else {
+                "Pair"
+            };
             let action_x = card_x + DEVICE_ACTION_X as f32 * scale_f32;
             draw_commands.push(wgpu_api::DrawCommand::Text {
                 position: wgpu_api::Point::new(
@@ -409,7 +455,12 @@ pub fn draw_bluetooth_popup(
 
             draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(card_x, card_y, card_w, card_h),
-                color: wgpu_api::Color { r: 0.15, g: 0.15, b: 0.15, a: 0.5 },
+                color: wgpu_api::Color {
+                    r: 0.15,
+                    g: 0.15,
+                    b: 0.15,
+                    a: 0.5,
+                },
                 radius: 4.0 * scale_f32,
                 stroke: None,
                 stroke_width: 0.0,
@@ -428,7 +479,11 @@ pub fn draw_bluetooth_popup(
                 align: 0.0,
             });
 
-            let action_text = if device.connected { "Connected" } else { "Connect" };
+            let action_text = if device.connected {
+                "Connected"
+            } else {
+                "Connect"
+            };
             let action_x = card_x + DEVICE_ACTION_X as f32 * scale_f32;
             draw_commands.push(wgpu_api::DrawCommand::Text {
                 position: wgpu_api::Point::new(
@@ -466,14 +521,24 @@ pub fn draw_bluetooth_popup(
     let gpu_success = if let Some(ref mut renderer) = gpu_context {
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             match dmabuf_pool.acquire_texture(
-                adapter, device, qh, dmabuf_state,
-                phys_width as u32, phys_height as u32,
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                phys_width as u32,
+                phys_height as u32,
             ) {
                 Ok((texture, export_info, slot_handle)) => {
-                    if renderer.render_to_texture(
-                        &texture, phys_width as u32, phys_height as u32,
-                        1.0, &draw_commands,
-                    ).is_err() {
+                    if renderer
+                        .render_to_texture(
+                            &texture,
+                            phys_width as u32,
+                            phys_height as u32,
+                            1.0,
+                            &draw_commands,
+                        )
+                        .is_err()
+                    {
                         false
                     } else {
                         match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -485,13 +550,17 @@ pub fn draw_bluetooth_popup(
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {
-                                    Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                    Some((k, idx)) => {
+                                        dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                    }
                                     None => dmabuf_pool.set_fallback_buffer_id(
                                         wl_buffer.id(),
                                         (phys_width as u64) * (phys_height as u64) * 4,
                                     ),
                                 }
-                                popup.surface.set_buffer_scale(scale_f32.round().max(1.0) as i32);
+                                popup
+                                    .surface
+                                    .set_buffer_scale(scale_f32.round().max(1.0) as i32);
                                 popup.surface.attach(Some(&wl_buffer), 0, 0);
                                 popup.surface.damage_buffer(0, 0, phys_width, phys_height);
                                 let region = compositor_state.wl_compositor().create_region(qh, ());

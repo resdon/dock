@@ -70,6 +70,10 @@ fn tray_logical_size(item_count: usize) -> (i32, i32) {
     (TRAY_BOX_WIDTH, height)
 }
 
+pub(crate) fn tray_bottom_in_dock(app_row_height: i32) -> i32 {
+    (app_row_height - TRAY_HEIGHT) / 2 + TRAY_HEIGHT
+}
+
 fn tray_icon_position(index: usize, item_count: usize) -> Option<(i32, i32)> {
     if index >= item_count || item_count == 0 {
         return None;
@@ -97,8 +101,7 @@ fn tray_bar_position(
 ) -> (i32, i32) {
     let (_, height) = tray_logical_size(item_count);
     let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
-    let base_y = (app_row_height - TRAY_HEIGHT) / 2;
-    let bottom = base_y + TRAY_HEIGHT;
+    let bottom = tray_bottom_in_dock(app_row_height);
     let gap = if date_time_block_enabled {
         date_time_block_gap as i32
     } else {

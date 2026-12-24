@@ -408,7 +408,13 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
         }
         MenuItemType::LaunchNew => {
             if let Some(app_id) = &state.menu_state.target_app_id {
-                launch_app(app_id);
+                let launch_id = state
+                    .menu_state
+                    .target_window
+                    .as_ref()
+                    .and_then(|window_id| state.steam_launch_target_for_window(window_id))
+                    .unwrap_or(app_id);
+                launch_app(launch_id);
                 state.bounce_app_id = Some(app_id.clone());
             }
         }
@@ -433,17 +439,31 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
         MenuItemType::TogglePin => {
             if let Some(app_id) = &state.menu_state.target_app_id {
                 let app_id = normalize_app_id(app_id);
+                let pin_id = state
+                    .menu_state
+                    .target_window
+                    .as_ref()
+                    .and_then(|window_id| state.steam_launch_target_for_window(window_id))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| app_id.clone());
                 let mut pinned = cache::persistence::load_pinned_apps();
-                if pinned.contains(&app_id) {
-                    pinned.retain(|x| x != &app_id);
+                let existing_pin = if pinned.contains(&pin_id) {
+                    Some(pin_id.clone())
+                } else if pinned.contains(&app_id) {
+                    Some(app_id.clone())
                 } else {
-                    pinned.push(app_id.clone());
-                    if let Some((rgba, size)) = state.icon_cache.get(&app_id) {
+                    None
+                };
+                if let Some(existing_pin) = existing_pin {
+                    pinned.retain(|x| x != &existing_pin);
+                } else {
+                    pinned.push(pin_id.clone());
+                    if let Some((rgba, size)) = state.icon_cache.get(&pin_id) {
                         // Persist the desktop/icon-theme asset (512px when
                         // available), never the often tiny foreign-toplevel
                         // thumbnail. If it is not loaded yet, the pinned app's
                         // normal async icon request will populate it shortly.
-                        cache::save_cached_icon(&app_id, *size, *size, rgba);
+                        cache::save_cached_icon(&pin_id, *size, *size, rgba);
                     }
                 }
                 if let Err(err) = cache::persistence::save_pinned_apps(&pinned) {

@@ -18,17 +18,13 @@ pub fn resolve_steam_game_details(
     entry_pid: Option<Pid>,
 ) -> Option<(String, String, PathBuf)> {
     let steam_roots = get_steam_roots();
-
-    // 1. Try resolving AppID from process /proc environment or gamescope
-    let mut steam_appid = resolve_appid_from_process(sys_scanner, entry_pid)
-        .or_else(|| resolve_appid_from_gamescope(sys_scanner, target_app, window_title));
-
-    // 2. Fallback: Try matching AppID from .acf manifests
-    if steam_appid.is_none() {
-        steam_appid = find_appid_by_manifest(&steam_roots, target_app, window_title);
-    }
-
-    let appid = steam_appid?;
+    let appid = resolve_steam_app_id(
+        &steam_roots,
+        target_app,
+        window_title,
+        sys_scanner,
+        entry_pid,
+    )?;
 
     // 3. Resolve Game Name from appmanifest_<appid>.acf
     let game_name = get_game_name_from_manifest(&steam_roots, &appid)
@@ -38,6 +34,39 @@ pub fn resolve_steam_game_details(
     let icon_path = find_steam_icon(&steam_roots, &appid)?;
 
     Some((appid, game_name, icon_path))
+}
+
+/// Resolves the Steam icon identifier belonging to one window.
+///
+/// Process environment and command-line metadata are inspected only within the
+/// window's associated process tree. If that does not identify a game, an
+/// exact installed-manifest match against the app ID or title is used; unrelated
+/// running Steam processes are never used as a fallback.
+pub fn resolve_steam_icon_id_for_window(
+    target_app: &str,
+    window_title: &str,
+    sys_scanner: &System,
+    entry_pid: Option<Pid>,
+) -> Option<String> {
+    resolve_steam_app_id(
+        &get_steam_roots(),
+        target_app,
+        window_title,
+        sys_scanner,
+        entry_pid,
+    )
+    .map(|appid| format!("steam_icon_{appid}"))
+}
+
+fn resolve_steam_app_id(
+    steam_roots: &[PathBuf],
+    target_app: &str,
+    window_title: &str,
+    sys_scanner: &System,
+    entry_pid: Option<Pid>,
+) -> Option<String> {
+    resolve_appid_from_process(sys_scanner, entry_pid)
+        .or_else(|| find_appid_by_manifest(steam_roots, target_app, window_title))
 }
 
 /// Resolves a Steam launcher's icon identifier to its cached game artwork.
@@ -81,10 +110,13 @@ fn resolve_appid_from_process(sys_scanner: &System, entry_pid: Option<Pid>) -> O
             // Check /proc/<pid>/environ
             if let Ok(env_data) = fs::read_to_string(format!("/proc/{}/environ", c_pid.as_u32())) {
                 for env_pair in env_data.split('\0') {
-                    if let Some(val) = env_pair.strip_prefix("SteamAppId=") {
-                        return Some(val.to_string());
-                    } else if let Some(val) = env_pair.strip_prefix("STEAM_COMPAT_APP_ID=") {
-                        return Some(val.to_string());
+                    if let Some(val) = env_pair
+                        .strip_prefix("SteamAppId=")
+                        .or_else(|| env_pair.strip_prefix("STEAM_COMPAT_APP_ID="))
+                    {
+                        if let Some(appid) = valid_steam_app_id(val) {
+                            return Some(appid);
+                        }
                     }
                 }
             }
@@ -95,40 +127,10 @@ fn resolve_appid_from_process(sys_scanner: &System, entry_pid: Option<Pid>) -> O
                 for (i, part) in parts.iter().enumerate() {
                     if *part == "-applaunch" || *part == "--steam-app-id" {
                         if let Some(id) = parts.get(i + 1) {
-                            if !id.is_empty() {
-                                return Some(id.to_string());
+                            if let Some(appid) = valid_steam_app_id(id) {
+                                return Some(appid);
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn resolve_appid_from_gamescope(
-    sys_scanner: &System,
-    target_app: &str,
-    window_title: &str,
-) -> Option<String> {
-    let is_gamescope = target_app.to_lowercase().contains("gamescope")
-        || window_title.to_lowercase().contains("gamescope");
-
-    if !is_gamescope {
-        return None;
-    }
-
-    for c_pid in sys_scanner.processes().keys() {
-        if let Ok(env_data) = fs::read_to_string(format!("/proc/{}/environ", c_pid.as_u32())) {
-            for env_pair in env_data.split('\0') {
-                if let Some(val) = env_pair.strip_prefix("SteamAppId=") {
-                    if !val.is_empty() && val != "0" {
-                        return Some(val.to_string());
-                    }
-                } else if let Some(val) = env_pair.strip_prefix("STEAM_COMPAT_APP_ID=") {
-                    if !val.is_empty() && val != "0" {
-                        return Some(val.to_string());
                     }
                 }
             }
@@ -146,8 +148,9 @@ fn find_appid_by_manifest(
         return Some(appid.to_string());
     }
 
-    let target_lower = target_app.to_lowercase();
-    let title_lower = window_title.to_lowercase();
+    let target_lower = target_app.trim().to_lowercase();
+    let title_lower = window_title.trim().to_lowercase();
+    let mut best_match: Option<(u8, String)> = None;
 
     for root in steam_roots {
         let steamapps = root.join("steamapps");
@@ -177,23 +180,35 @@ fn find_appid_by_manifest(
                             }
                         }
 
-                        if !appid_val.is_empty()
-                            && ((!installdir_val.is_empty()
-                                && (target_lower.contains(&installdir_val)
-                                    || installdir_val.contains(&target_lower)))
-                                || (!name_val.is_empty()
-                                    && (target_lower.contains(&name_val)
-                                        || name_val.contains(&target_lower)
-                                        || title_lower.contains(&name_val))))
-                        {
-                            return Some(appid_val);
+                        let name_matches = !name_val.is_empty()
+                            && (target_lower == name_val || title_lower == name_val);
+                        let install_dir_matches =
+                            !installdir_val.is_empty() && target_lower == installdir_val;
+                        let score = if name_matches {
+                            Some(2)
+                        } else if install_dir_matches {
+                            Some(1)
+                        } else {
+                            None
+                        };
+
+                        if let Some(score) = score {
+                            if best_match
+                                .as_ref()
+                                .map_or(true, |(best_score, best_appid)| {
+                                    score > *best_score
+                                        || (score == *best_score && appid_val < *best_appid)
+                                })
+                            {
+                                best_match = Some((score, appid_val));
+                            }
                         }
                     }
                 }
             }
         }
     }
-    None
+    best_match.map(|(_, appid)| appid)
 }
 
 fn get_game_name_from_manifest(steam_roots: &[PathBuf], appid: &str) -> Option<String> {
@@ -250,7 +265,13 @@ fn find_steam_icon(steam_roots: &[PathBuf], appid: &str) -> Option<PathBuf> {
 
 fn steam_app_id_from_icon_name(icon_name: &str) -> Option<&str> {
     let appid = icon_name.strip_prefix("steam_icon_")?;
-    (!appid.is_empty() && appid.bytes().all(|byte| byte.is_ascii_digit())).then_some(appid)
+    (!appid.is_empty() && appid != "0" && appid.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(appid)
+}
+
+fn valid_steam_app_id(appid: &str) -> Option<String> {
+    (!appid.is_empty() && appid != "0" && appid.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| appid.to_string())
 }
 
 fn find_steam_icon_in_cache(steam_roots: &[PathBuf], appid: &str) -> Option<PathBuf> {
@@ -300,7 +321,7 @@ fn steam_cache_icon_priority(file_name: &str, appid: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_appid_by_manifest, find_steam_icon, find_steam_icon_in_cache,
+        find_appid_by_manifest, find_steam_icon, find_steam_icon_in_cache, resolve_steam_app_id,
         steam_app_id_from_icon_name,
     };
     use std::fs;
@@ -324,6 +345,55 @@ mod tests {
             find_appid_by_manifest(&[], "steam_icon_730", ""),
             Some("730".to_string())
         );
+    }
+
+    #[test]
+    fn manifest_lookup_does_not_match_a_shorter_game_name_prefix() {
+        let root = temp_steam_root();
+        let steamapps = root.join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        fs::write(
+            steamapps.join("appmanifest_240.acf"),
+            "\"appid\" \"240\"\n\"name\" \"Counter-Strike\"\n\"installdir\" \"Counter-Strike\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            find_appid_by_manifest(&[root.clone()], "gamescope", "Counter-Strike 2"),
+            None
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_lookup_selects_the_exact_counter_strike_game() {
+        let root = temp_steam_root();
+        let steamapps = root.join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        fs::write(
+            steamapps.join("appmanifest_240.acf"),
+            "\"appid\" \"240\"\n\"name\" \"Counter-Strike\"\n\"installdir\" \"Counter-Strike\"\n",
+        )
+        .unwrap();
+        fs::write(
+            steamapps.join("appmanifest_730.acf"),
+            "\"appid\" \"730\"\n\"name\" \"Counter-Strike 2\"\n\"installdir\" \"Counter-Strike Global Offensive\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_steam_app_id(
+                &[root.clone()],
+                "gamescope",
+                "Counter-Strike 2",
+                &sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()).unwrap(),
+                None,
+            ),
+            Some("730".to_string())
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

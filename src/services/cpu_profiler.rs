@@ -108,7 +108,7 @@ pub enum Event {
 
 #[cfg(feature = "cpu-profiler")]
 mod enabled {
-    use super::{Event, PHASE_COUNT, PHASES, PIPEWIRE_PHASES, Phase};
+    use super::{Event, Phase, PHASES, PHASE_COUNT, PIPEWIRE_PHASES};
     use std::cell::RefCell;
     use std::marker::PhantomData;
     use std::rc::Rc;
@@ -570,8 +570,8 @@ mod enabled {
     #[cfg(test)]
     mod tests {
         use super::{
-            DriftDetector, PHASE_COUNT, PIPEWIRE_PHASES, PhaseSample, WindowSample,
-            cpu_percent_from_deltas, format_pipewire_phases,
+            cpu_percent_from_deltas, format_pipewire_phases, DriftDetector, PhaseSample,
+            WindowSample, PHASE_COUNT, PIPEWIRE_PHASES,
         };
 
         fn sample(cpu_percent: f64, draw_percent: f64) -> WindowSample {

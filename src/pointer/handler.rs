@@ -24,7 +24,22 @@ impl PointerHandler for AppState {
             return;
         }
 
+        let (gui_handled, gui_redraw) = self.generic_gui.pointer_events(events);
+        if gui_redraw {
+            self.needs_redraw = true;
+        }
+        let filtered_events = gui_handled.then(|| {
+            events
+                .iter()
+                .filter(|event| !self.generic_gui.contains_surface(&event.surface))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let events = filtered_events.as_deref().unwrap_or(events);
         self.last_interact_time = std::time::Instant::now();
+        if events.is_empty() {
+            return;
+        }
         let mut layer_changed = false;
         let scale_factor = self.docks.first().map(|d| d.scale_factor).unwrap_or(1.0) as f32;
         let dock_surface_ptr = self.docks.first().map(|d| d.surface.wl_surface().clone());

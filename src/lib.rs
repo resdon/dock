@@ -19,6 +19,7 @@ pub mod events;
 // unnecessary redraws by tracking whether visual content actually changed.
 pub mod frame_scheduler;
 pub mod geometry;
+pub mod gui;
 pub mod graphics;
 pub mod handlers;
 pub mod init;

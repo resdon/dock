@@ -28,8 +28,7 @@ use crate::models::system::{
 ///
 /// Used to determine how windows appear in the dock and popup lists.
 /// Some types (tooltips, notifications) may be excluded from the dock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum WindowType {
     /// A main application window
     Main,
@@ -53,7 +52,6 @@ pub enum WindowType {
     #[default]
     Unknown,
 }
-
 
 /// Tracks the spatial areas occupied by a window.
 ///

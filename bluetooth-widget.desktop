@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bluetooth Devices
+Comment=Manage Bluetooth power, scanning, pairing, and connections
+Exec=bluetooth-widget
+Icon=bluetooth-active
+Terminal=false
+Categories=Settings;HardwareSettings;

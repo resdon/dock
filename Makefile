@@ -19,7 +19,7 @@ all: build
 build:
 	@if [ -f Cargo.toml ]; then \
 		echo "Compiling $(BINARY_NAME) (release)..."; \
-		cargo build --release; \
+		cargo build --release --bins; \
 	fi
 
 install: build
@@ -32,6 +32,60 @@ install: build
 	else \
 		echo "Release build artifact not found for $(BINARY_NAME). Run 'make build' first." >&2; \
 		exit 1; \
+	fi
+	@if [ -f target/release/volume-widget ]; then \
+		install -m 755 target/release/volume-widget $(FINAL_BINDIR)/volume-widget; \
+	elif [ -f volume-widget ]; then \
+		install -m 755 volume-widget $(FINAL_BINDIR)/volume-widget; \
+	fi
+	@if [ -f target/release/monitor-widget ]; then \
+		install -m 755 target/release/monitor-widget $(FINAL_BINDIR)/monitor-widget; \
+	elif [ -f monitor-widget ]; then \
+		install -m 755 monitor-widget $(FINAL_BINDIR)/monitor-widget; \
+	fi
+	@if [ -f target/release/network-widget ]; then \
+		install -m 755 target/release/network-widget $(FINAL_BINDIR)/network-widget; \
+	elif [ -f network-widget ]; then \
+		install -m 755 network-widget $(FINAL_BINDIR)/network-widget; \
+	fi
+	@if [ -f target/release/keyboard-widget ]; then \
+		install -m 755 target/release/keyboard-widget $(FINAL_BINDIR)/keyboard-widget; \
+	elif [ -f keyboard-widget ]; then \
+		install -m 755 keyboard-widget $(FINAL_BINDIR)/keyboard-widget; \
+	fi
+	@if [ -f target/release/audio-widget ]; then \
+		install -m 755 target/release/audio-widget $(FINAL_BINDIR)/audio-widget; \
+	elif [ -f audio-widget ]; then \
+		install -m 755 audio-widget $(FINAL_BINDIR)/audio-widget; \
+	fi
+	@if [ -f target/release/bluetooth-widget ]; then \
+		install -m 755 target/release/bluetooth-widget $(FINAL_BINDIR)/bluetooth-widget; \
+	elif [ -f bluetooth-widget ]; then \
+		install -m 755 bluetooth-widget $(FINAL_BINDIR)/bluetooth-widget; \
+	fi
+	@if [ -f volume-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 volume-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop; \
+	fi
+	@if [ -f monitor-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 monitor-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/monitor-widget.desktop; \
+	fi
+	@if [ -f network-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 network-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/network-widget.desktop; \
+	fi
+	@if [ -f keyboard-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 keyboard-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/keyboard-widget.desktop; \
+	fi
+	@if [ -f audio-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 audio-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop; \
+	fi
+	@if [ -f bluetooth-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 bluetooth-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop; \
 	fi
 	
 	@echo "Installing assets to $(FINAL_DATADIR)..."
@@ -50,6 +104,18 @@ dist: build
 	rm -rf dock-linux-amd64 dock-linux-amd64.tar.gz
 	mkdir -p dock-linux-amd64/assets/24 dock-linux-amd64/scripts
 	cp target/release/$(BINARY_NAME) dock-linux-amd64/
+	cp target/release/volume-widget dock-linux-amd64/
+	cp volume-widget.desktop dock-linux-amd64/
+	cp target/release/monitor-widget dock-linux-amd64/
+	cp monitor-widget.desktop dock-linux-amd64/
+	cp target/release/network-widget dock-linux-amd64/
+	cp network-widget.desktop dock-linux-amd64/
+	cp target/release/keyboard-widget dock-linux-amd64/
+	cp keyboard-widget.desktop dock-linux-amd64/
+	cp target/release/audio-widget dock-linux-amd64/
+	cp audio-widget.desktop dock-linux-amd64/
+	cp target/release/bluetooth-widget dock-linux-amd64/
+	cp bluetooth-widget.desktop dock-linux-amd64/
 	cp Makefile dock-linux-amd64/
 	cp assets/font.ttf dock-linux-amd64/assets/
 	cp assets/24/*.svg dock-linux-amd64/assets/24/
@@ -66,5 +132,17 @@ clean:
 
 uninstall:
 	rm -f $(FINAL_BINDIR)/$(BINARY_NAME)
+	rm -f $(FINAL_BINDIR)/volume-widget
+	rm -f $(FINAL_BINDIR)/monitor-widget
+	rm -f $(FINAL_BINDIR)/network-widget
+	rm -f $(FINAL_BINDIR)/keyboard-widget
+	rm -f $(FINAL_BINDIR)/audio-widget
+	rm -f $(FINAL_BINDIR)/bluetooth-widget
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/monitor-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/network-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/keyboard-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop
 	rm -rf $(FINAL_DATADIR)
 	@echo "Uninstallation complete."

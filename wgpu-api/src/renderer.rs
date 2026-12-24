@@ -74,6 +74,116 @@ fn append_draw_span(spans: &mut Vec<DrawSpan>, span: DrawSpan) {
     spans.push(span);
 }
 
+const ROUNDED_CORNER_SEGMENTS: usize = 8;
+const ROUNDED_RECT_POINTS: usize = 4 * (ROUNDED_CORNER_SEGMENTS + 1);
+const ROUNDED_RECT_FILL_VERTICES: usize = ROUNDED_RECT_POINTS * 3;
+const ROUNDED_RECT_STROKE_VERTICES: usize = ROUNDED_RECT_POINTS * 6;
+
+fn rounded_rect_boundary(rect: Rect, radius: f32, scale: f32) -> [[f32; 2]; ROUNDED_RECT_POINTS] {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let x = rect.x * scale;
+    let y = rect.y * scale;
+    let width = (rect.width * scale).max(0.0);
+    let height = (rect.height * scale).max(0.0);
+    let radius = (radius.max(0.0) * scale).min(width.min(height) * 0.5);
+
+    std::array::from_fn(|index| {
+        let corner = index / (ROUNDED_CORNER_SEGMENTS + 1);
+        let segment = index % (ROUNDED_CORNER_SEGMENTS + 1);
+        let (center_x, center_y, start_angle) = match corner {
+            0 => (x + radius, y + radius, std::f32::consts::PI),
+            1 => (x + width - radius, y + radius, -std::f32::consts::FRAC_PI_2),
+            2 => (x + width - radius, y + height - radius, 0.0),
+            _ => (x + radius, y + height - radius, std::f32::consts::FRAC_PI_2),
+        };
+        let angle = start_angle
+            + std::f32::consts::FRAC_PI_2 * segment as f32 / ROUNDED_CORNER_SEGMENTS as f32;
+        [
+            center_x + angle.cos() * radius,
+            center_y + angle.sin() * radius,
+        ]
+    })
+}
+
+fn append_rounded_fill(
+    vertices: &mut Vec<crate::backend::SolidVertex>,
+    rect: Rect,
+    radius: f32,
+    color: [f32; 4],
+    coordinate_scale: f32,
+    surface_width: f32,
+    surface_height: f32,
+) {
+    let points = rounded_rect_boundary(rect, radius, coordinate_scale);
+    let center = [
+        (rect.x + rect.width * 0.5) * coordinate_scale,
+        (rect.y + rect.height * 0.5) * coordinate_scale,
+    ];
+    let to_x = |x: f32| (x / surface_width) * 2.0 - 1.0;
+    let to_y = |y: f32| 1.0 - (y / surface_height) * 2.0;
+
+    for index in 0..ROUNDED_RECT_POINTS {
+        let next = (index + 1) % ROUNDED_RECT_POINTS;
+        vertices.extend_from_slice(&[
+            crate::backend::SolidVertex::new([to_x(center[0]), to_y(center[1])], color),
+            crate::backend::SolidVertex::new(
+                [to_x(points[index][0]), to_y(points[index][1])],
+                color,
+            ),
+            crate::backend::SolidVertex::new([to_x(points[next][0]), to_y(points[next][1])], color),
+        ]);
+    }
+}
+
+fn append_rounded_stroke(
+    vertices: &mut Vec<crate::backend::SolidVertex>,
+    rect: Rect,
+    radius: f32,
+    stroke_width: f32,
+    color: [f32; 4],
+    coordinate_scale: f32,
+    surface_width: f32,
+    surface_height: f32,
+) {
+    let inset = stroke_width
+        .max(0.0)
+        .min(rect.width.min(rect.height).max(0.0) * 0.5);
+    if inset <= 0.0 {
+        return;
+    }
+
+    let inner_rect = Rect::new(
+        rect.x + inset,
+        rect.y + inset,
+        (rect.width - inset * 2.0).max(0.0),
+        (rect.height - inset * 2.0).max(0.0),
+    );
+    let outer = rounded_rect_boundary(rect, radius, coordinate_scale);
+    let inner = rounded_rect_boundary(inner_rect, (radius - inset).max(0.0), coordinate_scale);
+    let to_x = |x: f32| (x / surface_width) * 2.0 - 1.0;
+    let to_y = |y: f32| 1.0 - (y / surface_height) * 2.0;
+
+    for index in 0..ROUNDED_RECT_POINTS {
+        let next = (index + 1) % ROUNDED_RECT_POINTS;
+        let outer_start = [to_x(outer[index][0]), to_y(outer[index][1])];
+        let outer_end = [to_x(outer[next][0]), to_y(outer[next][1])];
+        let inner_start = [to_x(inner[index][0]), to_y(inner[index][1])];
+        let inner_end = [to_x(inner[next][0]), to_y(inner[next][1])];
+        vertices.extend_from_slice(&[
+            crate::backend::SolidVertex::new(outer_start, color),
+            crate::backend::SolidVertex::new(outer_end, color),
+            crate::backend::SolidVertex::new(inner_end, color),
+            crate::backend::SolidVertex::new(outer_start, color),
+            crate::backend::SolidVertex::new(inner_end, color),
+            crate::backend::SolidVertex::new(inner_start, color),
+        ]);
+    }
+}
+
 /// GPU backend to use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RendererBackend {
@@ -1313,8 +1423,34 @@ impl Renderer {
 
         // FIX (v1.5.5): Collect all vertices into batched vectors instead of
         // creating a GPU buffer per primitive.
+        let additional_solid_vertices = commands.iter().fold(0usize, |total, command| {
+            let DrawCommand::Rectangle {
+                radius,
+                stroke,
+                stroke_width,
+                ..
+            } = command
+            else {
+                return total;
+            };
+            let rounded_fill = if radius.is_finite() && *radius > 0.0 {
+                ROUNDED_RECT_FILL_VERTICES.saturating_sub(6)
+            } else {
+                0
+            };
+            let outline = if stroke.is_some() && stroke_width.is_finite() && *stroke_width > 0.0 {
+                ROUNDED_RECT_STROKE_VERTICES
+            } else {
+                0
+            };
+            total.saturating_add(rounded_fill).saturating_add(outline)
+        });
+        let solid_capacity = commands
+            .len()
+            .saturating_mul(6)
+            .saturating_add(additional_solid_vertices);
         let mut solid_vertices: Vec<crate::backend::SolidVertex> =
-            Vec::with_capacity(commands.len() * 6);
+            Vec::with_capacity(solid_capacity);
         let mut textured_vertices: Vec<crate::backend::TexturedVertex> =
             Vec::with_capacity(commands.len() * 6);
         let mut draw_spans = Vec::with_capacity(commands.len());
@@ -1324,25 +1460,64 @@ impl Renderer {
                 crate::render::DrawCommand::Rectangle {
                     rect,
                     color,
-                    radius: _radius,
-                    stroke: _stroke,
-                    stroke_width: _stroke_width,
+                    radius,
+                    stroke,
+                    stroke_width,
                 } => {
-                    let x0 = to_x(rect.x * coordinate_scale);
-                    let y0 = to_y(rect.y * coordinate_scale);
-                    let x1 = to_x((rect.x + rect.width) * coordinate_scale);
-                    let y1 = to_y((rect.y + rect.height) * coordinate_scale);
                     let c = [color.r, color.g, color.b, color.a];
-                    let quad = crate::backend::SolidVertex::quad(x0, y0, x1 - x0, y1 - y0, c);
                     let start = solid_vertices.len();
-                    solid_vertices.extend_from_slice(&quad);
+                    if radius.is_finite() && *radius > 0.0 {
+                        append_rounded_fill(
+                            &mut solid_vertices,
+                            *rect,
+                            *radius,
+                            c,
+                            coordinate_scale,
+                            width,
+                            height,
+                        );
+                    } else {
+                        let x0 = to_x(rect.x * coordinate_scale);
+                        let y0 = to_y(rect.y * coordinate_scale);
+                        let x1 = to_x((rect.x + rect.width) * coordinate_scale);
+                        let y1 = to_y((rect.y + rect.height) * coordinate_scale);
+                        let quad = crate::backend::SolidVertex::quad(x0, y0, x1 - x0, y1 - y0, c);
+                        solid_vertices.extend_from_slice(&quad);
+                    }
                     append_draw_span(
                         &mut draw_spans,
                         DrawSpan::Solid {
                             start,
-                            vertex_count: quad.len(),
+                            vertex_count: solid_vertices.len() - start,
                         },
                     );
+                    if let Some(stroke_color) =
+                        stroke.filter(|_| stroke_width.is_finite() && *stroke_width > 0.0)
+                    {
+                        let start = solid_vertices.len();
+                        append_rounded_stroke(
+                            &mut solid_vertices,
+                            *rect,
+                            if radius.is_finite() { *radius } else { 0.0 },
+                            *stroke_width,
+                            [
+                                stroke_color.r,
+                                stroke_color.g,
+                                stroke_color.b,
+                                stroke_color.a,
+                            ],
+                            coordinate_scale,
+                            width,
+                            height,
+                        );
+                        append_draw_span(
+                            &mut draw_spans,
+                            DrawSpan::Solid {
+                                start,
+                                vertex_count: solid_vertices.len() - start,
+                            },
+                        );
+                    }
                 }
                 crate::render::DrawCommand::Image {
                     dest_rect,
@@ -1803,6 +1978,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn rounded_rect_boundary_uses_rounded_corners_and_clamps_oversized_radius() {
+        let rect = Rect::new(4.0, 8.0, 80.0, 40.0);
+        let boundary = rounded_rect_boundary(rect, 12.0, 1.0);
+        assert!((boundary[0][0] - 4.0).abs() < 0.001);
+        assert!((boundary[0][1] - 20.0).abs() < 0.001);
+        assert!(!boundary.iter().any(|point| {
+            (point[0] - rect.x).abs() < 0.001 && (point[1] - rect.y).abs() < 0.001
+        }));
+        assert!(boundary.iter().all(|point| {
+            point[0] >= rect.x - 0.001
+                && point[0] <= rect.x + rect.width + 0.001
+                && point[1] >= rect.y - 0.001
+                && point[1] <= rect.y + rect.height + 0.001
+        }));
+
+        let clamped = rounded_rect_boundary(rect, 50.0, 1.0);
+        assert!((clamped[0][1] - (rect.y + rect.height * 0.5)).abs() < 0.001);
     }
 
     #[test]

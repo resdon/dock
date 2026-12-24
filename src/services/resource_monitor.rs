@@ -30,7 +30,9 @@ static FRAME_TIMESTAMPS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 pub fn increment_frame_counter() {
     let mut timestamps = FRAME_TIMESTAMPS.lock().unwrap_or_else(|e| e.into_inner());
     // Prune old entries outside the rolling window to keep memory bounded.
-    let cutoff = Instant::now().checked_sub(Duration::from_secs_f64(FPS_WINDOW_SECS + 1.0)).unwrap_or(Instant::now());
+    let cutoff = Instant::now()
+        .checked_sub(Duration::from_secs_f64(FPS_WINDOW_SECS + 1.0))
+        .unwrap_or(Instant::now());
     timestamps.retain(|t| *t > cutoff);
     timestamps.push(Instant::now());
 }
@@ -40,7 +42,9 @@ pub fn increment_frame_counter() {
 pub fn get_fps() -> f64 {
     let mut timestamps = FRAME_TIMESTAMPS.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
-    let cutoff = now.checked_sub(Duration::from_secs_f64(FPS_WINDOW_SECS)).unwrap_or(now);
+    let cutoff = now
+        .checked_sub(Duration::from_secs_f64(FPS_WINDOW_SECS))
+        .unwrap_or(now);
     // Count frames within the rolling window
     let count = timestamps.iter().filter(|t| **t > cutoff).count() as f64;
     // Prune old entries
@@ -159,9 +163,7 @@ pub fn start_resource_monitor() {
                 // PSS (Proportional Set Size) reflects the actual memory cost if
                 // the process is killed, while RSS overstates by counting shared
                 // library pages at full size. Fall back to RSS if PSS is unavailable.
-                let memory_mb = query_pss_mb().unwrap_or_else(|| {
-                    process.memory() / 1024 / 1024
-                });
+                let memory_mb = query_pss_mb().unwrap_or_else(|| process.memory() / 1024 / 1024);
                 let cpu_usage = process.cpu_usage();
 
                 // Query VRAM from nvidia-smi

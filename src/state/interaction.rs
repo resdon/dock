@@ -3,11 +3,33 @@
 //! Utility methods for querying and updating interaction state.
 
 use super::AppState;
+use crate::models::system::WindowId;
 use std::path::PathBuf;
 use std::sync::Arc;
+use wayland_client::backend::ObjectId;
 use wayland_client::QueueHandle;
 
 use crate::geometry::popup::{PopupGeometry, PopupType};
+
+fn migrate_steam_game_pin(pinned_apps: &mut Vec<String>, source_pin: &str, steam_id: &str) -> bool {
+    let Some(source_index) = pinned_apps
+        .iter()
+        .position(|pinned| pinned.eq_ignore_ascii_case(source_pin))
+    else {
+        return false;
+    };
+
+    let target_already_pinned = pinned_apps
+        .iter()
+        .enumerate()
+        .any(|(index, pinned)| index != source_index && pinned.eq_ignore_ascii_case(steam_id));
+    if target_already_pinned {
+        pinned_apps.remove(source_index);
+    } else {
+        pinned_apps[source_index] = steam_id.to_string();
+    }
+    true
+}
 
 impl AppState {
     pub fn update_focus_timer(&mut self) {
@@ -159,7 +181,82 @@ impl AppState {
             "request queued app_id={app_id} size={}",
             self.config.icon_size
         ));
-        self.icon_load.request(app_id, self.config.icon_size);
+        self.icon_load
+            .request(app_id.clone(), app_id, self.config.icon_size);
+    }
+
+    /// Queues a Steam artwork override when a window's own process or exact title
+    /// identifies an installed Steam game, and retains its launch ID for pinning.
+    pub fn request_steam_icon_for_window(&mut self, window_id: &crate::models::system::WindowId) {
+        let Some((app_id, title, process_id)) = self.windows.get(window_id).map(|window| {
+            (
+                window.app_id.as_ref().map(|app_id| app_id.0.clone()),
+                window.title.clone(),
+                window.process_id,
+            )
+        }) else {
+            return;
+        };
+        let Some(app_id) = app_id else {
+            return;
+        };
+        let process_id = process_id.map(|process_id| sysinfo::Pid::from_u32(process_id.0));
+        let Some(steam_icon_id) = crate::resolvers::steam::resolve_steam_icon_id_for_window(
+            &app_id,
+            &title,
+            &self.sys_scanner,
+            process_id,
+        ) else {
+            if self.steam_launch_targets.remove(window_id).is_some() {
+                self.invalidate_dock_app_cache();
+                self.needs_redraw = true;
+            }
+            return;
+        };
+
+        let previous_target = self
+            .steam_launch_targets
+            .insert(window_id.clone(), steam_icon_id.clone());
+        if previous_target.as_deref() != Some(steam_icon_id.as_str()) {
+            self.invalidate_dock_app_cache();
+            self.needs_redraw = true;
+        }
+
+        // Earlier versions stored a Steam game's compositor app ID (often
+        // `gamescope`) as the pin. Replace that pin once its exact game AppID is
+        // known so it remains launchable after the window closes.
+        let source_pin = crate::handlers::dock::normalize_app_id(&app_id);
+        if migrate_steam_game_pin(&mut self.pinned_apps, &source_pin, &steam_icon_id) {
+            if let Err(error) = crate::cache::persistence::save_pinned_apps(&self.pinned_apps) {
+                tracing::warn!("failed to migrate Steam game pin: {error}");
+            }
+            self.invalidate_dock_app_cache();
+            self.needs_redraw = true;
+        }
+
+        let request_identity = (app_id.clone(), steam_icon_id.clone());
+        if !self.steam_icon_requests.insert(request_identity) {
+            return;
+        }
+
+        crate::diagnostics::icon_debug(format_args!(
+            "Steam window association app_id={} title={:?} pid={:?} lookup_app_id={}",
+            app_id,
+            title,
+            process_id.map(|pid| pid.as_u32()),
+            steam_icon_id
+        ));
+        self.pending_icon_searches.insert(app_id.clone());
+        self.needs_redraw = true;
+        self.icon_load
+            .request(app_id, steam_icon_id, self.config.icon_size);
+    }
+
+    /// Returns the Steam game's launch ID associated with a live Wayland window.
+    pub fn steam_launch_target_for_window(&self, object_id: &ObjectId) -> Option<&str> {
+        self.steam_launch_targets
+            .get(&WindowId(object_id.clone()))
+            .map(String::as_str)
     }
 
     /// Polls background load queue and returns true if any new icons were inserted
@@ -234,5 +331,38 @@ impl AppState {
 
         // No redraw is requested here: the caller already observes the animation
         // transition from interaction::update().
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::migrate_steam_game_pin;
+
+    #[test]
+    fn migrates_legacy_gamescope_pin_without_changing_its_order() {
+        let mut pinned = vec![
+            "steam".to_string(),
+            "gamescope".to_string(),
+            "firefox".to_string(),
+        ];
+
+        assert!(migrate_steam_game_pin(
+            &mut pinned,
+            "gamescope",
+            "steam_icon_730"
+        ));
+        assert_eq!(pinned, ["steam", "steam_icon_730", "firefox"]);
+    }
+
+    #[test]
+    fn removes_legacy_pin_when_game_id_is_already_pinned() {
+        let mut pinned = vec!["gamescope".to_string(), "steam_icon_730".to_string()];
+
+        assert!(migrate_steam_game_pin(
+            &mut pinned,
+            "gamescope",
+            "steam_icon_730"
+        ));
+        assert_eq!(pinned, ["steam_icon_730"]);
     }
 }

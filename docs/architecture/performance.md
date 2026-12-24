@@ -48,6 +48,10 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 - **Solution**: Cache resolved icon paths and decoded images.
 - **Implementation**: `dashmap::DashMap` for concurrent access.
 - **Eviction**: Clean up when icons are removed; consider LRU for bounded growth.
+- Steam game icons are resolved for the specific window: the associated process
+  tree is checked first, followed by an exact app-ID/title match against installed
+  Steam manifests. The loader looks up `steam_icon_<appid>` and caches the result
+  under that window's app key; it does not guess from unrelated running games.
 
 ### Image Decode Cache
 

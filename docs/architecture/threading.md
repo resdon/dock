@@ -14,11 +14,13 @@ flowchart LR
     I[System Monitor] --> J[Process Scanner]
     K[Background-App Monitor] --> L[Process and Icon Scan]
     M[Desktop Grid Worker] --> N[Desktop Scan, Icon Decode, Index Cache]
+    P[Mounted-Volume Monitor] --> Q[mountinfo and statvfs]
     A -.->|channels| E
     A -.->|channels| G
     A -.->|channels| I
     K -.->|changed snapshots| A
     N -.->|snapshots / saved positions| A
+    Q -.->|bounded snapshot channel + eventfd| A
 ```
 
 ## Main Thread (Wayland + Rendering)
@@ -93,6 +95,32 @@ flowchart LR
 - Desktop-grid scanning checks `~/Desktop` every three seconds, loads file-type
   icons off-thread, and sends snapshots to the Wayland thread; position-cache
   writes are also handled by that worker.
+- The standalone `volume-widget` scans `/proc/self/mountinfo` and queries
+  filesystem capacity with `statvfs` every second by default on a worker thread.
+  A UI refresh request unparks that worker for an immediate scan. Changed
+  snapshots travel over a bounded channel and signal the Wayland poll loop
+  through eventfd; renderer and Wayland operations remain on the main thread.
+  Dropping the monitor requests shutdown without joining through a potentially
+  blocking remote-filesystem syscall.
+- The standalone `monitor-widget` refreshes `sysinfo` process data plus procfs
+  and sysfs CPU, memory, disk, network, and temperature counters on a worker
+  thread. Optional NVIDIA host/process data is queried through `nvidia-smi`;
+  query, filesystem I/O, and application grouping never run on its Wayland/render
+  thread. The monitor builds a catalog of visible XDG desktop entries at startup;
+  matching launcher processes and their descendants are aggregated into one row
+  per app. Otherwise-unmatched processes can be folded into an app when they share
+  an unambiguous app-specific systemd unit (`app-*`/`snap.*` scopes or a dedicated
+  `.service` unit) with a matched process. Broad login/session scopes and
+  `/proc/<pid>/comm` fallback matching are excluded to avoid attributing unrelated
+  process memory to an app. Unmatched daemons remain omitted. Native executable
+  entries and Flatpak app IDs are supported. Snapshots use a capacity-one channel
+  and eventfd wakeup, so queued stale snapshots are not accumulated. The UI sorts
+  app rows on its Wayland thread and debounces header-driven sort changes for one
+  second.
+  Per-app network rates are read from optional `nethogs` trace output on a
+  dedicated reader thread, then mapped by PID during the normal one-second
+  process sample. The UI remains `N/A` until a fresh capture is available; absent
+  or unauthorized `nethogs` does not substitute host-wide interface totals.
 
 ## Cross-Thread Communication Patterns
 

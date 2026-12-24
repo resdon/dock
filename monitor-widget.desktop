@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=Monitor processes and system resource usage
+Exec=monitor-widget
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

@@ -18,8 +18,7 @@ pub enum InputTarget {
     Outside,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum DropTarget {
     App(AppId),
     Window(WindowId),
@@ -29,7 +28,6 @@ pub enum DropTarget {
     #[default]
     None,
 }
-
 
 #[derive(Clone, Debug)]
 pub struct PointerRuntimeState {

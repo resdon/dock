@@ -138,11 +138,11 @@ pub enum DrawCommand {
         rect: Rect,
         /// Fill color.
         color: Color,
-        /// Corner radius (0 = sharp corners).
+        /// Corner radius in logical pixels; zero keeps sharp corners.
         radius: f32,
         /// Optional stroke color.
         stroke: Option<Color>,
-        /// Stroke width.
+        /// Stroke width in logical pixels.
         stroke_width: f32,
     },
     /// Draw a textured quad.

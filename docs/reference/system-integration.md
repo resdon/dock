@@ -102,6 +102,22 @@ sysinfo provides system monitoring information. Dock uses it for:
 - sysinfo updates are synchronous and may be slow.
 - Use periodic updates rather than per-frame queries.
 - Cache results to avoid frequent system calls.
+- The standalone monitor reads `/proc/<pid>/smaps_rollup` directly for PSS and
+  does not mix in RSS. An app total is unavailable if any attributed process
+  lacks a readable PSS value or if its aggregate exceeds host `MemTotal`.
+  `DOCK_MONITOR_DEBUG=1` logs attributed PIDs and PSS byte values for diagnosis.
+- Linux thread/task entries are excluded from app aggregation because each TID
+  shares its process address space; counting every thread's `smaps_rollup` would
+  multiply the same PSS. Distinct child processes are still included.
+- Process association uses `/proc/<pid>/cgroup` only for application-specific
+  `app-*`/`snap.*` scopes or dedicated service units. Broad login/session scopes
+  and process-name fallback are excluded to avoid adding unrelated memory to an
+  app row; parsing uses the standard library.
+- Per-app network down/up rates are sourced from optional `nethogs` trace mode
+  (`nethogs -t -d 1 -C`) and mapped to sampled process IDs. It must be installed
+  and have packet-capture permissions; absent, denied, exited, or stale capture
+  remains `N/A`. A process absent from a fresh trace sample is treated as idle
+  (`0`), and host-wide procfs counters are never copied into app rows.
 
 ---
 

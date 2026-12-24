@@ -198,7 +198,8 @@ pub fn draw_context_menu_popup(
                 for b in item.label.bytes() {
                     content_hash = content_hash.wrapping_mul(31).wrapping_add(b as u64);
                 }
-                content_hash = content_hash.wrapping_mul(37)
+                content_hash = content_hash
+                    .wrapping_mul(37)
                     .wrapping_add(match &item.item_type {
                         MenuItemType::CloseApp => 1,
                         MenuItemType::LaunchNew => 2,
@@ -207,13 +208,22 @@ pub fn draw_context_menu_popup(
                         _ => 0,
                     } as u64);
             }
-            content_hash = content_hash.wrapping_mul(43)
+            content_hash = content_hash
+                .wrapping_mul(43)
                 .wrapping_add(hovered_item as u64)
-                .wrapping_add(popup.current_app_id.as_deref().map(|s| {
-                    let mut h: u64 = 0;
-                    for b in s.bytes() { h = h.wrapping_mul(31).wrapping_add(b as u64); }
-                    h
-                }).unwrap_or(0));
+                .wrapping_add(
+                    popup
+                        .current_app_id
+                        .as_deref()
+                        .map(|s| {
+                            let mut h: u64 = 0;
+                            for b in s.bytes() {
+                                h = h.wrapping_mul(31).wrapping_add(b as u64);
+                            }
+                            h
+                        })
+                        .unwrap_or(0),
+                );
             for byte in frame.config.context_menu_bg_color.bytes() {
                 content_hash = content_hash.wrapping_mul(47).wrapping_add(byte as u64);
             }
@@ -371,14 +381,24 @@ pub fn draw_context_menu_popup(
             let gpu_success = if let Some(ref mut renderer) = gpu_context {
                 if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
                     match dmabuf_pool.acquire_texture(
-                        adapter, device, qh, dmabuf_state,
-                        geom.phys_width as u32, geom.phys_height as u32,
+                        adapter,
+                        device,
+                        qh,
+                        dmabuf_state,
+                        geom.phys_width as u32,
+                        geom.phys_height as u32,
                     ) {
                         Ok((texture, export_info, slot_handle)) => {
-                            if renderer.render_to_texture(
-                                &texture, geom.phys_width as u32, geom.phys_height as u32,
-                                1.0, &draw_commands,
-                            ).is_err() {
+                            if renderer
+                                .render_to_texture(
+                                    &texture,
+                                    geom.phys_width as u32,
+                                    geom.phys_height as u32,
+                                    1.0,
+                                    &draw_commands,
+                                )
+                                .is_err()
+                            {
                                 false
                             } else {
                                 match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(

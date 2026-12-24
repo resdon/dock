@@ -229,10 +229,10 @@ pub fn get_windows_for_app(
 
 /// Normalize an app ID for matching against Wayland window app_ids.
 ///
-/// Handles Steam app IDs (strips `steam_icon_` prefix) and other edge cases.
+/// Preserves explicit Steam game IDs and normalizes compositor app-ID variants.
 pub fn normalize_app_id(app_id: &str) -> String {
     let mut id = app_id.to_string();
-    if !id.starts_with("steam_icon_") {
+    if !id.starts_with("steam_icon_") && !id.starts_with("steam_app_") {
         if let Some(idx) = id.rfind('_') {
             if id[idx + 1..].chars().all(|c| c.is_numeric()) {
                 id = id[..idx].to_string();
@@ -300,5 +300,97 @@ pub fn launch_app_with_files(app_id: &str, files: &[std::path::PathBuf]) {
 
     if let Err(_error) = command.spawn() {
         // Failed to start launcher
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_app_id;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "target/launcher-test-{}-{unique}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_executable(path: &std::path::Path, contents: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::write(path, contents).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn steam_app_ids_keep_the_numeric_id_when_normalized() {
+        assert_eq!(normalize_app_id("steam_app_730"), "steam_app_730");
+    }
+
+    #[test]
+    fn launcher_resolves_startup_wm_class_to_desktop_id() {
+        let temp = TestDirectory::new();
+        let applications = temp.0.join("data/applications");
+        let bin = temp.0.join("bin");
+        fs::create_dir_all(&applications).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+
+        fs::write(
+            applications.join("jetbrains-rustrover-45dbd4a1.desktop"),
+            "[Desktop Entry]\nType=Application\nName=RustRover\nStartupWMClass=jetbrains-rustrover\nExec=/opt/rustrover/bin/rustrover\n",
+        )
+        .unwrap();
+
+        let log = temp.0.join("launch-args");
+        write_executable(
+            &bin.join("setsid"),
+            "#!/bin/sh\n[ \"$1\" = \"-f\" ] && shift\nexec \"$@\"\n",
+        );
+        write_executable(
+            &bin.join("gtk-launch"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$DOCK_TEST_LAUNCH_LOG\"\n",
+        );
+
+        let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/launcher.sh");
+        let output = Command::new("bash")
+            .arg(launcher)
+            .arg("jetbrains-rustrover")
+            .env("HOME", &temp.0)
+            .env("XDG_DATA_HOME", temp.0.join("data"))
+            .env("XDG_DATA_DIRS", temp.0.join("system-data"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("DOCK_TEST_LAUNCH_LOG", &log)
+            .env_remove("DOCK_LAUNCH_DEBUG")
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "launcher failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(log).unwrap().trim(),
+            "jetbrains-rustrover-45dbd4a1"
+        );
     }
 }

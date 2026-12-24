@@ -33,3 +33,4 @@ pub mod desktop_files;
 pub mod running_apps_block;
 pub mod screen_grid;
 pub mod side_bars;
+pub mod standalone_widgets;

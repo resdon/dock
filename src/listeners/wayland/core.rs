@@ -331,6 +331,10 @@ impl KeyboardHandler for AppState {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        if self.generic_gui.keyboard_focus(surface, true) {
+            self.needs_redraw = true;
+            return;
+        }
         crate::app::desktop_files::handle_keyboard_focus(self, surface, true);
     }
 
@@ -342,6 +346,10 @@ impl KeyboardHandler for AppState {
         surface: &wayland_client::protocol::wl_surface::WlSurface,
         _serial: u32,
     ) {
+        if self.generic_gui.keyboard_focus(surface, false) {
+            self.needs_redraw = true;
+            return;
+        }
         crate::app::desktop_files::handle_keyboard_focus(self, surface, false);
     }
 
@@ -353,6 +361,10 @@ impl KeyboardHandler for AppState {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.generic_gui.key_event(&event) {
+            self.needs_redraw = true;
+            return;
+        }
         crate::app::desktop_files::handle_keyboard_event(self, &event);
     }
 
@@ -364,6 +376,10 @@ impl KeyboardHandler for AppState {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.generic_gui.key_event(&event) {
+            self.needs_redraw = true;
+            return;
+        }
         crate::app::desktop_files::handle_keyboard_event(self, &event);
     }
 
@@ -373,8 +389,11 @@ impl KeyboardHandler for AppState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wayland_client::protocol::wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.generic_gui.key_release(&event) {
+            self.needs_redraw = true;
+        }
     }
 
     fn update_modifiers(

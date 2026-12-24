@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard Layout
+Comment=Show the active keyboard layout when available
+Exec=keyboard-widget
+Icon=input-keyboard
+Terminal=false
+Categories=System;

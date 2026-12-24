@@ -7,6 +7,48 @@ Dock is a **desktop application** that runs on Linux under Wayland. It has two m
 1. **`wgpu-api`** — A GPU rendering library with physics, video, and Wayland integration
 2. **`src/`** — The application layer that uses wgpu-api to build the dock
 
+The application layer also exposes renderer-independent generic window and
+component models in `src/gui/`. Windows, sections, headers, footers, buttons,
+text fields, popup menus, table rows, columns, cells, and drag-selection overlays
+carry shared behavior metadata for dynamic layout, visibility and enablement,
+opacity, hit-testing, accessibility, and custom properties. Textures can be
+referenced by application-defined keys and normalized UV regions, with separate
+overrides for normal, hover, pressed, disabled, focused, and selected states;
+the renderer remains responsible for resolving and owning actual resources.
+Keyframed animation descriptions support event triggers, easing, delays, and
+repeat policies. Typed dynamic values and data bindings can link model paths,
+component properties, and command arguments, while event bindings route
+interactions to named host commands and incoming command bindings map payloads
+back to component properties. Existing specialized models still provide
+Unicode-aware text editing, nested menu actions, table sorting and selection,
+and window-header controls. The models do not create Wayland or GPU resources.
+The built-in `src/gui/render.rs` adapter translates built-in elements into
+`wgpu-api` draw commands, while `src/gui/runtime.rs` provides pointer/keyboard
+hit-testing, focus, editing, and host-action generation. The app-owned
+`GuiSurfaceRegistry` routes events for registered surfaces; consuming code still
+owns surface lifecycle, renderer submission/presentation, texture resolution,
+application-specific layout/data, animation playback, and command execution.
+See [gui.md](gui.md) for coordinate, ownership, validation, and consumer
+responsibilities, including the limits of generic-container validation.
+
+The separate `volume-widget` binary reuses these GUI models for a mounted-volume
+panel. Direct launches default to the top-right of the first output; launches
+from the dock place it beside the clicked status strip on that output. It owns
+its own Wayland layer surface and renderer, while a worker scans mountinfo and
+filesystem capacity; it runs independently of the dock executable. The
+`monitor-widget` binary similarly provides a standalone process/resource table.
+Its worker samples process and host metrics off-thread, and the Wayland thread
+handles table rendering, sorting, and input.
+
+The dashed status-icon strip maps to the standalone network, system monitor,
+mounted-volume, audio, and Bluetooth binaries; the keyboard-layout flag opens
+the keyboard status panel. The dock launches these as sibling executables (or via
+`PATH`) and positions the selected panel beside the clicked strip on that same
+output.
+Direct launches retain their top-right fallback. The dock owns at most one child
+at a time, closing the active panel when its icon is clicked again or another
+widget is selected.
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                        Application Layer                        │

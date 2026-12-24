@@ -142,12 +142,7 @@ pub fn draw_audio_popup(
 
     // Yellow accent bar at top
     draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-        rect: wgpu_api::Rect::new(
-            8.0 * scale_f32,
-            0.0,
-            24.0 * scale_f32,
-            3.0 * scale_f32,
-        ),
+        rect: wgpu_api::Rect::new(8.0 * scale_f32, 0.0, 24.0 * scale_f32, 3.0 * scale_f32),
         color: wgpu_api::Color {
             r: 250.0 / 255.0,
             g: 204.0 / 255.0,
@@ -187,7 +182,12 @@ pub fn draw_audio_popup(
 
     // Separator line
     draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-        rect: wgpu_api::Rect::new(8.0 * scale_f32, 23.0 * scale_f32, 164.0 * scale_f32, 1.0 * scale_f32),
+        rect: wgpu_api::Rect::new(
+            8.0 * scale_f32,
+            23.0 * scale_f32,
+            164.0 * scale_f32,
+            1.0 * scale_f32,
+        ),
         color: wgpu_api::Color {
             r: 80.0 / 255.0,
             g: 80.0 / 255.0,
@@ -257,7 +257,8 @@ pub fn draw_audio_popup(
             stroke_width: 0.0,
         });
         // Output volume slider fill
-        let output_fill = ((111.0_f32 - 6.0).max(1.0) * snapshot.output_volume.clamp(0.0, 1.0)).round();
+        let output_fill =
+            ((111.0_f32 - 6.0).max(1.0) * snapshot.output_volume.clamp(0.0, 1.0)).round();
         if output_fill > 0.0 {
             draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(
@@ -281,9 +282,16 @@ pub fn draw_audio_popup(
         if let Some(device_id) = snapshot.default_output {
             if let Some(device) = snapshot.outputs.iter().find(|d| d.id == device_id) {
                 let short = device.name.chars().take(18).collect::<String>()
-                    + if device.name.chars().count() > 18 { "..." } else { "" };
+                    + if device.name.chars().count() > 18 {
+                        "..."
+                    } else {
+                        ""
+                    };
                 draw_commands.push(wgpu_api::DrawCommand::Text {
-                    position: wgpu_api::Point::new(8.0 * scale_f32, OUTPUT_DEVICE_Y as f32 * scale_f32),
+                    position: wgpu_api::Point::new(
+                        8.0 * scale_f32,
+                        OUTPUT_DEVICE_Y as f32 * scale_f32,
+                    ),
                     content: short,
                     font_size: 7.0 * scale_f32,
                     color: wgpu_api::Color {
@@ -299,7 +307,12 @@ pub fn draw_audio_popup(
 
         // Separator
         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-            rect: wgpu_api::Rect::new(8.0 * scale_f32, 72.0 * scale_f32, 164.0 * scale_f32, 1.0 * scale_f32),
+            rect: wgpu_api::Rect::new(
+                8.0 * scale_f32,
+                72.0 * scale_f32,
+                164.0 * scale_f32,
+                1.0 * scale_f32,
+            ),
             color: wgpu_api::Color {
                 r: 80.0 / 255.0,
                 g: 80.0 / 255.0,
@@ -355,7 +368,8 @@ pub fn draw_audio_popup(
             stroke_width: 0.0,
         });
         // Input volume slider fill
-        let input_fill = ((111.0_f32 - 6.0).max(1.0) * snapshot.input_volume.clamp(0.0, 1.0)).round();
+        let input_fill =
+            ((111.0_f32 - 6.0).max(1.0) * snapshot.input_volume.clamp(0.0, 1.0)).round();
         if input_fill > 0.0 {
             draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(
@@ -379,9 +393,16 @@ pub fn draw_audio_popup(
         if let Some(device_id) = snapshot.default_input {
             if let Some(device) = snapshot.inputs.iter().find(|d| d.id == device_id) {
                 let short = device.name.chars().take(18).collect::<String>()
-                    + if device.name.chars().count() > 18 { "..." } else { "" };
+                    + if device.name.chars().count() > 18 {
+                        "..."
+                    } else {
+                        ""
+                    };
                 draw_commands.push(wgpu_api::DrawCommand::Text {
-                    position: wgpu_api::Point::new(8.0 * scale_f32, INPUT_DEVICE_Y as f32 * scale_f32),
+                    position: wgpu_api::Point::new(
+                        8.0 * scale_f32,
+                        INPUT_DEVICE_Y as f32 * scale_f32,
+                    ),
                     content: short,
                     font_size: 7.0 * scale_f32,
                     color: wgpu_api::Color {
@@ -397,7 +418,12 @@ pub fn draw_audio_popup(
 
         // Streams section
         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-            rect: wgpu_api::Rect::new(8.0 * scale_f32, 123.0 * scale_f32, 164.0 * scale_f32, 1.0 * scale_f32),
+            rect: wgpu_api::Rect::new(
+                8.0 * scale_f32,
+                123.0 * scale_f32,
+                164.0 * scale_f32,
+                1.0 * scale_f32,
+            ),
             color: wgpu_api::Color {
                 r: 80.0 / 255.0,
                 g: 80.0 / 255.0,
@@ -438,7 +464,11 @@ pub fn draw_audio_popup(
             for (index, stream) in snapshot.streams.iter().take(2).enumerate() {
                 let row_y = STREAM_ROW_START_Y + index as i32 * STREAM_ROW_HEIGHT;
                 let name = stream.name.chars().take(23).collect::<String>()
-                    + if stream.name.chars().count() > 23 { "..." } else { "" };
+                    + if stream.name.chars().count() > 23 {
+                        "..."
+                    } else {
+                        ""
+                    };
                 draw_commands.push(wgpu_api::DrawCommand::Text {
                     position: wgpu_api::Point::new(8.0 * scale_f32, (row_y + 9) as f32 * scale_f32),
                     content: name,
@@ -470,7 +500,8 @@ pub fn draw_audio_popup(
                     stroke: None,
                     stroke_width: 0.0,
                 });
-                let stream_fill = ((111.0_f32 - 6.0).max(1.0) * stream.volume.clamp(0.0, 1.0)).round();
+                let stream_fill =
+                    ((111.0_f32 - 6.0).max(1.0) * stream.volume.clamp(0.0, 1.0)).round();
                 if stream_fill > 0.0 {
                     draw_commands.push(wgpu_api::DrawCommand::Rectangle {
                         rect: wgpu_api::Rect::new(
@@ -491,7 +522,10 @@ pub fn draw_audio_popup(
                     });
                 }
                 draw_commands.push(wgpu_api::DrawCommand::Text {
-                    position: wgpu_api::Point::new(124.0 * scale_f32, (row_y + 22) as f32 * scale_f32),
+                    position: wgpu_api::Point::new(
+                        124.0 * scale_f32,
+                        (row_y + 22) as f32 * scale_f32,
+                    ),
                     content: format!("{}%", (stream.volume * 100.0).round() as u32),
                     font_size: 7.0 * scale_f32,
                     color: wgpu_api::Color {
@@ -541,14 +575,24 @@ pub fn draw_audio_popup(
     let gpu_success = if let Some(ref mut renderer) = gpu_context {
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             match dmabuf_pool.acquire_texture(
-                adapter, device, qh, dmabuf_state,
-                phys_width as u32, phys_height as u32,
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                phys_width as u32,
+                phys_height as u32,
             ) {
                 Ok((texture, export_info, slot_handle)) => {
-                    if renderer.render_to_texture(
-                        &texture, phys_width as u32, phys_height as u32,
-                        1.0, &draw_commands,
-                    ).is_err() {
+                    if renderer
+                        .render_to_texture(
+                            &texture,
+                            phys_width as u32,
+                            phys_height as u32,
+                            1.0,
+                            &draw_commands,
+                        )
+                        .is_err()
+                    {
                         false
                     } else {
                         match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -560,13 +604,17 @@ pub fn draw_audio_popup(
                         ) {
                             Ok(wl_buffer) => {
                                 match slot_handle {
-                                    Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                    Some((k, idx)) => {
+                                        dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                    }
                                     None => dmabuf_pool.set_fallback_buffer_id(
                                         wl_buffer.id(),
                                         (phys_width as u64) * (phys_height as u64) * 4,
                                     ),
                                 }
-                                popup.surface.set_buffer_scale(scale.round().max(1.0) as i32);
+                                popup
+                                    .surface
+                                    .set_buffer_scale(scale.round().max(1.0) as i32);
                                 popup.surface.attach(Some(&wl_buffer), 0, 0);
                                 popup.surface.damage_buffer(0, 0, phys_width, phys_height);
                                 let region = compositor_state.wl_compositor().create_region(qh, ());
@@ -749,11 +797,7 @@ mod tests {
             default_output: Some(42),
             ..AudioSnapshot::default()
         };
-        let target = slider_target_at(
-            &snapshot,
-            63.5,
-            OUTPUT_SLIDER_Y as f64,
-        );
+        let target = slider_target_at(&snapshot, 63.5, OUTPUT_SLIDER_Y as f64);
         assert_eq!(target, Some(AudioSliderTarget::Output));
         let action = action_for_audio_slider(target.unwrap(), &snapshot, 63.5).unwrap();
         match action {
@@ -802,19 +846,11 @@ mod tests {
             default_output: Some(11),
             ..AudioSnapshot::default()
         };
-        match action_for_audio_popup_click(
-            &snapshot,
-            165.0,
-            OUTPUT_DEVICE_Y as f64 + 5.0,
-        ) {
+        match action_for_audio_popup_click(&snapshot, 165.0, OUTPUT_DEVICE_Y as f64 + 5.0) {
             Some(AudioAction::SetDefaultOutput { node_id }) => assert_eq!(node_id, 22),
             _ => panic!("expected next-output action"),
         }
-        match action_for_audio_popup_click(
-            &snapshot,
-            15.0,
-            OUTPUT_DEVICE_Y as f64 + 5.0,
-        ) {
+        match action_for_audio_popup_click(&snapshot, 15.0, OUTPUT_DEVICE_Y as f64 + 5.0) {
             Some(AudioAction::SetDefaultOutput { node_id }) => assert_eq!(node_id, 33),
             _ => panic!("expected previous-output action"),
         }
@@ -839,11 +875,7 @@ mod tests {
             ],
             ..AudioSnapshot::default()
         };
-        let target = slider_target_at(
-            &snapshot,
-            63.0,
-            (STREAM_ROW_START_Y + 19) as f64,
-        );
+        let target = slider_target_at(&snapshot, 63.0, (STREAM_ROW_START_Y + 19) as f64);
         assert_eq!(target, Some(AudioSliderTarget::Stream(77)));
     }
 }

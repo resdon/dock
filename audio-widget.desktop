@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Volume Mixer
+Comment=Control output, microphone, and application audio levels
+Exec=audio-widget
+Icon=audio-volume-high
+Terminal=false
+Categories=AudioVideo;

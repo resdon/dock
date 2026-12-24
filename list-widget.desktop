@@ -1,5 +1,8 @@
 [Desktop Entry]
 Name=List Widget Test
+Comment=Test the dock's compact list widget
 Exec=list-widget
 Type=Application
+Icon=view-list
+Terminal=false
 Categories=Utility;

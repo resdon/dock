@@ -34,7 +34,8 @@ pub(crate) fn date_time_block_horizontal_margins(
 
     let current_left = match anchor {
         crate::config::DockAnchor::Bottom | crate::config::DockAnchor::Top => {
-            output_width - date_time_block_right_margin(output_width, dock_width, gap, block_width)
+            output_width
+                - date_time_block_right_margin(output_width, dock_width, gap, block_width)
                 - block_width
         }
         crate::config::DockAnchor::Left => margin,
@@ -89,7 +90,7 @@ impl AppState {
         windows.sort_by_key(|window| (window.order_index, window.id.0.protocol_id()));
         for window in windows {
             let raw_id = raw_window_app_id(window);
-            let id = self.canonical_running_app_id(&raw_id);
+            let id = self.canonical_running_window_app_id(window, &raw_id);
             if !apps_in_dock.contains(&id) {
                 apps_in_dock.push(id);
             }
@@ -101,7 +102,7 @@ impl AppState {
         let mut running_by_app: HashMap<String, Vec<ObjectId>> = HashMap::new();
         for (id, window) in &self.windows {
             let raw_id = raw_window_app_id(window);
-            let app_id = self.canonical_running_app_id(&raw_id);
+            let app_id = self.canonical_running_window_app_id(window, &raw_id);
             running_by_app.entry(app_id).or_default().push(id.0.clone());
         }
         for windows in running_by_app.values_mut() {
@@ -117,6 +118,24 @@ impl AppState {
             });
         }
         running_by_app
+    }
+
+    fn canonical_running_window_app_id(
+        &self,
+        window: &crate::state::WindowState,
+        raw_id: &str,
+    ) -> String {
+        if let Some(steam_launch_id) = self.steam_launch_targets.get(&window.id) {
+            if let Some(pinned) = self
+                .pinned_apps
+                .iter()
+                .find(|id| id.eq_ignore_ascii_case(steam_launch_id))
+            {
+                return pinned.clone();
+            }
+        }
+
+        self.canonical_running_app_id(raw_id)
     }
 
     pub(crate) fn canonical_running_app_id(&self, raw_id: &str) -> String {
@@ -327,8 +346,13 @@ impl AppState {
                 let tray_box_width = 76;
                 let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
                 let y = (app_row_height - 72) / 2;
-                let tray_width = if tray_item_count == 0 { 0 } else { tray_box_width };
-                let bar_x = desired_width as i32 + 8 + tray_width + if tray_width > 0 { 8 } else { 0 };
+                let tray_width = if tray_item_count == 0 {
+                    0
+                } else {
+                    tray_box_width
+                };
+                let bar_x =
+                    desired_width as i32 + 8 + tray_width + if tray_width > 0 { 8 } else { 0 };
                 widget_bar.position = (bar_x, y);
                 widget_bar.subsurface.set_position(bar_x, y);
             }
@@ -418,9 +442,6 @@ impl AppState {
     /// Keep the expandable running-app grid outside the keyboard-layout block.
     pub fn sync_running_apps_block_position(&mut self) {
         let config = &self.config;
-        let gap = config.dashed_block_gap_from_dock as i32;
-        let margin = config.margin;
-        let grid_width = crate::app::running_apps_block::SURFACE_WIDTH as i32;
 
         for dock in &mut self.docks {
             let Some(ref mut block) = dock.running_apps_block_surface else {
@@ -434,39 +455,13 @@ impl AppState {
             let output_width = output_size.0;
             let dock_width = dock.width as i32;
             let surface_height = dock.height as i32;
-            let dashed_width = config.dashed_block_width as i32;
-            let dashed_height = config.dashed_block_height as i32;
-
-            match config.anchor {
-                crate::config::DockAnchor::Bottom => {
-                    let dock_left_edge = (output_width / 2) - (dock_width / 2);
-                    let left_margin = dock_left_edge - gap - dashed_width - gap - grid_width;
-                    block
-                        .surface
-                        .set_margin(0, 0, margin, left_margin.max(0));
-                }
-                crate::config::DockAnchor::Top => {
-                    let dock_left_edge = (output_width / 2) - (dock_width / 2);
-                    let left_margin = dock_left_edge - gap - dashed_width - gap - grid_width;
-                    block
-                        .surface
-                        .set_margin(margin, 0, 0, left_margin.max(0));
-                }
-                crate::config::DockAnchor::Left => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap + dashed_height + gap;
-                    block
-                        .surface
-                        .set_margin(0, 0, bottom_margin.max(0), margin);
-                }
-                crate::config::DockAnchor::Right => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap + dashed_height + gap;
-                    block
-                        .surface
-                        .set_margin(0, margin, bottom_margin.max(0), 0);
-                }
-            }
+            let (top, right, bottom, left) = crate::app::running_apps_block::grid_surface_margins(
+                dock_width,
+                surface_height,
+                (output_width, output_size.1),
+                config,
+            );
+            block.surface.set_margin(top, right, bottom, left);
             block.surface.wl_surface().commit();
         }
     }
@@ -510,12 +505,10 @@ impl AppState {
 
             match config.anchor {
                 crate::config::DockAnchor::Bottom => {
-                    dt.surface
-                        .set_margin(0, dt_right_margin, bottom_margin, 0);
+                    dt.surface.set_margin(0, dt_right_margin, bottom_margin, 0);
                 }
                 crate::config::DockAnchor::Top => {
-                    dt.surface
-                        .set_margin(0, dt_right_margin, bottom_margin, 0);
+                    dt.surface.set_margin(0, dt_right_margin, bottom_margin, 0);
                 }
                 crate::config::DockAnchor::Left => {
                     dt.surface

@@ -263,6 +263,9 @@ RUST_LOG=library::app::icon_load=debug cargo run
 `DOCK_ICON_DEBUG=1` writes `[ICON-DEBUG]` messages directly to stderr,
 independent of the tracing filter. The `RUST_LOG` target also emits the same
 startup cache, request, resolution, decode, and fallback diagnostics.
+Intermediate icon-name and path misses are suppressed; when a load exhausts
+all candidates, one final message lists candidates with missing paths and
+decode failures separately, then identifies whether a generic fallback loaded.
 
 ## Cross-Subsystem Error Scenarios
 

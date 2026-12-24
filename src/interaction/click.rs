@@ -40,9 +40,9 @@ fn preview_frame_click_action(
         return None;
     }
 
-    if close_button.is_some_and(|rect| {
-        crate::app::window_list::preview_close_button_contains(rect, x, y)
-    }) {
+    if close_button
+        .is_some_and(|rect| crate::app::window_list::preview_close_button_contains(rect, x, y))
+    {
         Some(PreviewFrameClickAction::Close)
     } else {
         Some(PreviewFrameClickAction::Focus)
@@ -243,23 +243,56 @@ pub fn handle_click_events(
                         .is_some_and(|block| block.surface.wl_surface() == &event.surface)
                 });
 
-                // Click on the Bluetooth icon toggles the Bluetooth popup panel.
-                // Works from the widget bar and the dashed block.
+                if event_on_dashed_block_surface && button == BTN_LEFT {
+                    if let Some(widget) = state.standalone_widget_at_dashed_block(
+                        &event.surface,
+                        event.position.0,
+                        event.position.1,
+                    ) {
+                        let placement = state
+                            .docks
+                            .iter()
+                            .find(|dock| {
+                                dock.dashed_block_surface.as_ref().is_some_and(|block| {
+                                    block.surface.wl_surface() == &event.surface
+                                })
+                            })
+                            .map(|dock| {
+                                let output_info = state.output_state.info(&dock.output);
+                                let output_size = output_info
+                                    .as_ref()
+                                    .and_then(|info| info.logical_size)
+                                    .unwrap_or((1920, 1080));
+                                let position = crate::app::standalone_widgets::popup_position(
+                                    widget,
+                                    &state.config,
+                                    (dock.width as i32, dock.height as i32),
+                                    output_size,
+                                );
+                                let output_name = output_info.and_then(|info| info.name.clone());
+                                (position, output_name)
+                            })
+                            .unwrap_or(((12, 12), None));
+                        if let Err(error) = state.standalone_widget_processes.toggle(
+                            widget,
+                            placement.0,
+                            placement.1.as_deref(),
+                        ) {
+                            tracing::error!(?widget, %error, "Failed to toggle standalone status widget");
+                        }
+                        continue;
+                    }
+                }
+
+                // Clicks on the widget bar's Bluetooth control toggle the dock popup.
                 let bt_on_widget_bar = state.bluetooth_button_at_surface(
                     &event.surface,
                     event.position.0,
                     event.position.1,
                 );
-                let bt_on_dashed_block = state.bluetooth_button_at_dashed_block(
-                    &event.surface,
-                    event.position.0,
-                    event.position.1,
-                );
-                if (event_on_dock_surface
-                    || event_on_widget_bar_surface
-                    || event_on_dashed_block_surface)
+                if (event_on_dock_surface || event_on_widget_bar_surface)
                     && button == BTN_LEFT
-                    && (bt_on_widget_bar || bt_on_dashed_block)
+                    && bt_on_widget_bar
                 {
                     let should_open_bluetooth_panel = !state.bluetooth_panel_open;
                     if should_open_bluetooth_panel {
@@ -658,19 +691,19 @@ pub fn handle_click_events(
                 {
                     continue;
                 }
-                // Check both the widget bar and the dashed block for the Bluetooth button.
-                // Without the dashed block check, a release on the BT icon would reach
-                // close_status_panels and immediately undo the Press handler's toggle.
+                // Consume releases from the widget bar and standalone shortcut icons.
                 if event_on_dock_for_audio
                     && (state.bluetooth_button_at_surface(
                         &event.surface,
                         event.position.0,
                         event.position.1,
-                    ) || state.bluetooth_button_at_dashed_block(
-                        &event.surface,
-                        event.position.0,
-                        event.position.1,
-                    ))
+                    ) || state
+                        .standalone_widget_at_dashed_block(
+                            &event.surface,
+                            event.position.0,
+                            event.position.1,
+                        )
+                        .is_some())
                 {
                     continue;
                 }

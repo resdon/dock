@@ -226,11 +226,10 @@ impl AppState {
                 &self.dmabuf_pool,
             );
 
-            // Background tray applications sit to the left of the keyboard-layout block.
+            // Process-discovered background applications sit to the left of the keyboard block.
             super::running_apps_block::draw_running_apps_block(
                 dock_instance,
                 qh,
-                &self.registered_tray_items,
                 &self.background_apps,
                 self.hide_state.current_alpha,
                 &self.config,

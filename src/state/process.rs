@@ -10,8 +10,7 @@ use crate::models::system::{
     ResolutionConfidence, ResolutionTrace, RuntimeContext,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ProcessHealthState {
     Running,
     Sleeping,
@@ -21,7 +20,6 @@ pub enum ProcessHealthState {
     #[default]
     Unknown,
 }
-
 
 #[derive(Clone, Debug, Default)]
 pub struct ProcessTelemetry {

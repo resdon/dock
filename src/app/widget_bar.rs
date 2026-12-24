@@ -18,11 +18,19 @@ const WIDGET_BAR_WIDTH: i32 = 76;
 const WIDGET_BAR_HEIGHT: i32 = 72;
 const WIDGET_BAR_GAP: i32 = 8;
 
-fn widget_bar_position(dock_width: i32, tray_item_count: usize, _surface_height: i32) -> (i32, i32) {
+fn widget_bar_position(
+    dock_width: i32,
+    tray_item_count: usize,
+    _surface_height: i32,
+) -> (i32, i32) {
     let tray_box_width = 76;
     let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
     let y = (app_row_height - WIDGET_BAR_HEIGHT) / 2;
-    let tray_width = if tray_item_count == 0 { 0 } else { tray_box_width };
+    let tray_width = if tray_item_count == 0 {
+        0
+    } else {
+        tray_box_width
+    };
     (
         dock_width.max(0)
             + WIDGET_BAR_GAP
@@ -176,12 +184,24 @@ pub fn draw_status_widget_bar(
         if let Some(ref mut renderer) = gpu_context {
             if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
                 match dmabuf_pool.acquire_texture(
-                    adapter, device, qh, dmabuf_state, phys_width as u32, phys_height as u32,
+                    adapter,
+                    device,
+                    qh,
+                    dmabuf_state,
+                    phys_width as u32,
+                    phys_height as u32,
                 ) {
                     Ok((texture, export_info, slot_handle)) => {
-                        if renderer.render_to_texture(
-                            &texture, phys_width as u32, phys_height as u32, 1.0, &draw_commands,
-                        ).is_err() {
+                        if renderer
+                            .render_to_texture(
+                                &texture,
+                                phys_width as u32,
+                                phys_height as u32,
+                                1.0,
+                                &draw_commands,
+                            )
+                            .is_err()
+                        {
                             false
                         } else {
                             match crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
@@ -193,7 +213,9 @@ pub fn draw_status_widget_bar(
                             ) {
                                 Ok(wl_buffer) => {
                                     match slot_handle {
-                                        Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                        Some((k, idx)) => {
+                                            dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                        }
                                         None => dmabuf_pool.set_fallback_buffer_id(
                                             wl_buffer.id(),
                                             (phys_width as u64) * (phys_height as u64) * 4,
@@ -208,7 +230,9 @@ pub fn draw_status_widget_bar(
                                         if visible {
                                             bar.surface.set_input_region(None);
                                         } else {
-                                            let region = compositor_state.wl_compositor().create_region(qh, ());
+                                            let region = compositor_state
+                                                .wl_compositor()
+                                                .create_region(qh, ());
                                             bar.surface.set_input_region(Some(&region));
                                             region.destroy();
                                         }

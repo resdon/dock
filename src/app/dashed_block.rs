@@ -15,6 +15,7 @@ use smithay_client_toolkit::{dmabuf::DmabufState, shell::WaylandSurface, shm::sl
 use wayland_client::Proxy;
 use wayland_client::QueueHandle;
 
+use crate::app::standalone_widgets::StandaloneWidget;
 use crate::config::DockConfig;
 use crate::models::SystemBarSnapshot;
 use crate::types::DockInstance;
@@ -79,7 +80,7 @@ pub fn draw_dashed_block(
     // FIX (v1.5.5): Use pooled DMABUF texture instead of allocating a new one.
     // The pool reuses textures across frames, eliminating per-frame Vulkan allocations.
     if let Some(ref mut renderer) = gpu_context {
-        let mut draw_commands = Vec::with_capacity(4);
+        let mut draw_commands = Vec::with_capacity(6);
 
         // Render SVG icons as textures and add them as DrawCommand::Image
         let w = block_width as usize;
@@ -93,11 +94,14 @@ pub fn draw_dashed_block(
         let bottom_row_y = top_row_y + icon_size + row_gap;
         let row_start_x = icons_start_x + row_offset;
 
-        // Embedded SVG data for status icons (same as CPU fallback)
-        let rclone_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" version=\"1\"><path style=\"fill:#00539e\" d=\"M 8,8 C 5.784,8 4,9.784 4,12 L 4,52 C 4,54.216 5.784,56 8,56 L 56,56 C 58.216,56 60,54.216 60,52 L 60,12 C 60,9.784 58.216,8 56,8 Z\"/><path style=\"fill:#ffffff\" d=\"M 20,20 L 20,44 L 28,44 L 28,36 L 36,36 L 36,44 L 44,44 L 44,20 Z\"/><path style=\"fill:#ffffff\" d=\"M 24,24 L 40,24 L 40,32 L 24,32 Z\"/><path style=\"fill:#00539e\" d=\"M 28,28 L 36,28 L 36,30 L 28,30 Z\"/></svg>";
+        // Embedded SVG data for the standalone widget shortcuts.
+        let network_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12.55a11 11 0 0 1 14.08 0\"/><path d=\"M1.42 9a16 16 0 0 1 21.16 0\"/><path d=\"M8.53 16.11a6 6 0 0 1 6.95 0\"/><line x1=\"12\" y1=\"20\" x2=\"12.01\" y2=\"20\"/></svg>";
         let bt_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"22\" height=\"22\" version=\"1\"><g><rect style=\"fill:#324090\" width=\"20\" height=\"14\" x=\"-21\" y=\"-18\" rx=\"7\" ry=\"7\" transform=\"matrix(0,-1,-1,0,0,0)\"/><path style=\"fill:none;stroke:#ffffff;stroke-linecap:square\" d=\"m 7.7066,7.7929 7,6.5 -3.2066,3.5 0,-13.5 3.2066,3.5 -7,6.5\"/><path style=\"opacity:0.1;fill:#ffffff\" d=\"M 11,1 C 7.122,1 4,4.122 4,8 l 0,0.5 c 0,-3.878 3.122,-7 7,-7 3.878,0 7,3.122 7,7 L 18,8 C 18,4.122 14.878,1 11,1 Z\"/><path style=\"opacity:0.2\" d=\"m 4,14 0,0.5 c 0,3.878 3.122,7 7,7 3.878,0 7,-3.122 7,-7 L 18,14 c 0,3.878 -3.122,7 -7,7 -3.878,0 -7,-3.122 -7,-7 z\"/></g></svg>";
         let speaker_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"> <polygon points=\"11 5 6 9 2 9 2 15 6 15 11 19 11 5\"/> <path d=\"M15.5 8.5a5 5 0 0 1 0 7\"/> <path d=\"M19.5 4.5a9 9 0 0 1 0 15\"/> </svg>";
-        let pac_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" version=\"1\"> <path style=\"opacity:0.2\" d=\"M 20,57 16,53 H 8 C 5.784,53 4,51.216 4,49 V 13 C 4,10.784 5.784,9 8,9 H 56 C 58.216,9 60,10.784 60,13 V 49 C 60,51.216 58.216,53 56,53 H 48 L 44,57 Z\"/> <path style=\"fill:#2c80c2\" d=\"M 20,56 16,52 H 8 C 5.784,52 4,50.216 4,48 V 12 C 4,9.784 5.784,8 8,8 H 56 C 58.216,8 60,9.784 60,12 V 48 C 60,50.216 58.216,52 56,52 H 48 L 44,56 Z\"/> <path style=\"opacity:0.5\" d=\"M 24,48 20,44 H 12 V 16 H 52 V 44 H 44 L 40,48 Z\"/> <g style=\"fill:#f8c44e\" transform=\"scale(1,-1)\"> <rect width=\"4\" height=\"4\" x=\"18\" y=\"-20\"/> <rect width=\"4\" height=\"4\" x=\"24\" y=\"-20\"/> <rect width=\"4\" height=\"4\" x=\"30\" y=\"-20\"/> <rect width=\"4\" height=\"4\" x=\"36\" y=\"-20\"/> <rect width=\"4\" height=\"4\" x=\"42\" y=\"-20\"/> </g> <path style=\"fill:#ffffff;opacity:0.2\" d=\"M 8 8 C 5.784 8 4 9.784 4 12 L 4 13 C 4 10.784 5.784 9 8 9 L 56 9 C 58.216 9 60 10.784 60 13 L 60 12 C 60 9.784 58.216 8 56 8 L 8 8 z\"/> <path style=\"opacity:0.2;fill:#ffffff\" d=\"M 12,44 V 45 H 20 L 24,49 H 40 L 44,45 H 52 V 44 H 44 L 40,48 H 24 L 20,44 Z\"/> </svg>";
+        let monitor_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M8 21h8M12 17v4M7 13l3-3 2 2 4-4\"/></svg>";
+        let mounted_volumes_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 10h18\"/><path d=\"M7 15h.01M11 15h.01\"/></svg>";
+        let top_row_width = 3 * icon_size + 2 * icon_gap;
+        let top_row_start_x = w.saturating_sub(top_row_width) / 2;
 
         // Helper to render SVG to RGBA pixels and upload as GPU texture
         let raster_icon_size = (icon_size as f64 * scale).round().max(1.0) as u32;
@@ -126,13 +130,12 @@ pub fn draw_dashed_block(
                 )
             };
 
-        // Top row: rclonetray | bluetooth
-        if let Some(tex) =
-            render_svg_to_texture("dashed-block:rclone", rclone_svg, raster_icon_size)
+        // Top row: Bluetooth | system monitor | mounted volumes. Bottom row: audio | network.
+        if let Some(tex) = render_svg_to_texture("dashed-block:bluetooth", bt_svg, raster_icon_size)
         {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
-                    row_start_x as f32,
+                    top_row_start_x as f32,
                     top_row_y as f32,
                     icon_size as f32,
                     icon_size as f32,
@@ -147,11 +150,12 @@ pub fn draw_dashed_block(
                 tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
             });
         }
-        if let Some(tex) = render_svg_to_texture("dashed-block:bluetooth", bt_svg, raster_icon_size)
+        if let Some(tex) =
+            render_svg_to_texture("dashed-block:monitor", monitor_svg, raster_icon_size)
         {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
-                    (row_start_x + icon_size + icon_gap) as f32,
+                    (top_row_start_x + icon_size + icon_gap) as f32,
                     top_row_y as f32,
                     icon_size as f32,
                     icon_size as f32,
@@ -167,7 +171,30 @@ pub fn draw_dashed_block(
             });
         }
 
-        // Bottom row: speaker | pac
+        if let Some(tex) = render_svg_to_texture(
+            "dashed-block:mounted-volumes",
+            mounted_volumes_svg,
+            raster_icon_size,
+        ) {
+            draw_commands.push(wgpu_api::DrawCommand::Image {
+                dest_rect: wgpu_api::Rect::new(
+                    (top_row_start_x + 2 * (icon_size + icon_gap)) as f32,
+                    top_row_y as f32,
+                    icon_size as f32,
+                    icon_size as f32,
+                ),
+                texture: tex,
+                source_uv: wgpu_api::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
+            });
+        }
+
+        // Bottom row: speaker | network.
         if let Some(tex) =
             render_svg_to_texture("dashed-block:speaker", speaker_svg, raster_icon_size)
         {
@@ -188,7 +215,9 @@ pub fn draw_dashed_block(
                 tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
             });
         }
-        if let Some(tex) = render_svg_to_texture("dashed-block:pac", pac_svg, raster_icon_size) {
+        if let Some(tex) =
+            render_svg_to_texture("dashed-block:network", network_svg, raster_icon_size)
+        {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
                     (row_start_x + icon_size + icon_gap) as f32,
@@ -268,19 +297,32 @@ pub fn draw_dashed_block(
 
         if let (Some(adapter), Some(device)) = (renderer.adapter(), renderer.device()) {
             if let Ok((texture, export_info, slot_handle)) = dmabuf_pool.acquire_texture(
-                adapter, device, qh, dmabuf_state, phys_width as u32, phys_height as u32,
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                phys_width as u32,
+                phys_height as u32,
             ) {
-                if renderer.render_to_texture(
-                    &texture, phys_width as u32, phys_height as u32,
-                    scale as f32, &draw_commands,
-                ).is_ok() {
-                    if let Ok(wl_buffer) = crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
-                        dmabuf_pool,
-                        slot_handle,
-                        dmabuf_state,
-                        qh,
-                        &export_info,
-                    ) {
+                if renderer
+                    .render_to_texture(
+                        &texture,
+                        phys_width as u32,
+                        phys_height as u32,
+                        scale as f32,
+                        &draw_commands,
+                    )
+                    .is_ok()
+                {
+                    if let Ok(wl_buffer) =
+                        crate::render::dmabuf_export::create_or_reuse_buffer_from_export(
+                            dmabuf_pool,
+                            slot_handle,
+                            dmabuf_state,
+                            qh,
+                            &export_info,
+                        )
+                    {
                         match slot_handle {
                             Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
                             None => dmabuf_pool.set_fallback_buffer_id(
@@ -311,31 +353,61 @@ pub fn draw_dashed_block(
     tracing::warn!("GPU rendering failed for dashed block; skipping frame");
 }
 
-/// Hit-test for the Bluetooth icon on the dashed block.
-///
-/// The Bluetooth icon is in the top row, right column of the 2x2 grid.
-pub fn bluetooth_icon_at(x: f64, y: f64, config: &DockConfig) -> bool {
+/// Returns the standalone widget represented by an icon at the given local point.
+pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<StandaloneWidget> {
     let icon_size = config.dashed_block_icon_size as i32;
+    if icon_size <= 0 {
+        return None;
+    }
     let icon_gap = config.dashed_block_icon_gap as i32;
-    let block_width = config.dashed_block_width as i32;
-    let block_height = config.dashed_block_height as i32;
-
-    // Two rows, two columns layout
-    let row_start_x = (block_width - (2 * icon_size + icon_gap)) / 2;
-    let total_height = 2 * icon_size + icon_gap;
-    let top_row_y = (block_height - total_height) / 2;
-
-    // Bluetooth icon is at top row, right column (index 1)
-    let bt_x = row_start_x + icon_size + icon_gap;
-    let bt_y = top_row_y;
-
+    let row_gap = config.dashed_block_row_gap as i32;
+    let row_width = 2 * icon_size + icon_gap;
+    let icons_start_x = ((config.dashed_block_width as i32 - row_width).max(0)) / 2;
+    let row_start_x = icons_start_x + config.dashed_block_row_offset as i32;
+    let top_row_width = 3 * icon_size + 2 * icon_gap;
+    let top_row_start_x = ((config.dashed_block_width as i32 - top_row_width).max(0)) / 2;
+    let top_y = config.dashed_block_top_row_y as i32;
+    let bottom_y = top_y + icon_size + row_gap;
     let (x, y) = (x.round() as i32, y.round() as i32);
-    (bt_x..bt_x + icon_size).contains(&x) && (bt_y..bt_y + icon_size).contains(&y)
+
+    let flag_left = 4;
+    let flag_width = row_start_x.saturating_sub(8);
+    if flag_width > 0
+        && (flag_left..flag_left + flag_width).contains(&x)
+        && (bottom_y..bottom_y + icon_size).contains(&y)
+    {
+        return Some(StandaloneWidget::Keyboard);
+    }
+
+    for (row, top) in [top_y, bottom_y].into_iter().enumerate() {
+        let columns = if row == 0 { 3 } else { 2 };
+        for column in 0..columns {
+            let row_start_x = if row == 0 {
+                top_row_start_x
+            } else {
+                row_start_x
+            };
+            let left = row_start_x + column as i32 * (icon_size + icon_gap);
+            if (left..left + icon_size).contains(&x) && (top..top + icon_size).contains(&y) {
+                return Some(match (row, column) {
+                    (0, 0) => StandaloneWidget::Bluetooth,
+                    (0, 1) => StandaloneWidget::Monitor,
+                    (0, 2) => StandaloneWidget::MountedVolumes,
+                    (1, 0) => StandaloneWidget::AudioMixer,
+                    (1, 1) => StandaloneWidget::Network,
+                    _ => return None,
+                });
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::active_keyboard_layout;
+    use super::{active_keyboard_layout, standalone_widget_icon_at};
+    use crate::app::standalone_widgets::StandaloneWidget;
+    use crate::config::DockConfig;
 
     #[test]
     fn dashed_block_flag_uses_the_active_keyboard_layout() {
@@ -355,5 +427,71 @@ mod tests {
             Some("gb-eng")
         );
         assert_eq!(active_keyboard_layout("--"), None);
+    }
+
+    #[test]
+    fn dashed_block_widget_icons_hit_test_to_their_binaries() {
+        let config = DockConfig::default();
+        let icon_size = config.dashed_block_icon_size as f64;
+        let gap = config.dashed_block_icon_gap as f64;
+        let row_start_x =
+            ((config.dashed_block_width as i32 - (2 * icon_size as i32 + gap as i32)).max(0) / 2
+                + config.dashed_block_row_offset as i32) as f64;
+        let top_row_start_x =
+            ((config.dashed_block_width as i32 - (3 * icon_size as i32 + 2 * gap as i32)).max(0)
+                / 2) as f64;
+        let top_y = config.dashed_block_top_row_y as f64;
+        let bottom_y = top_y + icon_size + config.dashed_block_row_gap as f64;
+        let center = |left: f64, top: f64| (left + icon_size / 2.0, top + icon_size / 2.0);
+
+        assert_eq!(
+            standalone_widget_icon_at(
+                center(top_row_start_x, top_y).0,
+                center(top_row_start_x, top_y).1,
+                &config
+            ),
+            Some(StandaloneWidget::Bluetooth)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                top_row_start_x + icon_size + gap + icon_size / 2.0,
+                top_y + icon_size / 2.0,
+                &config,
+            ),
+            Some(StandaloneWidget::Monitor)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                top_row_start_x + 2.0 * (icon_size + gap) + icon_size / 2.0,
+                top_y + icon_size / 2.0,
+                &config,
+            ),
+            Some(StandaloneWidget::MountedVolumes)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                4.0 + (row_start_x - 8.0) / 2.0,
+                bottom_y + icon_size / 2.0,
+                &config
+            ),
+            Some(StandaloneWidget::Keyboard)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                row_start_x + icon_size / 2.0,
+                bottom_y + icon_size / 2.0,
+                &config
+            ),
+            Some(StandaloneWidget::AudioMixer)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                row_start_x + icon_size + gap + icon_size / 2.0,
+                bottom_y + icon_size / 2.0,
+                &config,
+            ),
+            Some(StandaloneWidget::Network)
+        );
+        assert_eq!(standalone_widget_icon_at(0.0, 0.0, &config), None);
     }
 }

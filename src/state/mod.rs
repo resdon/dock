@@ -51,7 +51,6 @@ use crate::graphics::hide::AutoHideState;
 use crate::models::BadgeUpdate;
 use crate::registry::SystemRegistry;
 
-use crate::app::dashed_block::bluetooth_icon_at;
 use crate::app::icon_load::IconLoader;
 use crate::events::DomainEvent;
 use crate::models::system::{AppId, OutputId, ProcessId, WindowId};
@@ -169,6 +168,8 @@ pub struct AppState {
     pub docks: Vec<DockInstance>,
     /// Desktop files, saved cell positions, and input state for the screen grid.
     pub desktop_file_grid: crate::app::desktop_files::DesktopFileGrid,
+    /// Generic GUI windows bound to app-owned Wayland surfaces.
+    pub generic_gui: crate::gui::GuiSurfaceRegistry,
 
     /// Cached dock app ordering and running-window grouping to avoid per-frame
     /// rebuilds in the main loop. Invalidated on pinned/window state changes.
@@ -215,9 +216,8 @@ pub struct AppState {
     pub bluetooth_snapshot: crate::models::BluetoothSnapshot,
     pub bluetooth_action_tx: tokio::sync::mpsc::UnboundedSender<crate::models::BluetoothAction>,
     pub bluetooth_panel_open: bool,
-    /// PID of the spawned bluetooth-widget-complete process, if currently running.
-    /// Used to close the widget when clicking the BT icon on the dashed block again.
-    pub bluetooth_widget_pid: Option<u32>,
+    /// Child process launched from the dashed-block status widget icons.
+    pub standalone_widget_processes: crate::app::standalone_widgets::StandaloneWidgetProcesses,
     pub rclone_snapshot: crate::models::RcloneSnapshot,
     pub rclone_monitor_tx: Sender<bool>,
     pub rclone_panel_open: bool,
@@ -235,6 +235,10 @@ pub struct AppState {
     /// both the Slint and GPU rendering paths.
     pub icon_cache: HashMap<String, (Arc<[u8]>, u32)>,
     pub pending_icon_searches: HashSet<String>,
+    /// Steam artwork requests already submitted for each window app key.
+    pub steam_icon_requests: HashSet<(String, String)>,
+    /// Steam launch IDs resolved for live windows, keyed by stable Wayland ID.
+    pub steam_launch_targets: HashMap<WindowId, String>,
     pub icon_rx: Receiver<IconLoadResult>,
     pub icon_tx: Sender<IconLoadResult>,
     pub icon_load: IconLoader,
@@ -678,17 +682,21 @@ impl AppState {
         self.widget_button_at_surface(surface, x, y, 3)
     }
 
-    /// Check if the click is on the Bluetooth icon inside the dashed block widget.
-    ///
-    /// The dashed block is a separate layer surface, so this check is independent
-    /// of the widget bar button hit test.
-    pub fn bluetooth_button_at_dashed_block(&self, surface: &WlSurface, x: f64, y: f64) -> bool {
+    /// Returns which standalone widget icon is under the pointer on the dashed block.
+    pub fn standalone_widget_at_dashed_block(
+        &self,
+        surface: &WlSurface,
+        x: f64,
+        y: f64,
+    ) -> Option<crate::app::standalone_widgets::StandaloneWidget> {
         let on_dashed_block = self.docks.iter().any(|dock| {
             dock.dashed_block_surface
                 .as_ref()
                 .is_some_and(|block| block.surface.wl_surface() == surface)
         });
-        on_dashed_block && bluetooth_icon_at(x, y, &self.config)
+        on_dashed_block
+            .then(|| crate::app::dashed_block::standalone_widget_icon_at(x, y, &self.config))
+            .flatten()
     }
 
     /// Calculate the screen position for the Bluetooth widget window.

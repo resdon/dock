@@ -36,6 +36,18 @@ impl AppState {
             return false;
         }
 
+        let icon_refresh_windows: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::Window(
+                    WindowEvent::AppIdChanged { window_id, .. }
+                    | WindowEvent::TitleChanged { window_id, .. }
+                    | WindowEvent::Done { window_id },
+                ) => Some(window_id.clone()),
+                _ => None,
+            })
+            .collect();
+
         let should_refresh_processes = events.iter().any(|event| {
             matches!(
                 event,
@@ -77,6 +89,9 @@ impl AppState {
 
         if registry_changed {
             self.sync_live_state_from_registry();
+        }
+        for window_id in icon_refresh_windows {
+            self.request_steam_icon_for_window(&window_id);
         }
         if redraw || registry_changed {
             self.needs_redraw = true;
@@ -156,6 +171,7 @@ impl AppState {
             WindowEvent::Closed { window_id } => {
                 self.windows.remove(window_id);
                 self.window_handles.remove(&window_id.0);
+                self.steam_launch_targets.remove(window_id);
             }
             WindowEvent::Done { window_id } => {
                 if let Some(window) = self.windows.get_mut(window_id) {
@@ -254,17 +270,16 @@ impl AppState {
             .handle_window_event(resolver_event, &snapshot);
         let changed = self.system_registry.apply_resolution(action);
 
-        if let WindowEvent::AppIdChanged { ref app_id, .. } = event {
-            self.request_icon_load(app_id.to_string());
-        }
-
         // Signal PipeWire to probe for new windows when a window is created,
         // and to clean up stale streams when a window is closed.
         // The monitor task reacts to this signal and incrementally adds streams
         // for newly opened windows without disrupting existing capture streams.
         // On close, Phase 1 removes the stale stream and Phase 3 can retry capture
         // for the reopened window if it appears in the portal.
-        if matches!(&event, WindowEvent::Created { .. } | WindowEvent::Closed { .. }) {
+        if matches!(
+            &event,
+            WindowEvent::Created { .. } | WindowEvent::Closed { .. }
+        ) {
             if let Some(pw) = &self.pipewire_capture {
                 // On close, unbind the window from its PipeWire stream so the
                 // binding doesn't point to a stale stream after the window closes.
@@ -293,10 +308,12 @@ impl AppState {
         // Previously, only the cache was invalidated and the map was rebuilt on the
         // next draw — but the monitor could run first with a stale map, causing new
         // streams to bind to the wrong window or not at all.
-        if matches!(&event, WindowEvent::Created { .. }
-            | WindowEvent::Closed { .. }
-            | WindowEvent::TitleChanged { .. })
-        {
+        if matches!(
+            &event,
+            WindowEvent::Created { .. }
+                | WindowEvent::Closed { .. }
+                | WindowEvent::TitleChanged { .. }
+        ) {
             // Update the PipeWire window_ids map immediately so the async monitor
             // sees the current state without waiting for the next draw cycle.
             if let Some(pw) = &self.pipewire_capture {
@@ -334,9 +351,10 @@ impl AppState {
                 // Close the window list popup if the target app now has no windows
                 if self.window_list_state.is_open
                     && self.window_list_state.target_app_id.as_deref() == Some(app_id.as_str())
-                    && self.window_count_for_app(app_id.as_str()) == 0 {
-                        self.request_window_list_close();
-                    }
+                    && self.window_count_for_app(app_id.as_str()) == 0
+                {
+                    self.request_window_list_close();
+                }
             }
             // The live window projection was already updated by
             // update_window_state_from_event(). Avoid a full O(apps+windows+

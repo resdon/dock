@@ -132,6 +132,12 @@ The dashed keyboard/status block is also an independent layer surface. Its
 pointer motion does not enter main-dock icon hit-testing; its dedicated control
 clicks continue to use that surface's local coordinates.
 
+The application context menu's `Quit Application` action matches all windows
+by their normal app ID and, for Steam games, by the per-window resolved Steam
+launch ID. It requests close through the foreign-toplevel handle and only uses
+the PID directly associated with each matched window for its existing process
+termination fallback.
+
 ## Coordinate Space
 
 - **Input events**: Logical pixels (UI coordinates)
@@ -160,15 +166,17 @@ icons and merges them with registered tray apps, preferring the tray entry when
 the same app is present in both sources. Ordinary foreground/window processes
 are not added. Process-backed icons launch their desktop app on left click and
 use the shared app context menu on right click.
-It uses two rows: the collapsed 44-pixel-wide 2×2 block shows three item cells
-and a `<` control in the bottom-right cell; expanding reveals a `>` control in
-the same cell and extends the content leftward to 4×2, revealing up to seven
-arranged items. Its dashed outline is hidden by default and can be enabled with
+It uses two rows of 24-pixel icons in 28-pixel cells: the collapsed 64-pixel-wide
+2×2 block shows three item cells and a `<` control in the bottom-right cell;
+expanding reveals a `>` control in the same cell and extends the content
+leftward to 4×2, revealing up to seven arranged items. Its dashed outline is
+hidden by default and can be enabled with
 `running_apps_block_border_enabled`; color, thickness, dash length, and dash gap
 are independently configured through the other `running_apps_block_*` settings.
 The fixed maximum-size surface keeps its compositor configuration stable, while
 its input region follows the visible block and the background remains
-transparent.
+transparent. Its bottom edge aligns with the StatusNotifier system-tray panel
+for each dock anchor.
 Dragging an icon to an occupied cell swaps entries, while a drop on an empty
 item cell moves the icon there. A left click sends the item's StatusNotifier
 `Activate` action (or its context-menu action when the item is menu-only); a
@@ -191,6 +199,11 @@ resolving absolute icon files or XDG icon-theme names; common document, media,
 code, archive, package, and disk-image extensions use matching theme icons.
 Steam launchers with `steam_icon_<appid>` values resolve the matching game's
 cached icon first, preferring its icon artwork over library artwork.
+Pinned Steam game identifiers (`steam_icon_<appid>` and `steam_app_<appid>`)
+are passed through to the launcher and invoke Steam's `rungameid` URI. Other
+pins resolve desktop entries by ID or an exact `StartupWMClass` match, so
+window-class aliases such as `jetbrains-rustrover` launch their installed
+desktop entry rather than being treated as an executable name.
 Filename labels and inline rename/create text support Russian Cyrillic letters
 in the compact bitmap font; other unsupported scripts retain the fallback glyph.
 Desktop-grid appearance is configurable with `desktop_grid_lines_enabled`,
@@ -217,9 +230,11 @@ onto an occupied cell swaps the two entries. The path-to-cell index persists in
 directory when `XDG_CACHE_HOME` is unset); removed files are pruned and new
 files take the first free cell. Hidden entries are excluded. A single left click
 selects a file, and a second click on that same file within 400 ms opens it with
-`xdg-open`, honoring its configured XDG default application; dragging remains a
-separate gesture and does not open the file. The context menu uses a compact
-56×40 reference-pixel layout. A right click on a file offers `Open`, `Open with`,
+the XDG default handler; `.desktop` launchers use `gio launch` so their `Exec`
+entry runs instead of opening the launcher as a text document. Other files use
+`xdg-open`; dragging remains a separate gesture and does not open the file. The
+context menu uses a compact 56×40 reference-pixel layout. A right click on a
+file offers `Open`, `Open with`,
 `Open folder`, `Rename`,
 and `Move to Trash` actions. Moving to Trash applies to every currently selected
 file when the menu target is selected; otherwise it applies to the clicked file.

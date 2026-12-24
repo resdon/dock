@@ -19,6 +19,8 @@ A lightweight, high-performance Wayland dock written in Rust
 - **RAM & CPU**: ~152 MB PSS (exclusive) | ~6–13% CPU (0.1 cores), ~70 FPS continuous rendering.
 - **Desktop & Steam Integration**: Resolves application icons, `.desktop` files, and Steam game launcher shortcuts dynamically.
 - **D-Bus Support**: Integrates with system protocols for dynamic window management, drag-and-drop handling, and running status indicators.
+- **Mounted-drive widget**: A separate 240×240 top-right Wayland panel displays mounted-volume icons, used/total/free capacity, and usage meters.
+- **Standalone media widgets**: Separate volume-mixer and Bluetooth panels provide audio sliders/mute controls, Bluetooth scanning, and device pairing/connection actions.
 
 ## Supported Compositors (Wayland)
 
@@ -114,6 +116,115 @@ dock &
   ```ini
   exec-once = dock
   ```
+
+### Run the standalone mounted-drive widget
+
+Build and run the separate Wayland layer-shell app with:
+
+```bash
+cargo run --bin volume-widget
+```
+
+The Arch package and `make install` provide `volume-widget` and a `Mounted
+Drives` desktop entry.
+It refreshes mounted drives and capacity every second by default, with a header
+button for immediate refresh and another to close the widget. Refresh cadence and
+button appearance/visibility are configurable under `mounted_volumes_widget` in
+`~/.config/dock/config.json`. It filters kernel pseudo-filesystems and supports
+scrolling when more than five storage volumes are mounted. It requires
+`wlr-layer-shell` and compositor DMA-BUF support.
+
+### Run the standalone system monitor
+
+Run the separate process and host-resource monitor with:
+
+```bash
+cargo run --bin monitor-widget
+```
+
+The monitor opens a 360×310 logical-pixel Wayland panel with application name,
+CPU, PSS, GPU, VRAM, and a per-row Kill button. A direct launch defaults to the
+top-right; launching it from the dock's status strip places it beside the strip
+on the clicked output. Per-app disk and network columns are omitted.
+Only applications with visible installed XDG desktop entries are listed; helper
+processes are folded into their owning app when they descend from its launcher
+process. Native executable entries and Flatpak app IDs are recognized, while
+unrelated daemons and apps without a visible desktop entry are omitted. Rows
+aggregate process usage by app, with one 28-pixel-high row per application and five
+rows visible at a time. Long app lists can be scrolled with the wheel or draggable
+scrollbar. Kill sends `SIGTERM` to the app's sampled process leaders, excluding the
+monitor itself. Its compact footer shows host CPU/GPU temperatures,
+CPU/RAM/GPU/VRAM totals, and separate disk and network down/up rates. The table
+initially sorts by RAM; clicking a sortable column header toggles its direction
+after a one-second debounce. It refreshes about once per second and can be closed from its
+top-right button. GPU metrics use `nvidia-smi` when
+available and AMD sysfs telemetry otherwise. The footer's host network rates are
+read from procfs and do not depend on `nethogs`; the optional per-app network
+attribution is not displayed in the table. The Arch
+package and `make install` provide `monitor-widget` and a **System Monitor**
+desktop entry. It requires `wlr-layer-shell` and compositor DMA-BUF support.
+
+### Run the standalone network widget
+
+```bash
+cargo run --bin network-widget
+```
+
+The compact panel shows the default-route interface and link status, IPv4/IPv6
+addresses, live receive/transmit rates, and Wi-Fi signal strength or Ethernet
+link speed when the kernel exposes it. A direct launch defaults to the top-right;
+launching it from the dock's status strip places it beside the strip on the
+clicked output. It adds a fault row only for
+drops, errors, or carrier changes observed in the last minute. Network sampling
+runs off the Wayland thread; the panel requires `wlr-layer-shell` and DMA-BUF
+support. The Arch package and `make install` provide a **Network Status** desktop
+entry.
+
+### Run the standalone keyboard status widget
+
+```bash
+cargo run --bin keyboard-widget
+```
+
+The keyboard panel is a best-effort, read-only status view. It listens to
+`xkb-monitor -n` when that helper is installed and otherwise displays
+`Unavailable`. labwc does not provide a client API for changing the active
+keyboard layout, so this panel does not claim to switch layouts. The Arch package
+and `make install` provide a **Keyboard Layout** desktop entry.
+
+### Run the standalone volume mixer
+
+```bash
+cargo run --bin audio-widget
+```
+
+The panel controls the default output and input volumes, mute states, and up to
+three active application streams. Sliders and mute buttons send changes through
+the existing PipeWire/WirePlumber monitor; **Open full mixer** launches the
+desktop mixer when available. It requires `wlr-layer-shell`, compositor DMA-BUF
+support, and a working PipeWire/WirePlumber session. The Arch package and
+`make install` provide a **Volume Mixer** entry with an audio icon.
+
+### Run the standalone Bluetooth widget
+
+```bash
+cargo run --bin bluetooth-widget
+```
+
+The panel can toggle adapter power and scanning, and pair, connect, or disconnect
+up to five nearby/known devices through the existing BlueZ system-D-Bus monitor.
+It shows an unavailable state if BlueZ is not accessible and never takes ownership
+of a discovery session started by another client. It requires `wlr-layer-shell`,
+compositor DMA-BUF support, and BlueZ. The Arch package and `make install` provide
+a **Bluetooth Devices** desktop entry with a Bluetooth icon.
+
+The dashed status-icon strip beside the dock launches the network, system monitor,
+mounted-drives, volume-mixer, and Bluetooth standalone widgets. Click the
+keyboard-layout flag to open the keyboard status panel. Click an icon again to
+close its panel; selecting a different icon replaces the currently launched
+panel. Dock-launched panels appear beside the status strip on the output that was
+clicked; direct launches retain their default top-right placement. Widget
+binaries are resolved beside the dock executable or from `PATH`.
 
 ## Repository Structure
 

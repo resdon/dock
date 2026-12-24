@@ -45,6 +45,44 @@ fn app_matches_target(candidate: &str, target: &str) -> bool {
     candidate_norm == target_norm
 }
 
+fn window_matches_target(
+    window_identifier: &str,
+    steam_launch_target: Option<&str>,
+    target: &str,
+) -> bool {
+    app_matches_target(window_identifier, target)
+        || steam_launch_target
+            .is_some_and(|launch_target| app_matches_target(launch_target, target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_matches_target;
+
+    #[test]
+    fn quit_matches_steam_game_by_its_resolved_launch_id() {
+        assert!(window_matches_target(
+            "dontstarve_steam",
+            Some("steam_icon_219740"),
+            "steam_icon_219740"
+        ));
+    }
+
+    #[test]
+    fn quit_does_not_match_a_different_steam_game() {
+        assert!(!window_matches_target(
+            "dontstarve_steam",
+            Some("steam_icon_219740"),
+            "steam_icon_730"
+        ));
+    }
+
+    #[test]
+    fn quit_still_matches_regular_window_app_ids() {
+        assert!(window_matches_target("firefox", None, "firefox"));
+    }
+}
+
 impl AppState {
     pub fn set_popup_input_region(
         &self,
@@ -90,7 +128,9 @@ impl AppState {
                 } else {
                     win_title
                 };
-                if app_matches_target(window_identifier, &target_norm) {
+                let steam_launch_target =
+                    self.steam_launch_targets.get(&win.id).map(String::as_str);
+                if window_matches_target(window_identifier, steam_launch_target, &target_norm) {
                     Some((win.id.0.clone(), win.process_id.map(|pid| pid.0)))
                 } else {
                     None

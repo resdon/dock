@@ -1,6 +1,6 @@
 [package]
 name = "dock"
-version = "1.5.8"
+version = "1.5.9"
 edition = "2021"
 default-run = "dock"
 
@@ -15,6 +15,30 @@ path = "src/services/test.rs"
 [[bin]]
 name = "monitor"
 path = "src/services/monitor.rs"
+
+[[bin]]
+name = "volume-widget"
+path = "src/bin/volume_widget.rs"
+
+[[bin]]
+name = "monitor-widget"
+path = "src/bin/monitor_widget.rs"
+
+[[bin]]
+name = "network-widget"
+path = "src/bin/network_widget.rs"
+
+[[bin]]
+name = "keyboard-widget"
+path = "src/bin/keyboard_widget.rs"
+
+[[bin]]
+name = "audio-widget"
+path = "src/bin/audio_widget.rs"
+
+[[bin]]
+name = "bluetooth-widget"
+path = "src/bin/bluetooth_widget.rs"
 
 [dependencies]
 wgpu-api = { path = "wgpu-api" }

@@ -6,6 +6,8 @@ This file tells an AI agent where to look before it starts changing anything. Ev
 
 For dependency-specific documentation (official docs, API references, integration notes), see the [Reference Library](../reference/README.md).
 
+For application-level standalone network, keyboard, audio, and Bluetooth panels, see [Standalone Status and Media Widgets](network-widget.md).
+
 ---
 
 ## Table of Contents

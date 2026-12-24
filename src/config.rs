@@ -49,6 +49,7 @@ pub enum PopupBorderStyle {
 /// - **Time Box**: date/time display (right side of dock)
 /// - **Tray Box**: status icons and keyboard layout (left side of dock)
 /// - **Desktop Grid**: Desktop-file grid line and icon appearance
+/// - **Mounted Volumes Widget**: panel controls and mount refresh timing
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DockConfig {
     // ═══════════════════════════════════════════════════════════
@@ -557,6 +558,77 @@ pub struct DockConfig {
     /// Marquee selection fill opacity in the range 0–255.
     #[serde(default = "default_desktop_grid_selection_fill_alpha")]
     pub desktop_grid_selection_fill_alpha: u32,
+
+    /// Settings for the standalone mounted-volumes panel.
+    #[serde(default)]
+    pub mounted_volumes_widget: MountedVolumesWidgetConfig,
+}
+
+/// Appearance and refresh policy for the standalone mounted-volumes panel.
+///
+/// This object is nested under `mounted_volumes_widget` in the shared Dock
+/// configuration file. Missing fields use these defaults for older configs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MountedVolumesWidgetConfig {
+    /// Show a control that closes the standalone widget.
+    pub close_button_enabled: bool,
+    /// Show a control that immediately requests a fresh mount/capacity scan.
+    pub refresh_button_enabled: bool,
+    /// Header control width and height in logical pixels.
+    pub button_size: u32,
+    /// Gap between adjacent header controls in logical pixels.
+    pub button_gap: u32,
+    /// Default header-control fill color in `#RRGGBB` format.
+    pub button_color: String,
+    /// Header-control hover fill color in `#RRGGBB` format.
+    pub button_hover_color: String,
+    /// Automatic mount and capacity scan interval in milliseconds.
+    pub refresh_interval_ms: u64,
+}
+
+impl Default for MountedVolumesWidgetConfig {
+    fn default() -> Self {
+        Self {
+            close_button_enabled: true,
+            refresh_button_enabled: true,
+            button_size: 24,
+            button_gap: 6,
+            button_color: "#263244".to_owned(),
+            button_hover_color: "#40536C".to_owned(),
+            refresh_interval_ms: 1_000,
+        }
+    }
+}
+
+impl MountedVolumesWidgetConfig {
+    /// Clamp button geometry, validate colors, and bound filesystem scan cadence.
+    fn validate(self) -> Self {
+        let defaults = Self::default();
+        Self {
+            close_button_enabled: self.close_button_enabled,
+            refresh_button_enabled: self.refresh_button_enabled,
+            button_size: DockConfig::validate_size(
+                self.button_size,
+                "mounted_volumes_widget.button_size",
+                16,
+                40,
+                defaults.button_size,
+            ),
+            button_gap: self.button_gap.min(24),
+            button_color: DockConfig::validate_color(
+                &self.button_color,
+                "mounted_volumes_widget.button_color",
+                &defaults.button_color,
+            ),
+            button_hover_color: DockConfig::validate_color(
+                &self.button_hover_color,
+                "mounted_volumes_widget.button_hover_color",
+                &defaults.button_hover_color,
+            ),
+            refresh_interval_ms: self.refresh_interval_ms.clamp(250, 60_000),
+        }
+    }
 }
 
 fn default_dock_height() -> u32 {
@@ -958,13 +1030,13 @@ fn default_date_time_block_gap_from_dock() -> u32 {
 fn default_dashed_block_enabled() -> bool {
     true
 }
-/// Default: 74px — wide enough for 2×2 icon grid and ENG text.
+/// Default: 84px — fits the enlarged 2×2 icon grid and keyboard-layout flag.
 fn default_dashed_block_width() -> u32 {
-    74
+    84
 }
-/// Default: 48px — accommodates 2×2 icon grid and keyboard layout text.
+/// Default: 56px — accommodates two rows of 20px icons and the keyboard flag.
 fn default_dashed_block_height() -> u32 {
-    48
+    56
 }
 /// Default: #00FF00 (green) — matches the dock's text color scheme.
 fn default_dashed_block_border_color() -> String {
@@ -986,9 +1058,9 @@ fn default_dashed_block_gap_length() -> u32 {
 fn default_dashed_block_text_color() -> String {
     "#007AFF".to_string()
 }
-/// Default: 16px — each status icon is 16×16 pixels.
+/// Default: 20px — each status icon is 20×20 pixels, matching the flag height.
 fn default_dashed_block_icon_size() -> u32 {
-    16
+    20
 }
 /// Default: 4px — horizontal gap between icons in a row.
 fn default_dashed_block_icon_gap() -> u32 {
@@ -998,9 +1070,9 @@ fn default_dashed_block_icon_gap() -> u32 {
 fn default_dashed_block_row_gap() -> u32 {
     4
 }
-/// Default: 4px — top icon row near the top of the block.
+/// Default: 6px — inset for the enlarged top icon row.
 fn default_dashed_block_top_row_y() -> u32 {
-    4
+    6
 }
 /// Default: 16px — icon rows offset 16px to the right from center.
 fn default_dashed_block_row_offset() -> u32 {
@@ -1243,6 +1315,7 @@ impl Default for DockConfig {
             desktop_grid_rectangle_dash_gap: default_desktop_grid_rectangle_dash_gap(),
             desktop_grid_selection_fill_color: default_desktop_grid_selection_fill_color(),
             desktop_grid_selection_fill_alpha: default_desktop_grid_selection_fill_alpha(),
+            mounted_volumes_widget: MountedVolumesWidgetConfig::default(),
         }
     }
 }
@@ -2022,6 +2095,7 @@ impl DockConfig {
                 255,
                 default_cfg.desktop_grid_selection_fill_alpha,
             ),
+            mounted_volumes_widget: self.mounted_volumes_widget.validate(),
         }
     }
 
@@ -2191,7 +2265,7 @@ impl DockConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::DockConfig;
+    use super::{DockConfig, MountedVolumesWidgetConfig};
 
     #[test]
     fn context_menu_width_increases_and_migrates_only_the_old_default() {
@@ -2816,5 +2890,54 @@ mod tests {
         assert_eq!(validated.desktop_grid_rectangle_dash_gap, 20);
         assert_eq!(validated.desktop_grid_selection_fill_color, "#654321");
         assert_eq!(validated.desktop_grid_selection_fill_alpha, 0);
+    }
+
+    #[test]
+    fn mounted_volumes_widget_settings_default_validate_and_support_older_configs() {
+        let defaults = DockConfig::default();
+        let widget = &defaults.mounted_volumes_widget;
+        assert!(widget.close_button_enabled);
+        assert!(widget.refresh_button_enabled);
+        assert_eq!(widget.button_size, 24);
+        assert_eq!(widget.button_gap, 6);
+        assert_eq!(widget.button_color, "#263244");
+        assert_eq!(widget.button_hover_color, "#40536C");
+        assert_eq!(widget.refresh_interval_ms, 1_000);
+
+        let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
+        serialized
+            .as_object_mut()
+            .expect("serialized config should be an object")
+            .remove("mounted_volumes_widget");
+        let loaded: DockConfig =
+            serde_json::from_value(serialized).expect("load legacy config without widget settings");
+        assert_eq!(loaded.mounted_volumes_widget.refresh_interval_ms, 1_000);
+        assert!(loaded.mounted_volumes_widget.close_button_enabled);
+
+        let partial: MountedVolumesWidgetConfig = serde_json::from_value(serde_json::json!({
+            "refresh_interval_ms": 2_500
+        }))
+        .expect("load partial widget settings");
+        assert_eq!(partial.refresh_interval_ms, 2_500);
+        assert_eq!(partial.button_size, 24);
+
+        let validated = DockConfig {
+            mounted_volumes_widget: MountedVolumesWidgetConfig {
+                button_size: 100,
+                button_gap: 100,
+                button_color: "invalid".to_owned(),
+                button_hover_color: "#123456".to_owned(),
+                refresh_interval_ms: 1,
+                ..MountedVolumesWidgetConfig::default()
+            },
+            ..defaults
+        }
+        .validate()
+        .mounted_volumes_widget;
+        assert_eq!(validated.button_size, 40);
+        assert_eq!(validated.button_gap, 24);
+        assert_eq!(validated.button_color, "#263244");
+        assert_eq!(validated.button_hover_color, "#123456");
+        assert_eq!(validated.refresh_interval_ms, 250);
     }
 }

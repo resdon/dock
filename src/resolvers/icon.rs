@@ -103,7 +103,8 @@ pub fn extract_icon_name(app_id: &str) -> String {
         return "bluetooth".to_string();
     }
 
-    if let Some(icon) = get_icon_from_desktop(app_id) {
+    let lookup_id = strip_desktop_extension(app_id);
+    if let Some(icon) = get_icon_from_desktop(lookup_id) {
         crate::diagnostics::icon_debug(format_args!(
             "selected icon name app_id={app_id} icon_name={icon} source=desktop_id"
         ));
@@ -111,10 +112,10 @@ pub fn extract_icon_name(app_id: &str) -> String {
     }
 
     let candidates = [
-        format!("{}.desktop", app_id.to_lowercase()),
-        format!("org.gnome.{}.desktop", app_id),
-        format!("org.kde.{}.desktop", app_id),
-        format!("com.{}.desktop", app_id),
+        format!("{}.desktop", lookup_id.to_lowercase()),
+        format!("org.gnome.{}.desktop", lookup_id),
+        format!("org.kde.{}.desktop", lookup_id),
+        format!("com.{}.desktop", lookup_id),
     ];
 
     let xdg_data_dirs = std::env::var("XDG_DATA_DIRS")
@@ -148,7 +149,7 @@ pub fn extract_icon_name(app_id: &str) -> String {
         }
     }
 
-    if let Some(resolved_id) = find_desktop_file_by_exec(app_id) {
+    if let Some(resolved_id) = find_desktop_file_by_exec(lookup_id) {
         if let Some(icon) = get_icon_from_desktop(&resolved_id) {
             crate::diagnostics::icon_debug(format_args!(
                 "selected icon name app_id={app_id} desktop_id={resolved_id} icon_name={icon} source=desktop_exec_match"
@@ -157,10 +158,11 @@ pub fn extract_icon_name(app_id: &str) -> String {
         }
     }
 
-    crate::diagnostics::icon_debug(format_args!(
-        "no desktop icon name found app_id={app_id}; using app ID fallback"
-    ));
-    app_id.to_string()
+    lookup_id.to_string()
+}
+
+fn strip_desktop_extension(app_id: &str) -> &str {
+    app_id.strip_suffix(".desktop").unwrap_or(app_id)
 }
 
 pub fn find_icon_path(root_dir: &str, target_name: &str) -> Option<PathBuf> {
@@ -315,9 +317,6 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         return Some(found);
     }
 
-    crate::diagnostics::icon_debug(format_args!(
-        "no icon path resolved app_id={app_id} icon_name={name}"
-    ));
     None
 }
 
@@ -332,9 +331,37 @@ fn find_icon_in_theme_roots(
 
 #[cfg(test)]
 mod tests {
-    use super::find_icon_in_theme_roots;
+    use super::{find_icon_in_theme_roots, get_icon_path, strip_desktop_extension};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn desktop_entry_ids_are_normalized_before_icon_lookup() {
+        assert_eq!(
+            strip_desktop_extension("jetbrains-rustrover-abc.desktop"),
+            "jetbrains-rustrover-abc"
+        );
+        assert_eq!(strip_desktop_extension("firefox"), "firefox");
+    }
+
+    #[test]
+    fn installed_rustrover_desktop_entry_id_resolves_its_icon() {
+        const DESKTOP_ID: &str = "jetbrains-rustrover-45dbd4a1-ddd0-4989-8f59-476ad4048c55.desktop";
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let desktop_file = std::path::Path::new(&home)
+            .join(".local/share/applications")
+            .join(DESKTOP_ID);
+        let expected_icon = std::path::Path::new(&home).join(
+            ".local/share/icons/hicolor/scalable/apps/jetbrains-rustrover-45dbd4a1-ddd0-4989-8f59-476ad4048c55.svg",
+        );
+        if !desktop_file.exists() || !expected_icon.exists() {
+            return;
+        }
+
+        assert_eq!(get_icon_path(DESKTOP_ID), Some(expected_icon));
+    }
 
     #[test]
     fn named_icons_are_found_in_nested_xdg_theme_directories() {

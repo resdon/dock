@@ -52,13 +52,28 @@ pub fn has_active_gpu_animation() -> bool {
 /// **FIX (v1.5.5)**: Added to prevent ~1200 FPS spinning caused by stale GPU animation counters.
 pub fn tick_gpu_animations() {
     if let Some(anims) = GPU_BOUNCE_ANIMATIONS.get() {
-        anims.lock().retain(|_, c| *c > 0 && { *c = c.saturating_sub(1); *c > 0 });
+        anims.lock().retain(|_, c| {
+            *c > 0 && {
+                *c = c.saturating_sub(1);
+                *c > 0
+            }
+        });
     }
     if let Some(anims) = GPU_CLICK_ANIMATIONS.get() {
-        anims.lock().retain(|_, c| *c > 0 && { *c = c.saturating_sub(1); *c > 0 });
+        anims.lock().retain(|_, c| {
+            *c > 0 && {
+                *c = c.saturating_sub(1);
+                *c > 0
+            }
+        });
     }
     if let Some(anims) = GPU_MINIMIZE_ANIMATIONS.get() {
-        anims.lock().retain(|_, c| *c > 0 && { *c = c.saturating_sub(1); *c > 0 });
+        anims.lock().retain(|_, c| {
+            *c > 0 && {
+                *c = c.saturating_sub(1);
+                *c > 0
+            }
+        });
     }
 }
 
@@ -91,9 +106,8 @@ pub fn draw_main_dock(
     minimize_app_id: Option<&String>,
     config: &crate::config::DockConfig,
 ) {
-    let _cpu_scope = crate::services::cpu_profiler::scope(
-        crate::services::cpu_profiler::Phase::MainDockDraw,
-    );
+    let _cpu_scope =
+        crate::services::cpu_profiler::scope(crate::services::cpu_profiler::Phase::MainDockDraw);
     let dock_height: u32 = frame.dock_height;
     let dock_scale = dock.scale_factor;
     let phys_width = frame.phys_width;
@@ -718,13 +732,23 @@ pub fn draw_main_dock(
         let gpu_success = if let (Some(adapter), Some(device)) =
             (gpu_renderer.adapter(), gpu_renderer.device())
         {
-            match dmabuf_pool.acquire_texture(adapter, device, qh, dmabuf_state, phys_width, phys_height) {
+            match dmabuf_pool.acquire_texture(
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                phys_width,
+                phys_height,
+            ) {
                 Ok((texture, export_info, slot_handle)) => {
                     // Track the buffer ID for release tracking
                     let _render_cpu = crate::services::cpu_profiler::scope(
                         crate::services::cpu_profiler::Phase::WgpuTextureRender,
                     );
-                    if gpu_renderer.render_to_texture(&texture, phys_width, phys_height, 1.0, &draw_commands).is_err() {
+                    if gpu_renderer
+                        .render_to_texture(&texture, phys_width, phys_height, 1.0, &draw_commands)
+                        .is_err()
+                    {
                         tracing::warn!("GPU render_to_texture (pooled) failed");
                         false
                     } else {
@@ -738,7 +762,9 @@ pub fn draw_main_dock(
                             Ok(wl_buffer) => {
                                 // FIX (v1.5.5): Track buffer ID so the pool knows which slot to release
                                 match slot_handle {
-                                    Some((k, idx)) => dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id()),
+                                    Some((k, idx)) => {
+                                        dmabuf_pool.set_buffer_id(k, idx, wl_buffer.id())
+                                    }
                                     None => dmabuf_pool.set_fallback_buffer_id(
                                         wl_buffer.id(),
                                         (phys_width as u64) * (phys_height as u64) * 4,
@@ -767,7 +793,10 @@ pub fn draw_main_dock(
                                 true
                             }
                             Err(e) => {
-                                tracing::warn!("GPU dmabuf create_buffer_from_export failed: {:?}", e);
+                                tracing::warn!(
+                                    "GPU dmabuf create_buffer_from_export failed: {:?}",
+                                    e
+                                );
                                 false
                             }
                         }

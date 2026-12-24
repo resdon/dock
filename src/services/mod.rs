@@ -5,7 +5,11 @@
 //!   windows via XDG Desktop Portal and provides RGBA thumbnails.
 //! - [`resource_monitor`] — CPU and memory usage monitoring.
 //! - [`cpu_profiler`] — opt-in CPU creep detection and scoped phase attribution.
+//! - [`mounted_volumes`] — background mount and filesystem-capacity snapshots.
+//! - [`system_monitor`] — off-thread process and host resource snapshots for the standalone monitor.
 
-pub mod pipewire_capture;
 pub mod cpu_profiler;
+pub mod mounted_volumes;
+pub mod pipewire_capture;
 pub mod resource_monitor;
+pub mod system_monitor;

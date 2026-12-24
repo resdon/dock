@@ -235,6 +235,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         pinned_apps: pinned_vector,
         icon_cache: permanent_icon_cache,
         pending_icon_searches: std::collections::HashSet::new(),
+        steam_icon_requests: std::collections::HashSet::new(),
+        steam_launch_targets: HashMap::new(),
         icon_rx,
         icon_tx,
         menu_state: MenuState {
@@ -296,6 +298,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         current_output: None,
         docks: Vec::new(),
         desktop_file_grid,
+        generic_gui: crate::gui::GuiSurfaceRegistry::default(),
         fractional_scale_manager: None,
         fractional_scale_notifier: None,
         scale_factor: 1.0,
@@ -329,7 +332,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         bluetooth_snapshot: crate::models::BluetoothSnapshot::default(),
         bluetooth_action_tx,
         bluetooth_panel_open: false,
-        bluetooth_widget_pid: None,
+        standalone_widget_processes:
+            crate::app::standalone_widgets::StandaloneWidgetProcesses::default(),
         rclone_snapshot: crate::models::RcloneSnapshot::default(),
         rclone_monitor_tx,
         rclone_panel_open: false,
@@ -540,32 +544,13 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         running_apps_layer.set_size(running_apps_width, running_apps_height);
         running_apps_layer.set_exclusive_zone(0);
         running_apps_layer.set_anchor(block_anchor);
-        match state.config.anchor {
-            crate::config::DockAnchor::Bottom => {
-                let dock_left_edge = (output_width / 2) - ((dock_width as i32) / 2);
-                let left_margin =
-                    dock_left_edge - gap - db_width as i32 - gap - running_apps_width as i32;
-                running_apps_layer.set_margin(0, 0, margin, left_margin.max(0));
-            }
-            crate::config::DockAnchor::Top => {
-                let dock_left_edge = (output_width / 2) - ((dock_width as i32) / 2);
-                let left_margin =
-                    dock_left_edge - gap - db_width as i32 - gap - running_apps_width as i32;
-                running_apps_layer.set_margin(margin, 0, 0, left_margin.max(0));
-            }
-            crate::config::DockAnchor::Left => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin =
-                    output_size.1 as i32 - dock_bottom_edge - gap + db_height as i32 + gap;
-                running_apps_layer.set_margin(0, 0, bottom_margin.max(0), margin);
-            }
-            crate::config::DockAnchor::Right => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin =
-                    output_size.1 as i32 - dock_bottom_edge - gap + db_height as i32 + gap;
-                running_apps_layer.set_margin(0, margin, bottom_margin.max(0), 0);
-            }
-        }
+        let (top, right, bottom, left) = crate::app::running_apps_block::grid_surface_margins(
+            dock_width as i32,
+            surface_height as i32,
+            (output_size.0 as i32, output_size.1 as i32),
+            &state.config,
+        );
+        running_apps_layer.set_margin(top, right, bottom, left);
         crate::app::running_apps_block::configure_grid_input_region(
             running_apps_layer.wl_surface(),
             &state.compositor_state,

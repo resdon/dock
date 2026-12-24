@@ -1,11 +1,11 @@
-//! Background tray-application icon grid beside the keyboard-layout block.
+//! Background-application icon grid beside the keyboard-layout block.
 //!
-//! Shows registered StatusNotifier items and detected background clients in a
-//! two-row, expandable grid.
-//! Its optional dashed outline is hidden by default.
+//! Shows process-discovered background clients in a two-row, expandable grid.
+//! StatusNotifier icons are intentionally not shown. The optional dashed outline
+//! is hidden by default.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
 
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::{
@@ -15,26 +15,26 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Proxy, QueueHandle};
 
 use crate::config::DockConfig;
-use crate::models::{BackgroundApp, TrayActionKind, TrayIcon, TrayItem};
+use crate::models::{BackgroundApp, TrayIcon};
 use crate::state::AppState;
 use crate::types::{
-    DockInstance, RUNNING_APP_GRID_CAPACITY, RunningAppGridPress, RunningAppsBlockSurface,
+    DockInstance, RunningAppGridPress, RunningAppsBlockSurface, RUNNING_APP_GRID_CAPACITY,
 };
 
 /// Logical-pixel width of the collapsed running-app block.
-pub const BLOCK_WIDTH: u32 = 44;
+pub const BLOCK_WIDTH: u32 = 64;
 /// Logical-pixel width of the backing surface and expanded block.
-pub const SURFACE_WIDTH: u32 = BLOCK_WIDTH * 2;
+pub const SURFACE_WIDTH: u32 = 120;
 /// Logical-pixel height of the two-row running-app block.
-pub const BLOCK_HEIGHT: u32 = 48;
+pub const BLOCK_HEIGHT: u32 = 64;
 const COLLAPSED_COLUMNS: usize = 2;
 const EXPANDED_COLUMNS: usize = 4;
 const GRID_ROWS: usize = 2;
 const GRID_CAPACITY: usize = RUNNING_APP_GRID_CAPACITY;
 const COLLAPSED_APP_CAPACITY: usize = 3;
-const ICON_SIZE: f32 = 16.0;
+const ICON_SIZE: f32 = crate::app::side_bars::TRAY_ICON_SIZE as f32;
 const GRID_PADDING: f32 = 4.0;
-const GRID_CELL_SIZE: f64 = 20.0;
+const GRID_CELL_SIZE: f64 = 28.0;
 const DRAG_THRESHOLD_SQUARED: f64 = 36.0;
 const GRID_DEBUG_NO_ITEMS: u8 = 1;
 const GRID_DEBUG_HIDDEN: u8 = 2;
@@ -73,103 +73,43 @@ fn debug_grid_state(state: u8, message: impl FnOnce() -> String) {
     }
 }
 
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    !needle.is_empty()
-        && haystack
-            .as_bytes()
-            .windows(needle.len())
-            .any(|candidate| candidate.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-fn is_steam_item(item: &TrayItem) -> bool {
-    [
-        item.service_name.as_str(),
-        item.object_path.as_str(),
-        item.id.as_str(),
-        item.title.as_str(),
-    ]
-    .iter()
-    .any(|identity| contains_ascii_case_insensitive(identity, "steam"))
-}
-
-fn is_background_app_item(item: &TrayItem) -> bool {
-    is_steam_item(item) || !matches!(item.category.as_str(), "SystemServices" | "Hardware")
-}
-
-fn background_tray_item_keys<'a>(
-    tray_items: &'a [TrayItem],
-) -> impl Iterator<Item = &'a str> + Clone {
-    tray_items
-        .iter()
-        .filter(|item| is_background_app_item(item))
-        .map(|item| item.key.as_str())
-}
-
-fn process_app_has_tray_item(app: &BackgroundApp, tray_items: &[TrayItem]) -> bool {
-    let process_key = app.key.strip_prefix("process:").unwrap_or(&app.key);
-    tray_items.iter().any(|item| {
-        [
-            item.service_name.as_str(),
-            item.object_path.as_str(),
-            item.id.as_str(),
-            item.title.as_str(),
-            item.icon_name.as_str(),
-        ]
-        .iter()
-        .any(|identity| contains_ascii_case_insensitive(identity, process_key))
-    })
-}
-
 fn background_grid_item_keys<'a>(
-    tray_items: &'a [TrayItem],
     background_apps: &'a [BackgroundApp],
 ) -> impl Iterator<Item = &'a str> + Clone {
-    background_tray_item_keys(tray_items).chain(
-        background_apps
-            .iter()
-            .filter(|app| !process_app_has_tray_item(app, tray_items))
-            .map(|app| app.key.as_str()),
-    )
+    background_apps.iter().map(|app| app.key.as_str())
 }
 
 fn grid_item_icon<'a>(
     item_key: &str,
-    tray_items: &'a [TrayItem],
     background_apps: &'a [BackgroundApp],
 ) -> Option<&'a TrayIcon> {
-    tray_items
+    background_apps
         .iter()
-        .find(|item| item.key == item_key)
-        .and_then(|item| item.icon.as_ref())
-        .or_else(|| {
-            background_apps
-                .iter()
-                .find(|app| app.key == item_key)
-                .and_then(|app| app.icon.as_ref())
-        })
+        .find(|app| app.key == item_key)
+        .and_then(|app| app.icon.as_ref())
 }
 
 fn reconcile_grid_slots<'a>(
     slots: &mut [Option<String>; GRID_CAPACITY],
-    tray_item_keys: impl Iterator<Item = &'a str> + Clone,
+    app_keys: impl Iterator<Item = &'a str> + Clone,
 ) -> bool {
     let mut changed = false;
     for slot in slots.iter_mut() {
         if slot
             .as_deref()
-            .is_some_and(|key| !tray_item_keys.clone().any(|tray_key| tray_key == key))
+            .is_some_and(|key| !app_keys.clone().any(|app_key| app_key == key))
         {
             *slot = None;
             changed = true;
         }
     }
 
-    for tray_key in tray_item_keys {
-        if slots.iter().flatten().any(|existing| existing == tray_key) {
+    for app_key in app_keys {
+        if slots.iter().flatten().any(|existing| existing == app_key) {
             continue;
         }
         if let Some(empty_slot) = slots.iter_mut().find(|slot| slot.is_none()) {
-            *empty_slot = Some(tray_key.to_owned());
+            *empty_slot = Some(app_key.to_owned());
             changed = true;
         } else {
             break;
@@ -263,7 +203,11 @@ fn expand_control_position(expanded: bool) -> (f32, f32) {
 }
 
 fn expand_toggle_label(expanded: bool) -> &'static str {
-    if expanded { ">" } else { "<" }
+    if expanded {
+        ">"
+    } else {
+        "<"
+    }
 }
 
 fn move_grid_item(
@@ -285,36 +229,43 @@ fn grid_surface_origin(
     config: &DockConfig,
 ) -> (i32, i32) {
     let output_width = output_size.0;
-    let output_height = output_size.1;
     let grid_width = SURFACE_WIDTH as i32;
     let grid_height = BLOCK_HEIGHT as i32;
     let gap = config.dashed_block_gap_from_dock as i32;
     let dock_left = output_width / 2 - dock_width / 2;
+    let dock_y = dock_surface_origin(dock_width, dock_height, output_size, config).1;
+    let tray_bottom = dock_y + crate::app::side_bars::tray_bottom_in_dock(dock_height);
+    let grid_y = tray_bottom - grid_height;
 
     match config.anchor {
         crate::config::DockAnchor::Bottom => (
             (dock_left - gap * 2 - config.dashed_block_width as i32 - grid_width).max(0),
-            output_height - config.margin - grid_height,
+            grid_y,
         ),
         crate::config::DockAnchor::Top => (
             (dock_left - gap * 2 - config.dashed_block_width as i32 - grid_width).max(0),
-            config.margin,
+            grid_y,
         ),
-        crate::config::DockAnchor::Left => {
-            let dock_bottom = output_height / 2 + dock_height / 2;
-            let bottom_margin =
-                (output_height - dock_bottom + config.dashed_block_height as i32).max(0);
-            (config.margin, output_height - bottom_margin - grid_height)
-        }
-        crate::config::DockAnchor::Right => {
-            let dock_bottom = output_height / 2 + dock_height / 2;
-            let bottom_margin =
-                (output_height - dock_bottom + config.dashed_block_height as i32).max(0);
-            (
-                output_width - config.margin - grid_width,
-                output_height - bottom_margin - grid_height,
-            )
-        }
+        crate::config::DockAnchor::Left => (config.margin, grid_y),
+        crate::config::DockAnchor::Right => (output_width - config.margin - grid_width, grid_y),
+    }
+}
+
+pub(crate) fn grid_surface_margins(
+    dock_width: i32,
+    dock_height: i32,
+    output_size: (i32, i32),
+    config: &DockConfig,
+) -> (i32, i32, i32, i32) {
+    let (x, y) = grid_surface_origin(dock_width, dock_height, output_size, config);
+    let right = (output_size.0 - x - SURFACE_WIDTH as i32).max(0);
+    let bottom = (output_size.1 - y - BLOCK_HEIGHT as i32).max(0);
+
+    match config.anchor {
+        crate::config::DockAnchor::Bottom => (0, 0, bottom, x.max(0)),
+        crate::config::DockAnchor::Top => (y.max(0), 0, 0, x.max(0)),
+        crate::config::DockAnchor::Left => (0, 0, bottom, x.max(0)),
+        crate::config::DockAnchor::Right => (0, right, bottom, 0),
     }
 }
 
@@ -408,26 +359,7 @@ fn update_grid_input_region(state: &AppState, dock_index: usize, expanded: bool)
     surface.commit();
 }
 
-fn activate_grid_item(state: &mut AppState, item_key: &str, x: i32, y: i32) {
-    if let Some(action) = state
-        .registered_tray_items
-        .iter()
-        .find(|item| item.key == item_key)
-        .map(|item| {
-            if item.item_is_menu {
-                TrayActionKind::ContextMenu
-            } else {
-                TrayActionKind::Activate
-            }
-        })
-    {
-        state.close_context_menu_now();
-        state.close_window_list_now();
-        let _ = state.send_tray_action_for_key(item_key, action, x, y);
-        state.needs_redraw = true;
-        return;
-    }
-
+fn activate_grid_item(state: &mut AppState, item_key: &str) {
     let Some(app_id) = state
         .background_apps
         .iter()
@@ -443,14 +375,6 @@ fn activate_grid_item(state: &mut AppState, item_key: &str, x: i32, y: i32) {
 }
 
 fn open_grid_context_menu(state: &mut AppState, item_key: &str, x: i32, y: i32) -> bool {
-    if state
-        .registered_tray_items
-        .iter()
-        .any(|item| item.key == item_key)
-    {
-        return crate::handlers::popup::open_tray_context_menu_for_key(state, item_key, x, y);
-    }
-
     let Some(app_id) = state
         .background_apps
         .iter()
@@ -499,11 +423,10 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
         state.interaction.pointer_position.x = dock_x as f64;
         state.interaction.pointer_position.y = dock_y as f64;
 
-        let tray_items = state.registered_tray_items.as_slice();
         if let Some(block) = state.docks[dock_index].running_apps_block_surface.as_mut() {
             reconcile_grid_slots(
                 &mut block.item_slots,
-                background_grid_item_keys(tray_items, &state.background_apps),
+                background_grid_item_keys(&state.background_apps),
             );
         }
 
@@ -618,8 +541,7 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
                             state.needs_redraw = true;
                         }
                     } else if slot_at_pointer == Some(press.source_slot) {
-                        let anchor = context_menu_anchor(state, dock_index, x, y);
-                        activate_grid_item(state, &press.item_key, anchor.0, anchor.1);
+                        activate_grid_item(state, &press.item_key);
                         changed = true;
                     }
                 }
@@ -728,14 +650,13 @@ fn unmap_block(block: &mut RunningAppsBlockSurface) {
     }
 }
 
-fn tray_icon_cache_key(item_key: &str) -> String {
-    format!("running-app-grid-tray:{item_key}")
+fn background_app_icon_cache_key(item_key: &str) -> String {
+    format!("running-app-grid-process:{item_key}")
 }
 
 fn append_grid_item_icon(
     renderer: &mut wgpu_api::Renderer,
     commands: &mut Vec<wgpu_api::DrawCommand>,
-    tray_items: &[TrayItem],
     background_apps: &[BackgroundApp],
     item_key: &str,
     slot: usize,
@@ -746,10 +667,10 @@ fn append_grid_item_icon(
     let Some((x, y)) = app_slot_position(slot, expanded) else {
         return;
     };
-    let Some(icon) = grid_item_icon(item_key, tray_items, background_apps) else {
+    let Some(icon) = grid_item_icon(item_key, background_apps) else {
         return;
     };
-    let cache_key = tray_icon_cache_key(item_key);
+    let cache_key = background_app_icon_cache_key(item_key);
     let texture = if refresh_cache {
         renderer.replace_cached_texture_from_pixels(&cache_key, &icon.rgba, icon.width, icon.height)
     } else {
@@ -771,14 +692,14 @@ fn append_grid_item_icon(
     });
 }
 
-/// Render registered tray items and supported background applications in the grid.
+/// Render process-discovered background applications without StatusNotifier icons.
 ///
 /// # Coordinate Space
 /// Draw-command rectangles use logical pixels; the output buffer is scaled to
 /// the dock's physical pixel density before it is attached to the Wayland surface.
 ///
-/// The grid does not infer entries from open windows. In addition to
-/// StatusNotifier items, it accepts a small set of process-discovered clients.
+/// The grid does not infer entries from open windows; it uses only the supported
+/// process-discovered clients.
 ///
 /// # Ownership
 /// The dock instance owns the layer surface, while the renderer and DMA-BUF pool
@@ -786,7 +707,6 @@ fn append_grid_item_icon(
 pub fn draw_running_apps_block(
     dock: &mut DockInstance,
     qh: &QueueHandle<AppState>,
-    tray_items: &[TrayItem],
     background_apps: &[BackgroundApp],
     alpha: f32,
     config: &DockConfig,
@@ -799,7 +719,7 @@ pub fn draw_running_apps_block(
     };
     reconcile_grid_slots(
         &mut block.item_slots,
-        background_grid_item_keys(tray_items, background_apps),
+        background_grid_item_keys(background_apps),
     );
     if block.pressed_icon.as_ref().is_some_and(|press| {
         block.item_slots[press.source_slot].as_deref() != Some(press.item_key.as_str())
@@ -818,7 +738,7 @@ pub fn draw_running_apps_block(
         app_slot_cell(index, expanded)?;
         block.item_slots[index]
             .as_ref()
-            .and_then(|key| grid_item_icon(key, tray_items, background_apps))
+            .and_then(|key| grid_item_icon(key, background_apps))
             .map(|icon| (icon.width, icon.height))
     });
     let refresh_icon_cache = block.last_icon_dimensions != icon_dimensions;
@@ -831,7 +751,7 @@ pub fn draw_running_apps_block(
                 .flatten()
                 .any(|current_key| current_key == old_key)
             {
-                renderer.remove_cached_texture(&tray_icon_cache_key(old_key));
+                renderer.remove_cached_texture(&background_app_icon_cache_key(old_key));
             }
         }
     }
@@ -903,7 +823,6 @@ pub fn draw_running_apps_block(
             append_grid_item_icon(
                 renderer,
                 &mut commands,
-                tray_items,
                 background_apps,
                 item_key,
                 slot,
@@ -927,7 +846,6 @@ pub fn draw_running_apps_block(
                 append_grid_item_icon(
                     renderer,
                     &mut commands,
-                    tray_items,
                     background_apps,
                     item_key,
                     target,
@@ -1021,36 +939,18 @@ pub fn draw_running_apps_block(
 #[cfg(test)]
 mod tests {
     use super::{
-        BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY, GridDisplayState,
-        GridTarget, SURFACE_WIDTH, app_slot_position, append_grid_border,
-        background_grid_item_keys, background_tray_item_keys, expand_control_position,
-        expand_toggle_label, grid_columns, grid_display_state, grid_target_at, move_grid_item,
+        BLOCK_HEIGHT, BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY,
+        GRID_CELL_SIZE, GRID_PADDING, GridDisplayState, GridTarget, ICON_SIZE, SURFACE_WIDTH,
+        app_slot_position, append_grid_border, background_grid_item_keys, dock_surface_origin,
+        expand_control_position, expand_toggle_label, grid_columns, grid_display_state,
+        grid_surface_margins, grid_surface_origin, grid_target_at, move_grid_item,
         reconcile_grid_slots,
     };
-    use crate::config::DockConfig;
-    use crate::models::{BackgroundApp, TrayItem, TrayStatus};
+    use crate::config::{DockAnchor, DockConfig};
+    use crate::models::BackgroundApp;
 
     fn empty_slots() -> [Option<String>; GRID_CAPACITY] {
         std::array::from_fn(|_| None)
-    }
-
-    fn tray_item(key: &str, category: &str) -> TrayItem {
-        TrayItem {
-            key: key.into(),
-            service_name: format!("{key}.service"),
-            object_path: format!("/{key}"),
-            interface_name: "org.freedesktop.StatusNotifierItem".into(),
-            id: key.into(),
-            title: key.into(),
-            category: category.into(),
-            status: TrayStatus::Active,
-            icon_name: String::new(),
-            icon_theme_path: None,
-            icon: None,
-            tooltip: String::new(),
-            item_is_menu: false,
-            menu_path: None,
-        }
     }
 
     fn background_app(key: &str, app_id: &str) -> BackgroundApp {
@@ -1063,43 +963,30 @@ mod tests {
     }
 
     #[test]
-    fn grid_slots_show_tray_registered_apps_not_open_window_apps() {
-        let tray_items = [
-            tray_item("steam", "ApplicationStatus"),
-            tray_item("qbittorrent", "ApplicationStatus"),
-            tray_item("chat", "Communications"),
-            tray_item("network", "SystemServices"),
+    fn grid_slots_show_only_process_discovered_apps() {
+        let background_apps = [
+            background_app("process:steam", "steam"),
+            background_app("process:qbittorrent", "qbittorrent"),
+            background_app("process:chat", "chat"),
         ];
         let mut slots = empty_slots();
-        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
+        reconcile_grid_slots(&mut slots, background_grid_item_keys(&background_apps));
 
-        assert_eq!(slots[0].as_deref(), Some("steam"));
-        assert_eq!(slots[1].as_deref(), Some("qbittorrent"));
-        assert_eq!(slots[2].as_deref(), Some("chat"));
-        assert!(
-            slots
-                .iter()
-                .flatten()
-                .all(|key| key != "network" && key != "firefox")
-        );
+        assert_eq!(slots[0].as_deref(), Some("process:steam"));
+        assert_eq!(slots[1].as_deref(), Some("process:qbittorrent"));
+        assert_eq!(slots[2].as_deref(), Some("process:chat"));
+        assert!(slots
+            .iter()
+            .flatten()
+            .all(|key| key != "network" && key != "firefox"));
     }
 
     #[test]
-    fn grid_slots_merge_detected_background_apps_and_suppress_registered_duplicates() {
-        let tray_items = [tray_item("Steam Client", "Hardware")];
-        let background_apps = [
-            background_app("process:steam", "steam"),
-            background_app("process:qbittorrent", "org.qbittorrent.qBittorrent"),
-        ];
-        let mut slots = empty_slots();
-        reconcile_grid_slots(
-            &mut slots,
-            background_grid_item_keys(&tray_items, &background_apps),
-        );
+    fn grid_slots_hide_tray_icons_but_keep_detected_background_apps() {
+        let background_apps = [background_app("process:qbittorrent", "org.qbittorrent")];
+        let keys = background_grid_item_keys(&background_apps).collect::<Vec<_>>();
 
-        assert_eq!(slots[0].as_deref(), Some("Steam Client"));
-        assert_eq!(slots[1].as_deref(), Some("process:qbittorrent"));
-        assert_eq!(slots.iter().flatten().count(), 2);
+        assert_eq!(keys, ["process:qbittorrent"]);
     }
 
     #[test]
@@ -1130,56 +1017,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_slots_include_passive_registered_background_apps() {
-        let mut steam = tray_item("steam", "ApplicationStatus");
-        steam.status = TrayStatus::Passive;
-        let tray_items = [steam];
-        let mut slots = empty_slots();
-
-        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
-
-        assert_eq!(slots[0].as_deref(), Some("steam"));
-    }
-
-    #[test]
-    fn grid_slots_accept_unspecified_categories_but_exclude_system_indicators() {
-        let tray_items = [
-            tray_item("steam", ""),
-            tray_item("torrent", "Other"),
-            tray_item("network", "SystemServices"),
-            tray_item("battery", "Hardware"),
+    fn grid_slots_preserve_user_order_and_fill_new_background_apps() {
+        let background_apps = [
+            background_app("first", "first"),
+            background_app("second", "second"),
+            background_app("third", "third"),
         ];
-        let mut slots = empty_slots();
-        reconcile_grid_slots(&mut slots, background_tray_item_keys(&tray_items));
-
-        assert_eq!(slots[0].as_deref(), Some("steam"));
-        assert_eq!(slots[1].as_deref(), Some("torrent"));
-        assert!(
-            slots
-                .iter()
-                .flatten()
-                .all(|key| key != "network" && key != "battery")
-        );
-    }
-
-    #[test]
-    fn grid_includes_steam_even_if_its_category_looks_like_hardware() {
-        let steam = tray_item("Steam Client", "Hardware");
-        let mut slots = empty_slots();
-
-        reconcile_grid_slots(&mut slots, background_tray_item_keys(&[steam]));
-
-        assert_eq!(slots[0].as_deref(), Some("Steam Client"));
-    }
-
-    #[test]
-    fn grid_slots_preserve_user_order_and_fill_new_tray_items() {
-        let tray_apps = vec!["first".to_owned(), "second".to_owned(), "third".to_owned()];
         let mut slots = empty_slots();
         slots[0] = Some("second".into());
         slots[1] = Some("first".into());
 
-        reconcile_grid_slots(&mut slots, tray_apps.iter().map(String::as_str));
+        reconcile_grid_slots(&mut slots, background_grid_item_keys(&background_apps));
 
         assert_eq!(slots[0].as_deref(), Some("second"));
         assert_eq!(slots[1].as_deref(), Some("first"));
@@ -1187,29 +1035,37 @@ mod tests {
     }
 
     #[test]
-    fn grid_slots_remove_unregistered_tray_items_and_cap_at_seven_unique_items() {
-        let mut tray_apps: Vec<String> = (0..8).map(|index| format!("tray-{index}")).collect();
-        tray_apps.push("tray-0".into());
+    fn grid_slots_remove_missing_apps_and_cap_at_seven_unique_items() {
+        let background_apps: Vec<_> = (0..8)
+            .map(|index| {
+                let key = format!("app-{index}");
+                background_app(&key, &key)
+            })
+            .collect();
         let mut slots = empty_slots();
-        reconcile_grid_slots(&mut slots, tray_apps.iter().map(String::as_str));
+        reconcile_grid_slots(&mut slots, background_grid_item_keys(&background_apps));
 
-        assert_eq!(slots[6].as_deref(), Some("tray-6"));
-        assert!(slots.iter().flatten().all(|key| key != "tray-7"));
+        assert_eq!(slots[6].as_deref(), Some("app-6"));
+        assert!(slots.iter().flatten().all(|key| key != "app-7"));
 
-        let still_registered = ["tray-0", "tray-2", "tray-3"];
-        reconcile_grid_slots(&mut slots, still_registered.iter().copied());
+        let remaining_apps = [
+            background_app("app-0", "app-0"),
+            background_app("app-2", "app-2"),
+            background_app("app-3", "app-3"),
+        ];
+        reconcile_grid_slots(&mut slots, background_grid_item_keys(&remaining_apps));
 
-        assert_eq!(slots[0].as_deref(), Some("tray-0"));
-        assert_eq!(slots[2].as_deref(), Some("tray-2"));
-        assert_eq!(slots[3].as_deref(), Some("tray-3"));
+        assert_eq!(slots[0].as_deref(), Some("app-0"));
+        assert_eq!(slots[2].as_deref(), Some("app-2"));
+        assert_eq!(slots[3].as_deref(), Some("app-3"));
         assert_eq!(slots[1], None);
         assert!(slots[4..].iter().all(Option::is_none));
     }
 
     #[test]
     fn expanded_grid_left_cells_accept_drops() {
-        assert_eq!(grid_target_at(25.0, 25.0, true), Some(GridTarget::App(5)));
-        assert_eq!(grid_target_at(5.0, 25.0, true), Some(GridTarget::App(6)));
+        assert_eq!(grid_target_at(46.0, 46.0, true), Some(GridTarget::App(5)));
+        assert_eq!(grid_target_at(18.0, 46.0, true), Some(GridTarget::App(6)));
 
         let mut slots = empty_slots();
         slots[0] = Some("first".into());
@@ -1222,8 +1078,8 @@ mod tests {
     fn collapsed_grid_is_two_by_two_with_three_app_cells() {
         assert_eq!(grid_columns(false), 2);
         assert_eq!(COLLAPSED_APP_CAPACITY, 3);
-        assert_eq!(BLOCK_WIDTH, 44);
-        assert_eq!(SURFACE_WIDTH, 88);
+        assert_eq!(BLOCK_WIDTH, 64);
+        assert_eq!(SURFACE_WIDTH, 120);
 
         let (arrow_x, arrow_y) = expand_control_position(false);
         assert!(arrow_y >= super::GRID_PADDING + super::GRID_CELL_SIZE as f32);
@@ -1242,6 +1098,73 @@ mod tests {
         }
         assert!(app_slot_position(COLLAPSED_APP_CAPACITY, false).is_none());
         assert_eq!(grid_target_at(47.9, 5.0, false), None);
+    }
+
+    #[test]
+    fn background_icons_match_the_system_tray_size_without_overlapping_cells() {
+        assert_eq!(ICON_SIZE, crate::app::side_bars::TRAY_ICON_SIZE as f32);
+        assert_eq!(ICON_SIZE, 24.0);
+        assert!(GRID_CELL_SIZE >= ICON_SIZE as f64);
+        assert_eq!(
+            BLOCK_WIDTH as f64,
+            2.0 * GRID_CELL_SIZE + 2.0 * GRID_PADDING as f64
+        );
+        assert_eq!(
+            BLOCK_HEIGHT as f64,
+            2.0 * GRID_CELL_SIZE + 2.0 * GRID_PADDING as f64
+        );
+        assert_eq!(
+            SURFACE_WIDTH as f64,
+            4.0 * GRID_CELL_SIZE + 2.0 * GRID_PADDING as f64
+        );
+    }
+
+    #[test]
+    fn background_grid_bottom_aligns_with_system_tray_for_each_dock_anchor() {
+        let mut config = DockConfig {
+            margin: 10,
+            ..DockConfig::default()
+        };
+        let output_size = (1920, 1080);
+        let dock_width = 420;
+        let dock_height = 60;
+        let tray_bottom_in_dock = crate::app::side_bars::tray_bottom_in_dock(dock_height);
+        assert_eq!(tray_bottom_in_dock, 66);
+
+        for anchor in [
+            DockAnchor::Bottom,
+            DockAnchor::Top,
+            DockAnchor::Left,
+            DockAnchor::Right,
+        ] {
+            config.anchor = anchor.clone();
+            let (top, right, bottom, left) =
+                grid_surface_margins(dock_width, dock_height, output_size, &config);
+            let (expected_x, expected_y) =
+                grid_surface_origin(dock_width, dock_height, output_size, &config);
+            let (positioned_x, positioned_y) = match anchor {
+                DockAnchor::Bottom => (left, output_size.1 - bottom - BLOCK_HEIGHT as i32),
+                DockAnchor::Top => (left, top),
+                DockAnchor::Left => (left, output_size.1 - bottom - BLOCK_HEIGHT as i32),
+                DockAnchor::Right => (
+                    output_size.0 - right - SURFACE_WIDTH as i32,
+                    output_size.1 - bottom - BLOCK_HEIGHT as i32,
+                ),
+            };
+            let (_, dock_y) = dock_surface_origin(dock_width, dock_height, output_size, &config);
+            let tray_bottom = dock_y + tray_bottom_in_dock;
+
+            assert_eq!(
+                (positioned_x, positioned_y),
+                (expected_x, expected_y),
+                "{anchor:?}"
+            );
+            assert_eq!(
+                positioned_y + BLOCK_HEIGHT as i32,
+                tray_bottom,
+                "{anchor:?}"
+            );
+        }
     }
 
     #[test]
@@ -1267,7 +1190,7 @@ mod tests {
         }
         assert!(app_slot_position(GRID_CAPACITY, true).is_none());
         assert_eq!(grid_target_at(3.9, 5.0, true), None);
-        assert_eq!(grid_target_at(5.0, 44.0, true), None);
+        assert_eq!(grid_target_at(5.0, 60.0, true), None);
     }
 
     #[test]

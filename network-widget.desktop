@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Network Status
+Comment=Show link state, network rates, and connection quality
+Exec=network-widget
+Icon=network-wired
+Terminal=false
+Categories=System;
