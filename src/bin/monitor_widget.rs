@@ -19,6 +19,7 @@ use library::services::system_monitor::{
     spawn_system_monitor, HostResourceMetrics, MonitoredApplication, SystemMonitorSnapshot,
     DEFAULT_REFRESH_INTERVAL,
 };
+use library::widget_config::{load_widget_settings, WidgetSettings};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -38,9 +39,11 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 
 #[path = "shared/widget_placement.rs"]
 mod widget_placement;
+#[path = "shared/widget_style.rs"]
+mod widget_style;
 
-const PANEL_WIDTH: u32 = 360;
-const PANEL_HEIGHT: u32 = 310;
+const PANEL_WIDTH: u32 = 440;
+const PANEL_HEIGHT: u32 = 284;
 const PANEL_MARGIN: i32 = 12;
 const PANEL_CORNER_RADIUS: f64 = 12.0;
 const MAX_IN_FLIGHT_BUFFERS: usize = 3;
@@ -56,20 +59,49 @@ const TABLE_X: f64 = 12.0;
 const TABLE_Y: f64 = 54.0;
 const TABLE_WIDTH: f64 = PANEL_WIDTH as f64 - TABLE_X * 2.0;
 const TABLE_SCROLLBAR_WIDTH: f64 = 5.0;
-const TABLE_HEIGHT: f64 = 190.0;
 const TABLE_HEADER_HEIGHT: f64 = 24.0;
 const TABLE_ROW_HEIGHT: f64 = 28.0;
-const TABLE_ROW_VIEWPORT: f64 = TABLE_HEIGHT - TABLE_HEADER_HEIGHT;
-const VISIBLE_APPLICATION_ROWS: usize = (TABLE_ROW_VIEWPORT / TABLE_ROW_HEIGHT) as usize;
-const FOOTER_TOP: f64 = 256.0;
+const VISIBLE_APPLICATION_ROWS: usize = 5;
+const TABLE_ROW_VIEWPORT: f64 = TABLE_ROW_HEIGHT * VISIBLE_APPLICATION_ROWS as f64;
+const TABLE_HEIGHT: f64 = TABLE_HEADER_HEIGHT + TABLE_ROW_VIEWPORT;
 const FOOTER_ROW_SPACING: f64 = 18.0;
 const FOOTER_ROW_HEIGHT: f64 = 18.0;
+const FOOTER_TOP: f64 = TABLE_Y + TABLE_HEIGHT + 12.0;
 const FOOTER_COLUMN_WIDTH: f64 = (PANEL_WIDTH as f64 - 32.0) / 3.0;
 const SORT_INTERVAL: Duration = Duration::from_secs(1);
 const BUTTON_LEFT: u32 = 0x110;
 const CLOSE_BUTTON_ID: &str = "monitor-close";
 const CLOSE_BUTTON_RECT: (f64, f64, f64, f64) = (PANEL_WIDTH as f64 - 48.0, 10.0, 30.0, 30.0);
-const APP_NAME_COLUMN_WIDTH: u32 = 105;
+const APP_NAME_COLUMN_WIDTH: u32 = 150;
+
+fn apply_font_scale(commands: &mut [wgpu_api::DrawCommand], scale: f64) {
+    let scale = scale as f32;
+    for command in commands {
+        match command {
+            wgpu_api::DrawCommand::Text { font_size, .. }
+            | wgpu_api::DrawCommand::TextWithFont { font_size, .. }
+            | wgpu_api::DrawCommand::TextWithMaxWidth { font_size, .. } => *font_size *= scale,
+            _ => {}
+        }
+    }
+}
+
+fn apply_monitor_widget_style(commands: &mut [wgpu_api::DrawCommand], font_family: Option<&str>) {
+    widget_style::apply_text_style(commands, font_family, monitor_label_color);
+}
+
+fn monitor_label_color(content: &str) -> Option<wgpu_api::Color> {
+    if content.starts_with("System Monitor") {
+        return Some(widget_style::light_blue());
+    }
+    let header = content.strip_suffix(" ·").unwrap_or(content);
+    match header {
+        "NAME" | "CPU" | "PSS" | "GPU" | "VRAM" => Some(widget_style::light_blue()),
+        "KILL" => Some(widget_style::red()),
+        "N/A" => Some(widget_style::yellow()),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortColumn {
@@ -121,37 +153,38 @@ const COLUMNS: [ColumnSpec; 6] = [
         key: Some(SortColumn::Cpu),
         id: "process-cpu",
         title: "CPU",
-        width: 42.0,
+        width: 46.0,
     },
     ColumnSpec {
         key: Some(SortColumn::Ram),
         id: "process-ram",
         title: "PSS",
-        width: 55.0,
+        width: 60.0,
     },
     ColumnSpec {
         key: Some(SortColumn::Gpu),
         id: "process-gpu",
         title: "GPU",
-        width: 42.0,
+        width: 48.0,
     },
     ColumnSpec {
         key: Some(SortColumn::Vram),
         id: "process-vram",
         title: "VRAM",
-        width: 54.0,
+        width: 70.0,
     },
     ColumnSpec {
         key: None,
         id: "process-kill",
         title: "KILL",
-        width: 33.0,
+        width: 37.0,
     },
 ];
 const KILL_BUTTON_WIDTH: f64 = 29.0;
 const KILL_BUTTON_HEIGHT: f64 = 20.0;
 
 fn main() -> Result<()> {
+    let settings = load_widget_settings("monitor-widget");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -166,11 +199,15 @@ fn main() -> Result<()> {
     let qh = event_queue.handle();
     let event_fd = Arc::new(create_eventfd()?);
     let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
-    let _monitor =
-        spawn_system_monitor(snapshot_tx, Arc::clone(&event_fd), DEFAULT_REFRESH_INTERVAL)
-            .context("starting the system monitor")?;
+    let refresh_interval = std::time::Duration::from_millis(
+        settings
+            .refresh_interval_ms
+            .unwrap_or(DEFAULT_REFRESH_INTERVAL.as_millis() as u64),
+    );
+    let _monitor = spawn_system_monitor(snapshot_tx, Arc::clone(&event_fd), refresh_interval)
+        .context("starting the system monitor")?;
 
-    let mut widget = MonitorWidget::new(&globals, &qh, renderer)?;
+    let mut widget = MonitorWidget::new(&globals, &qh, renderer, settings)?;
     event_queue.roundtrip(&mut widget)?;
     let requested_output_name = widget_placement::requested_output_name();
     let output = match requested_output_name.as_deref() {
@@ -201,7 +238,10 @@ fn main() -> Result<()> {
         Some(&output),
     );
     layer.set_size(PANEL_WIDTH, PANEL_HEIGHT);
-    widget_placement::configure_layer_position(&layer, PANEL_MARGIN);
+    widget_placement::configure_layer_position(
+        &layer,
+        widget.settings.panel_margin.unwrap_or(PANEL_MARGIN),
+    );
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(
         smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
@@ -283,6 +323,8 @@ struct MonitorWidget {
     dmabuf_state: DmabufState,
     layer_surface: Option<LayerSurface>,
     renderer: wgpu_api::Renderer,
+    font_family: Option<&'static str>,
+    settings: WidgetSettings,
     textures: HashMap<String, wgpu_api::TextureId>,
     failed_app_icons: HashSet<String>,
     snapshot: SystemMonitorSnapshot,
@@ -314,6 +356,7 @@ impl MonitorWidget {
         globals: &wayland_client::globals::GlobalList,
         qh: &QueueHandle<Self>,
         mut renderer: wgpu_api::Renderer,
+        settings: WidgetSettings,
     ) -> Result<Self> {
         let registry_state = RegistryState::new(globals);
         let compositor_state =
@@ -323,6 +366,7 @@ impl MonitorWidget {
             .context("binding wlr-layer-shell; this compositor must support it")?;
         let seat_state = SeatState::new(globals, qh);
         let dmabuf_state = DmabufState::new(globals, qh);
+        let font_family = widget_style::register_font(&mut renderer);
         let pixels = monitor_panel_background_pixels();
         let background = renderer
             .upload_texture_from_pixels_cached(
@@ -343,6 +387,8 @@ impl MonitorWidget {
             dmabuf_state,
             layer_surface: None,
             renderer,
+            font_family,
+            settings,
             textures,
             failed_app_icons: HashSet::new(),
             snapshot: SystemMonitorSnapshot::default(),
@@ -400,10 +446,12 @@ impl MonitorWidget {
                 .or_else(|| self.pressed_close.then(|| CLOSE_BUTTON_ID.to_owned())),
             ..GuiVisualState::default()
         };
-        let commands = build_draw_commands(&window, &visual, &theme, |key| {
+        let mut commands = build_draw_commands(&window, &visual, &theme, |key| {
             self.textures.get(key).copied()
         })
         .map_err(|errors| anyhow::anyhow!("validating monitor widget model: {errors:?}"))?;
+        apply_monitor_widget_style(&mut commands, self.font_family);
+        apply_font_scale(&mut commands, self.settings.font_scale.unwrap_or(1.0));
         let export = self
             .renderer
             .render_to_dmabuf_scaled(PANEL_WIDTH, PANEL_HEIGHT, 1.0, &commands)
@@ -514,7 +562,14 @@ impl MonitorWidget {
             };
         }
         self.sort_pending = true;
-        self.sort_due_at = Some(Instant::now() + SORT_INTERVAL);
+        self.sort_due_at = Some(
+            Instant::now()
+                + std::time::Duration::from_millis(
+                    self.settings
+                        .sort_debounce_ms
+                        .unwrap_or(SORT_INTERVAL.as_millis() as u64),
+                ),
+        );
         self.redraw_pending = true;
     }
 
@@ -734,7 +789,7 @@ fn monitor_window(
             .iter()
             .enumerate()
     {
-        let app_name = format!("{APP_ICON_LABEL_INDENT}{}", shorten(&application.name, 8));
+        let app_name = format!("{APP_ICON_LABEL_INDENT}{}", shorten(&application.name, 18));
         let mut row = TableRow::new(
             format!("app-row-{application_index}-{}", application.id),
             TABLE_WIDTH,
@@ -946,7 +1001,7 @@ fn monitor_theme() -> GuiTheme {
     theme.surface = wgpu_api::Color::rgba(0.105, 0.13, 0.17, 0.0);
     theme.text = wgpu_api::Color::rgba(0.91, 0.94, 0.98, 1.0);
     theme.muted_text = wgpu_api::Color::rgba(0.58, 0.65, 0.73, 1.0);
-    theme.accent = wgpu_api::Color::rgba(0.32, 0.72, 0.98, 1.0);
+    theme.accent = widget_style::light_blue();
     theme.highlight = wgpu_api::Color::rgba(0.18, 0.25, 0.33, 1.0);
     theme.selected = wgpu_api::Color::rgba(0.12, 0.20, 0.28, 1.0);
     theme.button = wgpu_api::Color::rgba(0.48, 0.13, 0.16, 1.0);
@@ -1653,17 +1708,19 @@ smithay_client_toolkit::delegate_dmabuf!(MonitorWidget);
 
 #[cfg(test)]
 mod tests {
+    use super::widget_style;
     use super::{
-        app_icon_texture_key, application_row_at, close_button_at, column_at,
-        compose_app_icon_cell_pixels, estimated_icon_text_gap, format_bytes, format_compact_bytes,
-        format_compact_rate, format_percent, format_rate, format_temperature, kill_button_at,
-        kill_button_id, kill_button_rect, maximum_scroll, monitor_panel_background_pixels,
-        monitor_theme, monitor_window, scrollbar_geometry, sort_applications, termination_targets,
-        visible_applications, SortColumn, SortDirection, TableBorderSides, WindowBorderStyle,
-        APP_ICON_LABEL_INDENT, APP_ICON_TEXT_GAP, COLUMNS, FOOTER_ROW_HEIGHT, FOOTER_ROW_SPACING,
-        FOOTER_TOP, PANEL_CORNER_RADIUS, PANEL_HEIGHT, PANEL_WIDTH, TABLE_HEADER_HEIGHT,
-        TABLE_HEIGHT, TABLE_ID, TABLE_ROW_HEIGHT, TABLE_ROW_VIEWPORT, TABLE_SCROLLBAR_WIDTH,
-        TABLE_WIDTH, TABLE_X, TABLE_Y, VISIBLE_APPLICATION_ROWS,
+        app_icon_texture_key, application_row_at, apply_monitor_widget_style, close_button_at,
+        column_at, compose_app_icon_cell_pixels, estimated_icon_text_gap, format_bytes,
+        format_compact_bytes, format_compact_rate, format_percent, format_rate, format_temperature,
+        kill_button_at, kill_button_id, kill_button_rect, maximum_scroll,
+        monitor_panel_background_pixels, monitor_theme, monitor_window, scrollbar_geometry,
+        sort_applications, termination_targets, visible_applications, SortColumn, SortDirection,
+        TableBorderSides, WindowBorderStyle, APP_ICON_LABEL_INDENT, APP_ICON_TEXT_GAP, COLUMNS,
+        FOOTER_ROW_HEIGHT, FOOTER_ROW_SPACING, FOOTER_TOP, PANEL_CORNER_RADIUS, PANEL_HEIGHT,
+        PANEL_WIDTH, TABLE_HEADER_HEIGHT, TABLE_HEIGHT, TABLE_ID, TABLE_ROW_HEIGHT,
+        TABLE_ROW_VIEWPORT, TABLE_SCROLLBAR_WIDTH, TABLE_WIDTH, TABLE_X, TABLE_Y,
+        VISIBLE_APPLICATION_ROWS,
     };
     use library::services::system_monitor::{
         HostResourceMetrics, MonitoredApplication, SystemMonitorSnapshot,
@@ -1696,12 +1753,60 @@ mod tests {
         assert!(TABLE_X + TABLE_WIDTH <= PANEL_WIDTH as f64);
         assert!(TABLE_Y + TABLE_HEIGHT < FOOTER_TOP);
         assert!(TABLE_ROW_VIEWPORT > TABLE_HEADER_HEIGHT);
-        assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (360, 310));
+        assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (440, 284));
         assert_eq!(VISIBLE_APPLICATION_ROWS, 5);
         assert_eq!(
             FOOTER_TOP + FOOTER_ROW_SPACING * 2.0 + FOOTER_ROW_HEIGHT,
             PANEL_HEIGHT as f64
         );
+    }
+
+    #[test]
+    fn monitor_widget_uses_shared_font_and_semantic_colors() {
+        let contents = [
+            "System Monitor · 4 apps · RAM ↓ · 1s",
+            "NAME",
+            "CPU ·",
+            "PSS",
+            "VRAM",
+            "KILL",
+            "N/A",
+            "browser",
+        ];
+        let mut commands = contents
+            .into_iter()
+            .map(|content| wgpu_api::DrawCommand::Text {
+                position: wgpu_api::Point::new(0.0, 0.0),
+                content: content.to_owned(),
+                font_size: 12.0,
+                color: wgpu_api::Color::WHITE,
+                align: 0.0,
+            })
+            .collect::<Vec<_>>();
+
+        apply_monitor_widget_style(&mut commands, Some(widget_style::FONT_FAMILY));
+
+        let labels = commands
+            .iter()
+            .map(|command| match command {
+                wgpu_api::DrawCommand::TextWithFont {
+                    content,
+                    font_family,
+                    color,
+                    ..
+                } => (content.as_str(), font_family.as_str(), *color),
+                _ => panic!("expected text command with shared font"),
+            })
+            .collect::<Vec<_>>();
+        assert!(labels
+            .iter()
+            .all(|label| label.1 == widget_style::FONT_FAMILY));
+        assert_eq!(labels[0].2, widget_style::light_blue());
+        assert_eq!(labels[1].2, widget_style::light_blue());
+        assert_eq!(labels[2].2, widget_style::light_blue());
+        assert_eq!(labels[5].2, widget_style::red());
+        assert_eq!(labels[6].2, widget_style::yellow());
+        assert_eq!(labels[7].2, wgpu_api::Color::WHITE);
     }
 
     #[test]
@@ -2038,6 +2143,37 @@ mod tests {
     }
 
     #[test]
+    fn wider_name_column_keeps_short_application_names_untruncated() {
+        let snapshot = SystemMonitorSnapshot {
+            applications: vec![application(1, "RustRover", 0.0, 0)],
+            ..SystemMonitorSnapshot::default()
+        };
+        let window = monitor_window(
+            &snapshot,
+            SortColumn::Ram,
+            SortDirection::Descending,
+            0.0,
+            None,
+            None,
+            false,
+            false,
+        );
+        let table = window.sections[0]
+            .elements
+            .iter()
+            .find_map(|element| match element {
+                library::gui::WindowElement::Table(table) if table.id == TABLE_ID => Some(table),
+                _ => None,
+            })
+            .expect("process table should be present");
+
+        assert_eq!(
+            table.rows[0].cells[0],
+            format!("{APP_ICON_LABEL_INDENT}RustRover")
+        );
+    }
+
+    #[test]
     fn monitor_panel_has_rounded_corners_and_separated_process_and_stats_tables() {
         let snapshot = SystemMonitorSnapshot::default();
         let window = monitor_window(
@@ -2120,6 +2256,55 @@ mod tests {
                 if *color == theme.border
                     && (rect.width == 1.0 || rect.height == 1.0)
         )));
+    }
+
+    #[test]
+    fn process_table_ends_after_visible_rows_and_footer_fills_panel() {
+        let snapshot = SystemMonitorSnapshot {
+            applications: (0..VISIBLE_APPLICATION_ROWS)
+                .map(|id| application(id as u32, &format!("app-{id}"), 0.0, 0))
+                .collect(),
+            ..SystemMonitorSnapshot::default()
+        };
+        let window = monitor_window(
+            &snapshot,
+            SortColumn::Ram,
+            SortDirection::Descending,
+            0.0,
+            None,
+            None,
+            false,
+            false,
+        );
+        let tables = window.sections[0]
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                library::gui::WindowElement::Table(table) => Some(table),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let process_table = tables
+            .iter()
+            .find(|table| table.id == TABLE_ID)
+            .expect("process table should be present");
+        let stats_table = tables
+            .iter()
+            .find(|table| table.id == "monitor-host-stats")
+            .expect("host stats table should be present");
+
+        assert_eq!(
+            process_table.length.size.height,
+            TABLE_HEADER_HEIGHT + TABLE_ROW_HEIGHT * VISIBLE_APPLICATION_ROWS as f64
+        );
+        assert_eq!(
+            stats_table.position.y,
+            process_table.position.y + process_table.length.size.height + 12.0
+        );
+        assert_eq!(
+            stats_table.position.y + stats_table.length.size.height,
+            PANEL_HEIGHT as f64
+        );
     }
 
     #[test]

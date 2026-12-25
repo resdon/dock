@@ -227,19 +227,18 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         return Some(icon_path);
     }
 
-    // The bluetooth-widget-complete app has no .desktop file, so the XDG icon
-    // search won't find it. Try the dock's bundled bluetooth.svg first, then
-    // fall back to system icon themes.
+    let name = extract_icon_name(app_id);
+    if let Some(bundled) = find_bundled_ui_icon(&name) {
+        crate::diagnostics::icon_debug(format_args!(
+            "resolved icon path app_id={app_id} icon_name={name} path={} source=bundled_ui_asset",
+            bundled.display()
+        ));
+        return Some(bundled);
+    }
+
+    // The bundled Bluetooth icon was checked above; keep the explicit legacy
+    // theme paths as a fallback for installations without bundled assets.
     if app_id.eq_ignore_ascii_case("bluetooth") {
-        // Try dock's bundled asset
-        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/bluetooth.svg");
-        if bundled.exists() {
-            crate::diagnostics::icon_debug(format_args!(
-                "resolved icon path app_id={app_id} path={} source=bundled_asset",
-                bundled.display()
-            ));
-            return Some(bundled);
-        }
         // Try system icon themes
         for theme in [
             "/usr/share/icons/Adwaita/symbolic/devices/bluetooth-symbolic.svg",
@@ -257,7 +256,6 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         }
     }
 
-    let name = extract_icon_name(app_id);
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
 
     let search_paths = [
@@ -320,6 +318,56 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
     None
 }
 
+/// Searches the bundled SVG categories before relying on system icon themes.
+fn find_bundled_ui_icon(icon_name: &str) -> Option<PathBuf> {
+    // Keep this list explicit so unrelated nested assets, such as keyboard flags, are not scanned.
+    let asset_dirs = ["systray", "systray/volume-widget", "buttons"];
+    let mut roots: Vec<PathBuf> = asset_dirs
+        .iter()
+        .map(|directory| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/svg")
+                .join(directory)
+        })
+        .collect();
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    {
+        roots.extend(
+            asset_dirs
+                .iter()
+                .map(|directory| data_home.join("dock/svg").join(directory)),
+        );
+    }
+    roots.extend(
+        asset_dirs
+            .iter()
+            .map(|directory| PathBuf::from("/usr/share/dock/svg").join(directory)),
+    );
+    find_icon_in_roots(icon_name, roots)
+}
+
+fn find_icon_in_roots(
+    icon_name: &str,
+    roots: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    let path = Path::new(icon_name);
+    if path.file_name()?.to_str()? != icon_name {
+        return None;
+    }
+    let filename = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("svg") => path.file_name()?.to_os_string(),
+        Some(_) => return None,
+        None => format!("{icon_name}.svg").into(),
+    };
+
+    roots
+        .into_iter()
+        .map(|root| root.join(&filename))
+        .find(|candidate| candidate.is_file())
+}
+
 fn find_icon_in_theme_roots(
     name: &str,
     theme_roots: impl IntoIterator<Item = PathBuf>,
@@ -331,8 +379,12 @@ fn find_icon_in_theme_roots(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_icon_in_theme_roots, get_icon_path, strip_desktop_extension};
+    use super::{
+        find_bundled_ui_icon, find_icon_in_roots, find_icon_in_theme_roots, get_icon_path,
+        strip_desktop_extension,
+    };
     use std::fs;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -383,5 +435,76 @@ mod tests {
         );
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bundled_systray_icons_are_found_by_name_or_svg_filename() {
+        let root = std::env::temp_dir().join(format!(
+            "dock-systray-icons-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let icon_path = root.join("network-wireless.svg");
+        fs::write(&icon_path, "<svg/>").unwrap();
+
+        assert_eq!(
+            find_icon_in_roots("network-wireless", [root.clone()]),
+            Some(icon_path.clone())
+        );
+        assert_eq!(
+            find_icon_in_roots("network-wireless.svg", [root.clone()]),
+            Some(icon_path)
+        );
+        assert_eq!(
+            find_icon_in_roots("../network-wireless.svg", [root.clone()]),
+            None
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bundled_ui_assets_cover_the_dock_icon_names() {
+        let asset_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/svg");
+        for icon_name in [
+            "applications-system-symbolic",
+            "audio-speaker-left-side-testing",
+            "audio-speaker-left-side",
+            "bluetooth",
+            "cpu",
+            "drive-harddisk",
+            "emblem-synchronizing",
+            "emblem-system",
+            "icloud",
+            "network-wired",
+            "network-wireless",
+            "vcs-added",
+            "vcs-conflicting",
+            "vcs-normal",
+            "vcs-removed",
+            "vcs-update-required",
+        ] {
+            let directory = match icon_name {
+                "applications-system-symbolic"
+                | "emblem-synchronizing"
+                | "emblem-system"
+                | "vcs-added"
+                | "vcs-conflicting"
+                | "vcs-normal"
+                | "vcs-removed"
+                | "vcs-update-required" => "buttons",
+                "drive-harddisk" | "icloud" => "systray/volume-widget",
+                _ => "systray",
+            };
+            assert_eq!(
+                find_bundled_ui_icon(icon_name),
+                Some(asset_root.join(directory).join(format!("{icon_name}.svg"))),
+                "missing bundled UI icon {icon_name}"
+            );
+        }
     }
 }

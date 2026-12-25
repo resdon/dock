@@ -1,8 +1,7 @@
 //! UI-specific error types and recovery strategies.
 //!
 //! # Purpose
-//! Defines errors related to Slint widget rendering, dock UI components,
-//! and visual element management.
+//! Defines errors related to dock UI components and visual element management.
 //!
 //! # Recovery
 //! - Rendering failure: Report and restart the affected rendering path.
@@ -16,10 +15,10 @@ use thiserror::Error;
 /// UI-specific errors with application-level context.
 #[derive(Debug, Error)]
 pub enum UiAppError {
-    #[error("Slint widget creation failed: {0}")]
+    #[error("Widget creation failed: {0}")]
     WidgetCreationFailed(String),
 
-    #[error("Slint rendering failed: {0}")]
+    #[error("UI rendering failed: {0}")]
     RenderingFailed(String),
 
     #[error("Dock icon layout failed: {0}")]

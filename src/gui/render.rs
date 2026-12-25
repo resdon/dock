@@ -156,13 +156,6 @@ fn build_validated_draw_commands(
         return Ok(Vec::new());
     }
 
-    let mut renderer = CommandBuilder {
-        commands: Vec::new(),
-        theme,
-        visual,
-        resolve_texture: &mut resolve_texture,
-        invalid_geometry: false,
-    };
     let root = window.position;
     let window_rect = rect(
         root.x,
@@ -170,6 +163,15 @@ fn build_validated_draw_commands(
         window.dimensions.width,
         window.dimensions.height,
     );
+    let mut renderer = CommandBuilder {
+        commands: Vec::new(),
+        theme,
+        visual,
+        resolve_texture: &mut resolve_texture,
+        invalid_geometry: false,
+        window_rect,
+        window_corner_radius: window.corner_radius,
+    };
     renderer.commands.push(DrawCommand::PushClip {
         clip_rect: window_rect,
     });
@@ -384,6 +386,8 @@ struct CommandBuilder<'a, F> {
     visual: &'a GuiVisualState,
     resolve_texture: &'a mut F,
     invalid_geometry: bool,
+    window_rect: Rect,
+    window_corner_radius: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -527,6 +531,23 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
             stroke: None,
             stroke_width: 0.0,
         });
+    }
+
+    fn section_background(&mut self, value: Rect, opacity: f64) {
+        let matches_window = value.x == self.window_rect.x
+            && value.y == self.window_rect.y
+            && value.width == self.window_rect.width
+            && value.height == self.window_rect.height;
+        if matches_window && self.window_corner_radius > 0.0 {
+            self.rounded_fill(
+                value,
+                self.window_corner_radius,
+                self.theme.surface,
+                opacity,
+            );
+        } else {
+            self.fill(value, self.theme.surface, opacity);
+        }
     }
 
     fn rounded_border(&mut self, value: Rect, radius: f64, color: Color, opacity: f64) {
@@ -775,7 +796,7 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
         let x = root.x + section.position.x;
         let y = root.y + section.position.y;
         let value = rect(x, y, section.dimensions.width, section.dimensions.height);
-        self.fill(value, self.theme.surface, context.opacity);
+        self.section_background(value, context.opacity);
         self.texture(
             section.texture.as_ref(),
             &section.behavior,
@@ -2281,6 +2302,36 @@ mod tests {
                 && rect.height == 40.0
                 && *color == theme.window
                 && *radius == 12.0
+        )));
+    }
+
+    #[test]
+    fn full_window_section_background_preserves_window_corner_radius() {
+        let dimensions = WindowDimensions::new(80.0, 40.0);
+        let mut window = GuiWindow::new(Point::new(4.0, 8.0), dimensions).with_corner_radius(10.0);
+        window.sections.push(WindowSection::new(
+            "content",
+            Point::new(0.0, 0.0),
+            dimensions,
+        ));
+        let theme = GuiTheme::default();
+
+        let commands = build_draw_commands(&window, &GuiVisualState::default(), &theme, |_| None)
+            .expect("valid GUI window should render");
+
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            wgpu_api::DrawCommand::Rectangle {
+                rect,
+                color,
+                radius,
+                ..
+            } if rect.x == 4.0
+                && rect.y == 8.0
+                && rect.width == 80.0
+                && rect.height == 40.0
+                && *color == theme.surface
+                && *radius == 10.0
         )));
     }
 

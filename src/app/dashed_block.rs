@@ -7,7 +7,8 @@
 //! # Configuration
 //!
 //! Visual parameters are read from `DockConfig` fields prefixed with
-//! `dashed_block_`; the keyboard layout comes from the live system-bar snapshot.
+//! `dashed_block_`; the keyboard layout and active network type come from the
+//! live system-bar snapshot.
 //! The block is shown only when `dashed_block_enabled` is true.
 
 use crate::state::AppState;
@@ -21,16 +22,57 @@ use crate::models::SystemBarSnapshot;
 use crate::types::DockInstance;
 use wgpu_api::Renderer as WgpuRenderer;
 
+const BLUETOOTH_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/bluetooth.svg"
+));
+const MONITOR_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/cpu.svg"
+));
+const VOLUMES_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/network-server.svg"
+));
+const AUDIO_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/audio-speaker-left-side.svg"
+));
+const NETWORK_WIRED_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/network-wired.svg"
+));
+const NETWORK_WIRELESS_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/network-wireless.svg"
+));
+
+fn network_icon_asset(network_is_wireless: bool) -> (&'static str, &'static [u8]) {
+    if network_is_wireless {
+        ("dashed-block:network-wireless", NETWORK_WIRELESS_ICON_SVG)
+    } else {
+        ("dashed-block:network-wired", NETWORK_WIRED_ICON_SVG)
+    }
+}
+
 fn active_keyboard_layout(layout: &str) -> Option<&str> {
     let layout = layout.trim();
     (!layout.is_empty() && layout != "--").then_some(layout)
+}
+
+fn keyboard_flag_bounds(row_start_x: usize, icon_size: usize) -> (usize, usize) {
+    let available_width = row_start_x.saturating_sub(8);
+    let flag_width = available_width.min(icon_size);
+    let flag_left = 4 + (available_width - flag_width) / 2;
+    (flag_left, flag_width)
 }
 
 /// Draws the dashed block widget and commits the buffer.
 ///
 /// The layer surface is pre-created during init; this function renders the
 /// dashed border pattern with the current time, date, status icons, and keyboard
-/// layout indicator, then attaches the buffer each frame.
+/// layout indicator, then attaches the buffer each frame. The network shortcut
+/// reflects the active interface type from the system-bar snapshot.
 ///
 /// # Parameters
 ///
@@ -38,7 +80,8 @@ fn active_keyboard_layout(layout: &str) -> Option<&str> {
 /// - `pool` — shared memory buffer pool for allocating frame buffers
 /// - `alpha` — global alpha multiplier (0.0 = fully transparent, 1.0 = fully opaque)
 /// - `config` — dock configuration with all dashed_block_* settings
-/// - `system_bar` — current keyboard-layout snapshot from the background monitor
+/// - `system_bar` — keyboard-layout and active network-type snapshot from the
+///   background monitor
 pub fn draw_dashed_block(
     dock: &mut DockInstance,
     qh: &QueueHandle<AppState>,
@@ -69,9 +112,10 @@ pub fn draw_dashed_block(
     let a = alpha.clamp(0.0, 1.0);
     let keyboard_layout = active_keyboard_layout(&system_bar.keyboard_layout);
 
-    // Redraw when either the fade or active keyboard layout changes.
+    // Redraw when the fade, keyboard layout, or active network type changes.
     if a == dock.last_dashed_block_alpha
         && keyboard_layout == dock.last_dashed_block_keyboard_layout.as_deref()
+        && system_bar.network_is_wireless == dock.last_dashed_block_network_is_wireless
     {
         return;
     }
@@ -94,12 +138,6 @@ pub fn draw_dashed_block(
         let bottom_row_y = top_row_y + icon_size + row_gap;
         let row_start_x = icons_start_x + row_offset;
 
-        // Embedded SVG data for the standalone widget shortcuts.
-        let network_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12.55a11 11 0 0 1 14.08 0\"/><path d=\"M1.42 9a16 16 0 0 1 21.16 0\"/><path d=\"M8.53 16.11a6 6 0 0 1 6.95 0\"/><line x1=\"12\" y1=\"20\" x2=\"12.01\" y2=\"20\"/></svg>";
-        let bt_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"22\" height=\"22\" version=\"1\"><g><rect style=\"fill:#324090\" width=\"20\" height=\"14\" x=\"-21\" y=\"-18\" rx=\"7\" ry=\"7\" transform=\"matrix(0,-1,-1,0,0,0)\"/><path style=\"fill:none;stroke:#ffffff;stroke-linecap:square\" d=\"m 7.7066,7.7929 7,6.5 -3.2066,3.5 0,-13.5 3.2066,3.5 -7,6.5\"/><path style=\"opacity:0.1;fill:#ffffff\" d=\"M 11,1 C 7.122,1 4,4.122 4,8 l 0,0.5 c 0,-3.878 3.122,-7 7,-7 3.878,0 7,3.122 7,7 L 18,8 C 18,4.122 14.878,1 11,1 Z\"/><path style=\"opacity:0.2\" d=\"m 4,14 0,0.5 c 0,3.878 3.122,7 7,7 3.878,0 7,-3.122 7,-7 L 18,14 c 0,3.878 -3.122,7 -7,7 -3.878,0 -7,-3.122 -7,-7 z\"/></g></svg>";
-        let speaker_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"> <polygon points=\"11 5 6 9 2 9 2 15 6 15 11 19 11 5\"/> <path d=\"M15.5 8.5a5 5 0 0 1 0 7\"/> <path d=\"M19.5 4.5a9 9 0 0 1 0 15\"/> </svg>";
-        let monitor_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M8 21h8M12 17v4M7 13l3-3 2 2 4-4\"/></svg>";
-        let mounted_volumes_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"M3 10h18\"/><path d=\"M7 15h.01M11 15h.01\"/></svg>";
         let top_row_width = 3 * icon_size + 2 * icon_gap;
         let top_row_start_x = w.saturating_sub(top_row_width) / 2;
 
@@ -131,8 +169,11 @@ pub fn draw_dashed_block(
             };
 
         // Top row: Bluetooth | system monitor | mounted volumes. Bottom row: audio | network.
-        if let Some(tex) = render_svg_to_texture("dashed-block:bluetooth", bt_svg, raster_icon_size)
-        {
+        if let Some(tex) = render_svg_to_texture(
+            "dashed-block:bluetooth",
+            BLUETOOTH_ICON_SVG,
+            raster_icon_size,
+        ) {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
                     top_row_start_x as f32,
@@ -151,7 +192,7 @@ pub fn draw_dashed_block(
             });
         }
         if let Some(tex) =
-            render_svg_to_texture("dashed-block:monitor", monitor_svg, raster_icon_size)
+            render_svg_to_texture("dashed-block:monitor", MONITOR_ICON_SVG, raster_icon_size)
         {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
@@ -173,7 +214,7 @@ pub fn draw_dashed_block(
 
         if let Some(tex) = render_svg_to_texture(
             "dashed-block:mounted-volumes",
-            mounted_volumes_svg,
+            VOLUMES_ICON_SVG,
             raster_icon_size,
         ) {
             draw_commands.push(wgpu_api::DrawCommand::Image {
@@ -196,7 +237,7 @@ pub fn draw_dashed_block(
 
         // Bottom row: speaker | network.
         if let Some(tex) =
-            render_svg_to_texture("dashed-block:speaker", speaker_svg, raster_icon_size)
+            render_svg_to_texture("dashed-block:speaker", AUDIO_ICON_SVG, raster_icon_size)
         {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
@@ -215,8 +256,10 @@ pub fn draw_dashed_block(
                 tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
             });
         }
+        let (network_icon_key, network_icon_svg) =
+            network_icon_asset(system_bar.network_is_wireless);
         if let Some(tex) =
-            render_svg_to_texture("dashed-block:network", network_svg, raster_icon_size)
+            render_svg_to_texture(network_icon_key, network_icon_svg, raster_icon_size)
         {
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
@@ -240,7 +283,7 @@ pub fn draw_dashed_block(
         // loading the current keyboard-layout flag through the shared cache.
         drop(render_svg_to_texture);
         if let Some(kb_layout) = keyboard_layout {
-            let flag_area_width = row_start_x.saturating_sub(8);
+            let (flag_left, flag_area_width) = keyboard_flag_bounds(row_start_x, icon_size);
             let flag_width = (flag_area_width as f64 * scale).round().max(1.0) as u32;
             let flag_height = (icon_size as f64 * scale).round().max(1.0) as u32;
             let flag_texture = if flag_area_width > 0 {
@@ -257,7 +300,7 @@ pub fn draw_dashed_block(
             if let Some(texture) = flag_texture {
                 draw_commands.push(wgpu_api::DrawCommand::Image {
                     dest_rect: wgpu_api::Rect::new(
-                        4.0,
+                        flag_left as f32,
                         bottom_row_y as f32,
                         flag_area_width as f32,
                         icon_size as f32,
@@ -342,6 +385,7 @@ pub fn draw_dashed_block(
                         block.surface.wl_surface().commit();
                         dock.last_dashed_block_alpha = a;
                         dock.last_dashed_block_keyboard_layout = keyboard_layout.map(str::to_owned);
+                        dock.last_dashed_block_network_is_wireless = system_bar.network_is_wireless;
                         return;
                     }
                 }
@@ -370,8 +414,9 @@ pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<
     let bottom_y = top_y + icon_size + row_gap;
     let (x, y) = (x.round() as i32, y.round() as i32);
 
-    let flag_left = 4;
-    let flag_width = row_start_x.saturating_sub(8);
+    let (flag_left, flag_width) = keyboard_flag_bounds(row_start_x as usize, icon_size as usize);
+    let flag_left = flag_left as i32;
+    let flag_width = flag_width as i32;
     if flag_width > 0
         && (flag_left..flag_left + flag_width).contains(&x)
         && (bottom_y..bottom_y + icon_size).contains(&y)
@@ -405,9 +450,32 @@ pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{active_keyboard_layout, standalone_widget_icon_at};
+    use super::{
+        active_keyboard_layout, keyboard_flag_bounds, network_icon_asset, standalone_widget_icon_at,
+    };
     use crate::app::standalone_widgets::StandaloneWidget;
     use crate::config::DockConfig;
+    use resvg::usvg::{Options, Tree};
+
+    #[test]
+    fn dashed_block_shortcut_icons_are_valid_svg_assets() {
+        for svg in [
+            super::BLUETOOTH_ICON_SVG,
+            super::MONITOR_ICON_SVG,
+            super::VOLUMES_ICON_SVG,
+            super::AUDIO_ICON_SVG,
+            super::NETWORK_WIRED_ICON_SVG,
+            super::NETWORK_WIRELESS_ICON_SVG,
+        ] {
+            Tree::from_data(svg, &Options::default()).expect("bundled shortcut SVG should parse");
+        }
+    }
+
+    #[test]
+    fn network_shortcut_uses_the_asset_for_the_active_link_type() {
+        assert_eq!(network_icon_asset(false).1, super::NETWORK_WIRED_ICON_SVG);
+        assert_eq!(network_icon_asset(true).1, super::NETWORK_WIRELESS_ICON_SVG);
+    }
 
     #[test]
     fn dashed_block_flag_uses_the_active_keyboard_layout() {
@@ -427,6 +495,18 @@ mod tests {
             Some("gb-eng")
         );
         assert_eq!(active_keyboard_layout("--"), None);
+    }
+
+    #[test]
+    fn dashed_block_flag_matches_shortcut_icon_size_and_is_centered_in_its_slot() {
+        let config = DockConfig::default();
+        let icon_size = config.dashed_block_icon_size as usize;
+        let row_width = 2 * icon_size + config.dashed_block_icon_gap as usize;
+        let icons_start_x = (config.dashed_block_width as usize - row_width) / 2;
+        let row_start_x = icons_start_x + config.dashed_block_row_offset as usize;
+
+        assert_eq!(keyboard_flag_bounds(row_start_x, icon_size), (8, icon_size));
+        assert_eq!(keyboard_flag_bounds(12, icon_size), (4, 4));
     }
 
     #[test]

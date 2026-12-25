@@ -1275,7 +1275,7 @@ Every error must pass through these seven stages in order:
 | **Concurrency** | Data races, deadlocks | TSan, Helgrind |
 | **Dependency** | Version conflicts, missing features | `cargo tree -d`, `cargo outdated` |
 | **D-Bus** | Registration failures, type errors | journalctl, strace |
-| **UI/Slint** | Widget errors, rendering failures | Slint logs, visual inspection |
+| **UI** | Widget errors, rendering failures | Application logs, visual inspection |
 
 #### Stage 3: Root-Cause Analysis
 

@@ -231,8 +231,8 @@ pub struct AppState {
     // Async Icon Loading & Caching
     /// **FIX (v1.5.5)**: Changed from `Vec<u8>` to `Arc<[u8]>` so that the
     /// icon cache stores reference-counted pixel data instead of owning a full
-    /// copy. This eliminates redundant copies when the same icon is read by
-    /// both the Slint and GPU rendering paths.
+    /// copy. This avoids redundant copies when multiple rendering consumers
+    /// use the same icon.
     pub icon_cache: HashMap<String, (Arc<[u8]>, u32)>,
     pub pending_icon_searches: HashSet<String>,
     /// Steam artwork requests already submitted for each window app key.

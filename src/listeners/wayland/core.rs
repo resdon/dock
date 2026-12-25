@@ -418,6 +418,12 @@ impl KeyboardHandler for AppState {
         }
 
         tracing::debug!(layout, group, "Active keyboard layout changed");
+        if let Err(error) = self
+            .standalone_widget_processes
+            .update_keyboard_layout(&layout)
+        {
+            tracing::debug!(%error, "Could not forward keyboard layout to standalone panel");
+        }
         self.system_bar.keyboard_layout = layout;
         self.keyboard_layout_changed = true;
         self.needs_redraw = true;

@@ -501,7 +501,7 @@ pub struct CpuMemoryBreakdown {
     pub text_shaping: MemorySize,
     /// Image data (decoded, not yet uploaded to GPU).
     pub image_data: MemorySize,
-    /// Wayland/Slint integration buffers.
+    /// Wayland integration buffers.
     pub wayland_buffers: MemorySize,
     /// Command buffers and draw lists.
     pub command_buffers: MemorySize,

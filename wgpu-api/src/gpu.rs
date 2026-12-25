@@ -32,11 +32,12 @@
 //! └─────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! ## Four Render Pipelines
+//! ## Render Pipelines
 //!
 //! | Pipeline       | Purpose                              |
 //! |----------------|--------------------------------------|
-//! | Solid2D        | Rectangles, backgrounds, shapes      |
+//! | Solid2D        | Sharp rectangles and backgrounds     |
+//! | Sdf2D          | Antialiased circles and round shapes |
 //! | TexturedQuad   | Icons, images, video                 |
 //! | Text           | Glyph atlas rendering                |
 //! | Composite      | Opacity, transitions, blending       |
@@ -177,12 +178,13 @@ impl QuadInstance {
 
 /// Render pipeline type identifier.
 ///
-/// The four pipelines cover all 2D rendering needs:
-/// solid rectangles, textured quads, text glyphs, and compositing.
+/// The pipelines cover solid and SDF shapes, textured quads, text, and compositing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PipelineType {
     /// Solid 2D pipeline for rectangles, backgrounds, and basic shapes.
     Solid2D,
+    /// Analytic signed-distance pipeline for antialiased rounded shapes.
+    Sdf2D,
     /// Textured quad pipeline for icons, images, and video.
     TexturedQuad,
     /// Text pipeline for glyph atlas rendering.
@@ -201,6 +203,7 @@ impl fmt::Display for PipelineType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PipelineType::Solid2D => write!(f, "Solid2D"),
+            PipelineType::Sdf2D => write!(f, "Sdf2D"),
             PipelineType::TexturedQuad => write!(f, "TexturedQuad"),
             PipelineType::Text => write!(f, "Text"),
             PipelineType::Composite => write!(f, "Composite"),
@@ -666,6 +669,7 @@ impl PipelineCache {
     pub fn precreate_all(&mut self) {
         for pipeline_type in [
             PipelineType::Solid2D,
+            PipelineType::Sdf2D,
             PipelineType::TexturedQuad,
             PipelineType::Text,
             PipelineType::Composite,
@@ -1434,6 +1438,7 @@ mod tests {
     #[test]
     fn test_pipeline_type_display() {
         assert_eq!(format!("{}", PipelineType::Solid2D), "Solid2D");
+        assert_eq!(format!("{}", PipelineType::Sdf2D), "Sdf2D");
         assert_eq!(format!("{}", PipelineType::TexturedQuad), "TexturedQuad");
         assert_eq!(format!("{}", PipelineType::Text), "Text");
         assert_eq!(format!("{}", PipelineType::Composite), "Composite");

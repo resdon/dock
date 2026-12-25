@@ -12,7 +12,7 @@ Technology:
 - WGSL shaders
 - Wayland presentation
 - Custom rendering pipeline
-- Slint compatibility through an independent adapter
+- Rust widget integration through renderer-neutral draw commands
 
 The renderer must support sophisticated graphics, animations, interaction and physics while minimizing CPU usage, system RAM and VRAM.
 
@@ -23,7 +23,7 @@ Priority order:
 1. **Lowest possible CPU usage.**
 2. **Lowest possible system RAM usage.**
 3. **Highest possible responsiveness.**
-4. **Graphics, animations, interactivity and Slint integration.**
+4. **Graphics, animations, interactivity and widget integration.**
 5. **Lowest possible VRAM usage.**
 
 Every architectural decision must respect this order.
@@ -487,19 +487,18 @@ The final objective is a sophisticated, customizable dock renderer that remains 
 | `geometry.rs` | — | `Vector2D`, `Rect`, `Transform`, `NodeId` | **Ready** |
 | `color.rs` | — | `Color`, `Brush` | **Ready** |
 | `error.rs` | 720 | `DockError`, `GpuError`, `RendererError`, etc. | **Ready** |
-| `slint.rs` | — | `SlintWgpuAdapter` | **Implemented** — Slint wgpu-30 integration |
 
 ## Appendix B: Current Dock Rendering Pipeline
 
 | Component | Current Method | Target Method |
 |-----------|---------------|---------------|
-| Main dock | Slint → CPU SHM buffer (headless Wayland) | wgpu-api → DMA-BUF (blocked by Slint architecture) |
-| Popups (context menu, window list) | CPU SHM buffer (FemtoVG removed) | wgpu-api → DMA-BUF |
-| Side bars | CPU SHM buffer | wgpu-api → DMA-BUF |
-| Icons | CPU pixel blend | GPU texture sample from atlas |
-| Text | CPU raster | GPU text from glyph atlas |
-| Background | No-op (CPU pixel rendering removed) | GPU rounded rect primitive |
-| Physics animation | None | 120 Hz analytical springs |
+| Main dock | wgpu-api → DMA-BUF | wgpu-api → DMA-BUF |
+| Popups (context menu, window list) | wgpu-api → DMA-BUF | wgpu-api → DMA-BUF |
+| Side bars | wgpu-api → DMA-BUF | wgpu-api → DMA-BUF |
+| Icons | GPU texture sampling via image draw commands | GPU texture sample from atlas |
+| Text | GPU glyph-atlas rendering | GPU text from glyph atlas |
+| Background | GPU rounded-rectangle draw command | GPU rounded rect primitive |
+| Animation | Rust animation state in GPU draw commands | GPU transforms from animation state |
 
 ## Appendix C: wgpu Dependency Plan
 
@@ -526,7 +525,7 @@ The `wgpu-api` crate now depends on `wgpu 30` directly. `wgpu-dmabuf 0.1` also d
 
 ### FemtoVG Replacement — Complete
 
-FemtoVG has been removed from the codebase. The `src/render/femtovg_wgpu.rs` file (1277 lines) has been deleted. All popup rendering now uses CPU SHM buffers as a fallback until wgpu-api's Renderer is fully integrated into the app layer.
+FemtoVG has been removed from the codebase. Dock and popup/widget surfaces use `wgpu-api` and Wayland DMA-BUF presentation; they do not fall back to CPU SHM rendering.
 
 The wgpu-api crate provides the replacement:
 - `GpuBackend` replaces `GpuContext` with wgpu device/queue

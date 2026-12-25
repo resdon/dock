@@ -55,13 +55,13 @@ This is the most important reference section. These resources are **not optional
 **Relevance to Dock:** Cargo is Rust's build system and package manager. Dock uses:
 - Workspace configuration (root crate + wgpu-api library)
 - Feature flags for optional dependencies
-- Build scripts for Slint compilation
+- Build scripts for compile-time project tasks
 - Dependency version management
 
 **Key Concepts:**
 - **Workspace**: Multiple crates in one project (dock + wgpu-api)
 - **Features**: Optional dependency activation
-- **Build scripts**: Pre-build compilation steps (slint-build)
+- **Build scripts**: Optional pre-build compilation steps
 - **Profiles**: Build configurations (dev, release, etc.)
 
 ---

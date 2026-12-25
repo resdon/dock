@@ -2,10 +2,6 @@
 
 use crate::config::DockConfig;
 
-const WINDOW_LIST_WRAP_WIDTH_RATIO: f32 = 1.0;
-const WINDOW_LIST_TEXT_WIDTH_RATIO: f32 = 0.85;
-const WINDOW_LIST_TEXT_LEEWAY: f32 = 20.0;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WrappedPopupRow {
     pub text: String,
@@ -136,15 +132,13 @@ pub(crate) fn window_list_text_width(config: &DockConfig) -> f32 {
         config.popup_close_button_size as f32 + config.popup_close_button_margin as f32 + 4.0;
     let available_width =
         (config.popup_width as f32 - config.popup_text_padding as f32 - close_controls).max(1.0);
-    (available_width * WINDOW_LIST_TEXT_WIDTH_RATIO + WINDOW_LIST_TEXT_LEEWAY)
-        .min(available_width)
-        .max(1.0)
+    available_width
 }
 
 pub(crate) fn window_list_rows(titles: &[&str], config: &DockConfig) -> Vec<WrappedPopupRow> {
     wrapped_rows(
         titles,
-        window_list_text_width(config) * WINDOW_LIST_WRAP_WIDTH_RATIO,
+        window_list_text_width(config),
         window_list_font_size(config),
         config.popup_row_height as i32,
         config.popup_row_padding as f32,
@@ -156,12 +150,15 @@ pub(crate) fn include_shaped_line_count(
     shaped_line_count: usize,
     font_size: f32,
     vertical_padding: f32,
+    text: &str,
+    min_height: i32,
 ) {
-    row.line_count = row.line_count.max(shaped_line_count).max(1);
+    row.text = text.to_owned();
+    row.line_count = shaped_line_count.max(1);
     let content_height = (row.line_count as f32 * font_size.max(1.0) * 1.2
         + vertical_padding.max(0.0) * 2.0)
         .ceil() as i32;
-    row.height = row.height.max(content_height).max(1);
+    row.height = min_height.max(content_height).max(1);
 }
 
 pub(crate) fn total_row_height(rows: &[WrappedPopupRow]) -> i32 {
@@ -317,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn window_list_wrapping_leaves_a_safety_gap_before_the_close_button() {
+    fn window_list_wrapping_stays_inside_the_close_button_column() {
         let config = DockConfig::default();
         let title = "W".repeat(200);
         let rows = window_list_rows(&[title.as_str()], &config);
@@ -326,9 +323,7 @@ mod tests {
             config.popup_close_button_size as f32 + config.popup_close_button_margin as f32 + 4.0;
         let available_width =
             config.popup_width as f32 - config.popup_text_padding as f32 - close_controls;
-        let safe_width = (available_width * super::WINDOW_LIST_TEXT_WIDTH_RATIO
-            + super::WINDOW_LIST_TEXT_LEEWAY)
-            .min(available_width);
+        let safe_width = available_width;
 
         let widest_line = rows[0]
             .text
@@ -352,17 +347,14 @@ mod tests {
     }
 
     #[test]
-    fn window_list_text_width_adds_leeway_without_entering_close_controls() {
+    fn window_list_text_width_uses_the_available_text_column() {
         let config = DockConfig::default();
         let close_controls =
             config.popup_close_button_size as f32 + config.popup_close_button_margin as f32 + 4.0;
         let available_width =
             config.popup_width as f32 - config.popup_text_padding as f32 - close_controls;
 
-        assert_eq!(
-            window_list_text_width(&config),
-            (available_width * 0.85 + 20.0).min(available_width)
-        );
+        assert_eq!(window_list_text_width(&config), available_width);
 
         let narrow_config = DockConfig {
             popup_width: 100,
@@ -398,26 +390,30 @@ mod tests {
     }
 
     #[test]
-    fn shaped_fifth_line_expands_a_four_line_window_row() {
+    fn shaped_line_count_reflows_the_estimated_title_and_row_height() {
         let config = DockConfig::default();
-        let mut row = window_list_rows(&["short title"], &config).remove(0);
-        row.line_count = 4;
-        row.height = (4.0 * super::window_list_font_size(&config) * 1.2
-            + config.popup_row_padding as f32 * 2.0)
-            .ceil() as i32;
+        let title = "W".repeat(200);
+        let mut row = window_list_rows(&[title.as_str()], &config).remove(0);
+        let estimated_line_count = row.line_count;
+        let shaped_line_count = 2;
 
         super::include_shaped_line_count(
             &mut row,
-            5,
+            shaped_line_count,
             super::window_list_font_size(&config),
             config.popup_row_padding as f32,
+            &title,
+            config.popup_row_height as i32,
         );
 
-        let expected_height = (5.0 * super::window_list_font_size(&config) * 1.2
-            + config.popup_row_padding as f32 * 2.0)
-            .ceil() as i32;
-        assert_eq!(row.line_count, 5);
-        assert!(row.height >= expected_height);
+        let expected_height =
+            (shaped_line_count as f32 * super::window_list_font_size(&config) * 1.2
+                + config.popup_row_padding as f32 * 2.0)
+                .ceil() as i32;
+        assert!(estimated_line_count > shaped_line_count);
+        assert_eq!(row.text, title);
+        assert_eq!(row.line_count, shaped_line_count);
+        assert_eq!(row.height, expected_height);
     }
 
     #[test]

@@ -8,10 +8,9 @@
 //! 3. Compositor, output, layer-shell, shm, seat bindings
 //! 4. Font manager and icon cache
 //! 5. `AppState` construction with all fields
-//! 6. Slint renderer initialization
-//! 7. Optional protocol bindings (data device, toplevel manager, fractional scale)
-//! 8. Layer surface creation for each output
-//! 9. Roundtrip to dispatch initial layer-shell configure events
+//! 6. Optional protocol bindings (data device, toplevel manager, fractional scale)
+//! 7. Layer surface creation for each output
+//! 8. Roundtrip to dispatch initial layer-shell configure events
 
 use crate::cache::persistence;
 use crate::graphics::fade::FadeAnimation;
@@ -370,8 +369,6 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         cached_apps_in_dock: None,
         cached_running_by_app: None,
     };
-
-    // FIX (v1.5.5): Slint has been removed. All rendering is via wgpu GPU.
 
     state.data_device_manager = state
         .registry_state
@@ -741,6 +738,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             last_date_time_alpha: 0.0,
             last_dashed_block_alpha: 0.0,
             last_dashed_block_keyboard_layout: None,
+            last_dashed_block_network_is_wireless: false,
         });
     }
 

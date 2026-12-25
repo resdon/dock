@@ -59,6 +59,14 @@ fallback. If a compositor does not deliver live keyboard modifier/group events
 to the dock, the optional `xkb-monitor -n` helper can provide updates instead.
 Unknown active groups are not guessed from the first configured layout.
 
+## System Bar Clock
+
+The system-bar clock displays local time in a 12-hour format with an explicit
+uppercase `AM` or `PM` suffix. Its time string is refreshed by the system-bar
+sampler alongside the date and status indicators. The clock reserves extra
+right-edge width for the full meridiem marker, and the dock date/time block uses
+shaped-line measurement to keep that marker on the same line as the time.
+
 ## Running Application Grid
 
 Each output has a separate layer surface for a 3×3 grid of application icons,

@@ -1,0 +1,6 @@
+{
+  "panel_margin": 12,
+  "refresh_interval_ms": 1000,
+  "sort_debounce_ms": 1000,
+  "font_scale": 1.0
+}

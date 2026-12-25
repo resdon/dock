@@ -1,0 +1,12 @@
+{
+  "panel_margin": 12,
+  "mounted_volumes_widget": {
+    "close_button_enabled": true,
+    "refresh_button_enabled": true,
+    "button_size": 24,
+    "button_gap": 6,
+    "button_color": "#263244",
+    "button_hover_color": "#40536C",
+    "refresh_interval_ms": 1000
+  }
+}

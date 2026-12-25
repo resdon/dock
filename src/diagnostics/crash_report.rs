@@ -6,10 +6,10 @@
 //!
 //! # Usage
 //! ```rust
-//! use dock::diagnostics::CrashReporter;
+//! use library::diagnostics::CrashReporter;
 //!
-//! let reporter = CrashReporter::new();
-//! reporter.capture("GPU device lost");
+//! let mut reporter = CrashReporter::new();
+//! reporter.capture("GPU device lost", "gpu");
 //! ```
 
 use std::fs;

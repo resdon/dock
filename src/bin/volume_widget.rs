@@ -17,6 +17,7 @@ use library::gui::{
 use library::services::mounted_volumes::{
     format_bytes, spawn_mounted_volume_monitor, MountedVolume, VolumeKind,
 };
+use library::widget_config::{load_widget_settings, user_widget_config_path};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -36,8 +37,10 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 
 #[path = "shared/widget_placement.rs"]
 mod widget_placement;
+#[path = "shared/widget_style.rs"]
+mod widget_style;
 
-const PANEL_WIDTH: u32 = 280;
+const PANEL_WIDTH: u32 = 420;
 const PANEL_HEIGHT: u32 = 360;
 const PANEL_MARGIN: i32 = 12;
 const MAX_VISIBLE_VOLUMES: usize = 5;
@@ -46,7 +49,6 @@ const HORIZONTAL_SCALE: f64 = PANEL_WIDTH as f64 / 240.0;
 const ROW_TOP: f64 = 27.0 * UI_SCALE;
 const ROW_HEIGHT: f64 = 42.0 * UI_SCALE;
 const MAX_IN_FLIGHT_BUFFERS: usize = 3;
-const ICON_BASE_SIZE: u32 = 24;
 const ICON_SIZE: u32 = 36;
 const ICON_LEFT: f64 = 7.0 * HORIZONTAL_SCALE;
 const CONTENT_LEFT: f64 = ICON_LEFT + ICON_SIZE as f64 + 10.0;
@@ -60,11 +62,18 @@ const SCROLLBAR_MIN_THUMB_HEIGHT: f64 = 16.0 * UI_SCALE;
 const CONTENT_WIDTH: f64 =
     PANEL_WIDTH as f64 - CONTENT_LEFT - SCROLLBAR_WIDTH - SCROLLBAR_RIGHT_MARGIN;
 const USAGE_BAR_WIDTH: f64 = 185.0 * HORIZONTAL_SCALE;
-const VOLUME_TITLE_MAX_CHARS: usize = 32;
+const VOLUME_TITLE_MAX_CHARS: usize = 64;
 const DOUBLE_CLICK_INTERVAL_MS: u32 = 400;
 const CLICK_DRAG_THRESHOLD_SQUARED: f64 = 25.0;
 const BTN_LEFT: u32 = 0x110;
-
+const VOLUME_DISK_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/volume-widget/drive-harddisk.svg"
+));
+const VOLUME_REMOTE_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/volume-widget/icloud.svg"
+));
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -78,7 +87,14 @@ fn main() -> Result<()> {
     let (globals, mut event_queue) = registry_queue_init::<VolumeWidget>(&connection)
         .context("initializing the Wayland registry")?;
     let qh = event_queue.handle();
-    let widget_config = DockConfig::load().mounted_volumes_widget;
+    let settings = load_widget_settings("volume-widget");
+    let has_widget_override =
+        user_widget_config_path("volume-widget").is_some_and(|path| path.is_file());
+    let widget_config = if has_widget_override {
+        settings.mounted_volumes_widget.unwrap_or_default()
+    } else {
+        DockConfig::load().mounted_volumes_widget
+    };
     let event_fd = Arc::new(create_eventfd()?);
     let (volume_tx, volume_rx) = mpsc::sync_channel(1);
     let scan_interval = std::time::Duration::from_millis(widget_config.refresh_interval_ms);
@@ -117,7 +133,10 @@ fn main() -> Result<()> {
         Some(&output),
     );
     layer.set_size(PANEL_WIDTH, PANEL_HEIGHT);
-    widget_placement::configure_layer_position(&layer, PANEL_MARGIN);
+    widget_placement::configure_layer_position(
+        &layer,
+        settings.panel_margin.unwrap_or(PANEL_MARGIN),
+    );
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(
         smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
@@ -196,6 +215,7 @@ struct VolumeWidget {
     dmabuf_state: DmabufState,
     layer_surface: Option<LayerSurface>,
     renderer: wgpu_api::Renderer,
+    font_family: Option<&'static str>,
     textures: HashMap<String, wgpu_api::TextureId>,
     config: MountedVolumesWidgetConfig,
     volumes: Vec<MountedVolume>,
@@ -230,6 +250,7 @@ impl VolumeWidget {
             .context("binding wlr-layer-shell; this compositor must support it")?;
         let seat_state = SeatState::new(globals, qh);
         let dmabuf_state = DmabufState::new(globals, qh);
+        let font_family = widget_style::register_font(&mut renderer);
         let textures = upload_volume_icons(&mut renderer)?;
 
         Ok(Self {
@@ -241,6 +262,7 @@ impl VolumeWidget {
             dmabuf_state,
             layer_surface: None,
             renderer,
+            font_family,
             textures,
             config,
             volumes: Vec::new(),
@@ -277,7 +299,7 @@ impl VolumeWidget {
         theme.window = wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0);
         theme.surface = wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0);
         theme.muted_text = wgpu_api::Color::rgba(0.66, 0.70, 0.77, 1.0);
-        theme.accent = wgpu_api::Color::rgba(0.30, 0.69, 0.47, 1.0);
+        theme.accent = widget_style::green();
         theme.button = gui_color(&self.config.button_color);
         theme.highlight = gui_color(&self.config.button_hover_color);
         theme.text = wgpu_api::Color::rgba(0.94, 0.95, 0.98, 1.0);
@@ -293,10 +315,11 @@ impl VolumeWidget {
                 .map(str::to_owned),
             ..GuiVisualState::default()
         };
-        let commands = build_draw_commands(&window, &visual, &theme, |key| {
+        let mut commands = build_draw_commands(&window, &visual, &theme, |key| {
             self.textures.get(key).copied()
         })
         .map_err(|errors| anyhow::anyhow!("validating volume widget model: {errors:?}"))?;
+        apply_volume_widget_style(&mut commands, self.font_family);
         let export = self
             .renderer
             .render_to_dmabuf_scaled(PANEL_WIDTH, PANEL_HEIGHT, 1.0, &commands)
@@ -786,6 +809,26 @@ fn label(
     label
 }
 
+fn apply_volume_widget_style(commands: &mut [wgpu_api::DrawCommand], font_family: Option<&str>) {
+    widget_style::apply_text_style(commands, font_family, volume_label_color);
+}
+
+fn volume_label_color(content: &str) -> Option<wgpu_api::Color> {
+    match content {
+        text if text.starts_with("Mounted drives") || text.contains(" | ") => {
+            Some(widget_style::light_blue())
+        }
+        text if text.starts_with("Mount scan failed:")
+            || text == "Space information unavailable" =>
+        {
+            Some(widget_style::red())
+        }
+        text if text.contains(" used · ") => Some(widget_style::green()),
+        "Scanning mounted filesystems…" | "No mounted drives" => Some(widget_style::yellow()),
+        _ => None,
+    }
+}
+
 fn shorten(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let mut shortened = chars.by_ref().take(max_chars).collect::<String>();
@@ -798,17 +841,22 @@ fn shorten(text: &str, max_chars: usize) -> String {
 
 fn icon_key(kind: VolumeKind) -> &'static str {
     match kind {
-        VolumeKind::Disk => "volume-disk",
-        VolumeKind::Removable => "volume-removable",
-        VolumeKind::Optical => "volume-optical",
+        VolumeKind::Disk | VolumeKind::Removable | VolumeKind::Optical => "volume-disk",
         VolumeKind::Remote => "volume-remote",
+    }
+}
+
+fn volume_icon_svg(kind: VolumeKind) -> &'static [u8] {
+    match kind {
+        VolumeKind::Disk | VolumeKind::Removable | VolumeKind::Optical => VOLUME_DISK_ICON_SVG,
+        VolumeKind::Remote => VOLUME_REMOTE_ICON_SVG,
     }
 }
 
 fn upload_volume_icons(
     renderer: &mut wgpu_api::Renderer,
 ) -> Result<HashMap<String, wgpu_api::TextureId>> {
-    let mut textures = HashMap::with_capacity(6);
+    let mut textures = HashMap::with_capacity(4);
     let panel_pixels = rounded_panel_pixels();
     let panel_texture = renderer
         .upload_texture_from_pixels_cached(
@@ -826,11 +874,9 @@ fn upload_volume_icons(
     textures.insert(PROGRESS_TRACK_TEXTURE.to_owned(), track_texture);
     for (key, kind) in [
         ("volume-disk", VolumeKind::Disk),
-        ("volume-removable", VolumeKind::Removable),
-        ("volume-optical", VolumeKind::Optical),
         ("volume-remote", VolumeKind::Remote),
     ] {
-        let pixels = volume_icon_pixels(kind);
+        let pixels = volume_icon_pixels(kind)?;
         let texture = renderer
             .upload_texture_from_pixels_cached(key, &pixels, ICON_SIZE, ICON_SIZE)
             .with_context(|| format!("uploading {key} icon texture"))?;
@@ -895,55 +941,20 @@ fn rounded_rect_coverage(x: f64, y: f64, width: f64, height: f64, radius: f64) -
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
-fn volume_icon_pixels(kind: VolumeKind) -> Vec<u8> {
-    let mut pixels = vec![0; (ICON_BASE_SIZE * ICON_BASE_SIZE * 4) as usize];
-    let (r, g, b) = match kind {
-        VolumeKind::Disk => (110, 150, 195),
-        VolumeKind::Removable => (100, 190, 145),
-        VolumeKind::Optical => (190, 155, 215),
-        VolumeKind::Remote => (210, 170, 95),
-    };
-    paint_rect(&mut pixels, 3, 4, 18, 16, [35, 42, 54, 255]);
-    paint_rect(&mut pixels, 4, 5, 16, 13, [r, g, b, 255]);
-    paint_rect(&mut pixels, 5, 6, 14, 11, [48, 57, 72, 255]);
-    paint_rect(&mut pixels, 5, 17, 14, 2, [r, g, b, 255]);
-    paint_rect(&mut pixels, 16, 17, 2, 1, [170, 240, 185, 255]);
-    if kind == VolumeKind::Removable {
-        paint_rect(&mut pixels, 10, 1, 4, 3, [r, g, b, 255]);
-        paint_rect(&mut pixels, 11, 0, 2, 2, [220, 230, 245, 255]);
-    } else if kind == VolumeKind::Optical {
-        paint_rect(&mut pixels, 8, 8, 8, 8, [r, g, b, 255]);
-        paint_rect(&mut pixels, 10, 10, 4, 4, [48, 57, 72, 255]);
-        paint_rect(&mut pixels, 11, 11, 2, 2, [220, 230, 245, 255]);
-    } else if kind == VolumeKind::Remote {
-        paint_rect(&mut pixels, 0, 9, 4, 2, [r, g, b, 255]);
-        paint_rect(&mut pixels, 20, 9, 4, 2, [r, g, b, 255]);
-    }
-    upscale_rgba(&pixels, ICON_BASE_SIZE, ICON_SIZE)
-}
+fn volume_icon_pixels(kind: VolumeKind) -> Result<Vec<u8>> {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg::{Options, Tree};
 
-fn paint_rect(pixels: &mut [u8], x: u32, y: u32, width: u32, height: u32, color: [u8; 4]) {
-    for row in y..(y + height).min(ICON_BASE_SIZE) {
-        for column in x..(x + width).min(ICON_BASE_SIZE) {
-            let offset = ((row * ICON_BASE_SIZE + column) * 4) as usize;
-            pixels[offset..offset + 4].copy_from_slice(&color);
-        }
-    }
-}
-
-fn upscale_rgba(pixels: &[u8], source_size: u32, target_size: u32) -> Vec<u8> {
-    let mut scaled = vec![0; (target_size * target_size * 4) as usize];
-    for y in 0..target_size {
-        let source_y = y * source_size / target_size;
-        for x in 0..target_size {
-            let source_x = x * source_size / target_size;
-            let source_offset = ((source_y * source_size + source_x) * 4) as usize;
-            let target_offset = ((y * target_size + x) * 4) as usize;
-            scaled[target_offset..target_offset + 4]
-                .copy_from_slice(&pixels[source_offset..source_offset + 4]);
-        }
-    }
-    scaled
+    let tree = Tree::from_data(volume_icon_svg(kind), &Options::default())
+        .context("parsing a bundled mounted-volume SVG icon")?;
+    let mut pixmap = Pixmap::new(ICON_SIZE, ICON_SIZE)
+        .context("allocating a mounted-volume icon pixel buffer")?;
+    let transform = Transform::from_scale(
+        ICON_SIZE as f32 / tree.size().width(),
+        ICON_SIZE as f32 / tree.size().height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Ok(pixmap.data().to_vec())
 }
 
 fn create_eventfd() -> std::io::Result<OwnedFd> {
@@ -1333,12 +1344,14 @@ smithay_client_toolkit::delegate_dmabuf!(VolumeWidget);
 
 #[cfg(test)]
 mod tests {
+    use super::widget_style;
     use super::{
-        header_control_at, header_control_rect, mount_open_command, record_volume_click,
-        rounded_panel_pixels, scrollbar_geometry, shorten, volume_icon_pixels, volume_row_at,
-        volume_window, HeaderControl, WindowElement, CONTENT_LEFT, CONTENT_WIDTH,
-        DOUBLE_CLICK_INTERVAL_MS, ICON_LEFT, ICON_SIZE, MAX_VISIBLE_VOLUMES, PANEL_HEIGHT,
-        PANEL_WIDTH, ROW_HEIGHT, ROW_TOP, USAGE_BAR_WIDTH,
+        apply_volume_widget_style, header_control_at, header_control_rect, icon_key,
+        mount_open_command, record_volume_click, rounded_panel_pixels, scrollbar_geometry, shorten,
+        volume_icon_pixels, volume_icon_svg, volume_row_at, volume_window, HeaderControl,
+        WindowElement, CONTENT_LEFT, CONTENT_WIDTH, DOUBLE_CLICK_INTERVAL_MS, ICON_LEFT, ICON_SIZE,
+        MAX_VISIBLE_VOLUMES, PANEL_HEIGHT, PANEL_WIDTH, ROW_HEIGHT, ROW_TOP, USAGE_BAR_WIDTH,
+        VOLUME_TITLE_MAX_CHARS,
     };
     use library::config::MountedVolumesWidgetConfig;
     use library::services::mounted_volumes::{MountedVolume, VolumeCapacity, VolumeKind};
@@ -1362,7 +1375,7 @@ mod tests {
 
         let config = MountedVolumesWidgetConfig::default();
         let window = volume_window(&[volume], "", 0, &config);
-        assert_eq!(window.dimensions.width, 280.0);
+        assert_eq!(window.dimensions.width, 420.0);
         assert_eq!(window.dimensions.height, 360.0);
         let ids = window.sections[0]
             .elements
@@ -1425,13 +1438,117 @@ mod tests {
     }
 
     #[test]
-    fn volume_icons_have_fully_transparent_canvas_and_fixed_rgba_size() {
-        let pixels = volume_icon_pixels(VolumeKind::Disk);
+    fn mounted_volume_label_keeps_long_mount_paths_within_the_wider_panel() {
+        let mount_point = "/home/resdon/Development/workspace";
+        let volume = MountedVolume {
+            id: "nvme0n1".to_owned(),
+            name: "nvme0n1".to_owned(),
+            source: "/dev/nvme0n1".to_owned(),
+            mount_point: mount_point.to_owned(),
+            filesystem: "ext4".to_owned(),
+            capacity: None,
+            kind: VolumeKind::Disk,
+        };
+        let window = volume_window(&[volume], "", 0, &MountedVolumesWidgetConfig::default());
+        let label = window.sections[0]
+            .elements
+            .iter()
+            .find_map(|element| match element {
+                WindowElement::Label(label) if label.id == "volume-name-nvme0n1" => Some(label),
+                _ => None,
+            })
+            .expect("drive name label should be rendered");
+
+        assert_eq!(label.text, format!("nvme0n1 | {mount_point}"));
+        assert!(label.text.chars().count() < VOLUME_TITLE_MAX_CHARS);
+        assert!(label.dimensions.width >= 340.0);
+    }
+
+    #[test]
+    fn mounted_volume_widget_uses_final_draft_and_shared_status_colors() {
+        let contents = [
+            "Mounted drives (2)",
+            "Work | /run/media/user/Work",
+            "5 GiB / 10 GiB used · 5 GiB free",
+            "No mounted drives",
+            "Scanning mounted filesystems…",
+            "Mount scan failed: permission denied",
+            "Space information unavailable",
+            "ext4",
+        ];
+        let mut commands = contents
+            .into_iter()
+            .map(|content| wgpu_api::DrawCommand::Text {
+                position: wgpu_api::Point::new(0.0, 0.0),
+                content: content.to_owned(),
+                font_size: 16.0,
+                color: wgpu_api::Color::WHITE,
+                align: 0.0,
+            })
+            .collect::<Vec<_>>();
+
+        apply_volume_widget_style(&mut commands, Some(widget_style::FONT_FAMILY));
+
+        let labels = commands
+            .iter()
+            .map(|command| match command {
+                wgpu_api::DrawCommand::TextWithFont {
+                    content,
+                    font_family,
+                    color,
+                    font_size,
+                    ..
+                } => (content.as_str(), font_family.as_str(), *color, *font_size),
+                _ => panic!("expected named-font text command"),
+            })
+            .collect::<Vec<_>>();
+        let blue = widget_style::light_blue();
+        let green = widget_style::green();
+        let yellow = widget_style::yellow();
+        let red = widget_style::red();
+        assert_eq!(labels[0].1, widget_style::FONT_FAMILY);
+        assert_eq!(labels[0].2, blue);
+        assert_eq!(labels[1].2, blue);
+        assert_eq!(labels[2].2, green);
+        assert_eq!(labels[3].2, yellow);
+        assert_eq!(labels[4].2, yellow);
+        assert_eq!(labels[5].2, red);
+        assert_eq!(labels[6].2, red);
+        assert_eq!(labels[7].2, wgpu_api::Color::WHITE);
+        assert!(labels.iter().all(|label| label.3 == 16.0));
+    }
+
+    #[test]
+    fn mounted_volume_widget_bundled_font_is_available() {
+        let font_data = widget_style::font_data().expect("Final Draft font should be available");
+
+        assert!(font_data.starts_with(b"OTTO") || font_data.starts_with(b"\0\x01\0\0"));
+        assert_eq!(widget_style::FONT_FAMILY, "Final Draft");
+    }
+
+    #[test]
+    fn volume_icons_use_the_bundled_local_and_remote_svg_assets() {
+        let pixels = volume_icon_pixels(VolumeKind::Disk).unwrap();
         assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
         let center =
             ((ICON_SIZE as usize / 2 * ICON_SIZE as usize + ICON_SIZE as usize / 2) * 4) as usize;
         assert_ne!(&pixels[center..center + 4], &[0, 0, 0, 0]);
+        assert_eq!(
+            volume_icon_svg(VolumeKind::Disk),
+            volume_icon_svg(VolumeKind::Removable)
+        );
+        assert_eq!(
+            volume_icon_svg(VolumeKind::Disk),
+            volume_icon_svg(VolumeKind::Optical)
+        );
+        assert_eq!(
+            volume_icon_svg(VolumeKind::Remote),
+            super::VOLUME_REMOTE_ICON_SVG
+        );
+        assert_ne!(pixels, volume_icon_pixels(VolumeKind::Remote).unwrap());
+        assert_eq!(icon_key(VolumeKind::Remote), "volume-remote");
+        assert_eq!(icon_key(VolumeKind::Disk), "volume-disk");
     }
 
     #[test]

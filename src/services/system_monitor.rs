@@ -13,9 +13,9 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -786,6 +786,7 @@ fn process_snapshot(
     let mut parents = HashMap::with_capacity(system.processes().len());
     let mut direct_applications = HashMap::new();
     let mut group_applications = HashMap::new();
+    let monitor_pid = std::process::id();
 
     for (pid, process) in system.processes() {
         let process_id = pid.as_u32();
@@ -794,6 +795,15 @@ fn process_snapshot(
         }
         process_leaders.insert(process_id);
         parents.insert(process_id, process.parent().map(|parent| parent.as_u32()));
+    }
+
+    for (pid, process) in system.processes() {
+        let process_id = pid.as_u32();
+        if !process_leaders.contains(&process_id)
+            || is_monitor_process_or_descendant(process_id, monitor_pid, &parents)
+        {
+            continue;
+        }
         let process_name = process.name().to_string_lossy();
         if !is_infrastructure_process(process.exe(), &process_name) {
             let command = if desktop_applications.has_flatpak_apps()
@@ -816,7 +826,9 @@ fn process_snapshot(
 
     for (pid, process) in system.processes() {
         let pid = pid.as_u32();
-        if !process_leaders.contains(&pid) {
+        if !process_leaders.contains(&pid)
+            || is_monitor_process_or_descendant(pid, monitor_pid, &parents)
+        {
             continue;
         }
         let process_name = process.name().to_string_lossy();
@@ -833,13 +845,22 @@ fn process_snapshot(
             continue;
         };
 
-        current_pids.insert(pid);
         let (disk_read_bytes_per_sec, disk_write_bytes_per_sec) =
             process_io_rates(pid, previous_io, now);
         let (network_rx_bytes_per_sec, network_tx_bytes_per_sec) =
             process_network_rates(pid, network_snapshot, now);
         let gpu = gpu_processes.get(&pid).copied().unwrap_or_default();
-        let ram_bytes = read_process_pss_bytes(pid);
+        let ram_bytes = match read_process_pss_bytes(pid) {
+            ProcessPssRead::Available(pss_bytes) => Some(pss_bytes),
+            ProcessPssRead::Unavailable => None,
+            ProcessPssRead::Exited => {
+                if monitor_debug_enabled() {
+                    eprintln!("[MONITOR-DEBUG] process exited before PSS sampling pid={pid}");
+                }
+                continue;
+            }
+        };
+        current_pids.insert(pid);
         if monitor_debug_enabled() {
             eprintln!(
                 "[MONITOR-DEBUG] process app_id={} pid={} name={:?} pss_bytes={:?}",
@@ -867,6 +888,24 @@ fn process_snapshot(
         group_processes_with_ram_limit(processes, host_ram_total_bytes),
         total_processes,
     )
+}
+
+fn is_monitor_process_or_descendant(
+    pid: u32,
+    monitor_pid: u32,
+    parents: &HashMap<u32, Option<u32>>,
+) -> bool {
+    let mut current = Some(pid);
+    for _ in 0..64 {
+        let Some(process_id) = current else {
+            return false;
+        };
+        if process_id == monitor_pid {
+            return true;
+        }
+        current = parents.get(&process_id).copied().flatten();
+    }
+    false
 }
 
 fn is_thread_entry(pid: u32, process: &sysinfo::Process) -> bool {
@@ -971,6 +1010,13 @@ struct ProcessSample {
     disk_write_bytes_per_sec: u64,
     network_rx_bytes_per_sec: Option<u64>,
     network_tx_bytes_per_sec: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessPssRead {
+    Available(u64),
+    Exited,
+    Unavailable,
 }
 
 fn is_infrastructure_process(executable: Option<&Path>, process_name: &str) -> bool {
@@ -1293,10 +1339,11 @@ fn parse_memory_bytes(contents: &str) -> Option<(u64, u64)> {
     Some((total.saturating_sub(available), total))
 }
 
-fn read_process_pss_bytes(pid: u32) -> Option<u64> {
-    let path = format!("/proc/{pid}/smaps_rollup");
+fn read_process_pss_bytes(pid: u32) -> ProcessPssRead {
+    let process_path = format!("/proc/{pid}");
+    let path = format!("{process_path}/smaps_rollup");
     let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
+        Ok(contents) => Some(contents),
         Err(error) => {
             if monitor_debug_enabled() {
                 eprintln!(
@@ -1304,14 +1351,45 @@ fn read_process_pss_bytes(pid: u32) -> Option<u64> {
                     error.kind()
                 );
             }
-            return None;
+            None
         }
     };
-    let pss = parse_process_pss_bytes(&contents);
-    if pss.is_none() && monitor_debug_enabled() {
+    let result = classify_process_pss_read(contents.as_deref(), || process_is_running(pid));
+    if result == ProcessPssRead::Unavailable && monitor_debug_enabled() && contents.is_some() {
         eprintln!("[MONITOR-DEBUG] PSS field missing or malformed pid={pid}");
     }
-    pss
+    result
+}
+
+fn classify_process_pss_read(
+    contents: Option<&str>,
+    process_is_running: impl FnOnce() -> bool,
+) -> ProcessPssRead {
+    if let Some(pss_bytes) = contents.and_then(parse_process_pss_bytes) {
+        return ProcessPssRead::Available(pss_bytes);
+    }
+    if process_is_running() {
+        ProcessPssRead::Unavailable
+    } else {
+        ProcessPssRead::Exited
+    }
+}
+
+fn process_is_running(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => process_status_is_running(&status).unwrap_or(true),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+fn process_status_is_running(status: &str) -> Option<bool> {
+    let state = status.lines().find_map(|line| {
+        let (field, value) = line.split_once(':')?;
+        (field == "State")
+            .then(|| value.split_whitespace().next())
+            .flatten()
+    })?;
+    Some(!matches!(state, "Z" | "X" | "x"))
 }
 
 fn parse_process_pss_bytes(contents: &str) -> Option<u64> {
@@ -1718,23 +1796,24 @@ fn signal_eventfd(fd: &OwnedFd) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplicationIdentity, CpuCounters, DesktopApplicationCatalog, HostCounters,
-        NetworkRateSnapshot, ProcessGroupKey, ProcessNetworkRates, ProcessSample,
-        associate_group_application, counter_rates, cpu_percent, extract_application_systemd_unit,
-        group_processes, group_processes_with_ram_limit, is_infrastructure_process,
-        is_thread_entry, is_thread_group_member, is_virtual_disk, is_virtual_network_interface,
-        parse_cpu_counters, parse_diskstats, parse_memory_bytes, parse_nethogs_row,
-        parse_network_bytes, parse_nvidia_gpu_csv, parse_nvidia_pmon, parse_process_io,
-        parse_process_pss_bytes, parse_process_tgid, process_group_key, process_network_rates,
+        associate_group_application, classify_process_pss_read, counter_rates, cpu_percent,
+        extract_application_systemd_unit, group_processes, group_processes_with_ram_limit,
+        is_infrastructure_process, is_monitor_process_or_descendant, is_thread_entry,
+        is_thread_group_member, is_virtual_disk, is_virtual_network_interface, parse_cpu_counters,
+        parse_diskstats, parse_memory_bytes, parse_nethogs_row, parse_network_bytes,
+        parse_nvidia_gpu_csv, parse_nvidia_pmon, parse_process_io, parse_process_pss_bytes,
+        parse_process_tgid, process_group_key, process_network_rates, process_status_is_running,
         rate_bytes, read_nethogs_snapshots, resolve_application_identity,
-        resolve_group_application,
+        resolve_group_application, ApplicationIdentity, CpuCounters, DesktopApplicationCatalog,
+        HostCounters, NetworkRateSnapshot, ProcessGroupKey, ProcessNetworkRates, ProcessPssRead,
+        ProcessSample,
     };
     use std::collections::HashMap;
     use std::ffi::OsString;
     use std::io::Cursor;
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn sample(application_id: &str, name: &str, cpu_percent: f32, ram_bytes: u64) -> ProcessSample {
@@ -1782,11 +1861,9 @@ mod tests {
             .unwrap();
         assert_eq!(firefox.id, "firefox.desktop");
         assert_eq!(firefox.name, "Firefox");
-        assert!(
-            catalog
-                .match_process(Some(Path::new("/usr/bin/helper")), "helper", &[])
-                .is_none()
-        );
+        assert!(catalog
+            .match_process(Some(Path::new("/usr/bin/helper")), "helper", &[])
+            .is_none());
 
         let flatpak = catalog
             .match_process(
@@ -1823,6 +1900,22 @@ mod tests {
             Some(Path::new("/usr/bin/steam")),
             "steam"
         ));
+    }
+
+    #[test]
+    fn monitor_process_and_descendants_are_excluded_from_sampling() {
+        let parents = HashMap::from([
+            (100, None),
+            (101, Some(100)),
+            (102, Some(101)),
+            (103, Some(102)),
+            (200, None),
+        ]);
+
+        assert!(is_monitor_process_or_descendant(101, 101, &parents));
+        assert!(is_monitor_process_or_descendant(103, 101, &parents));
+        assert!(!is_monitor_process_or_descendant(100, 101, &parents));
+        assert!(!is_monitor_process_or_descendant(200, 101, &parents));
     }
 
     #[test]
@@ -2164,6 +2257,48 @@ mod tests {
         assert_eq!(parse_process_pss_bytes(smaps_rollup), Some(3 * 1024 * 1024));
         assert_eq!(parse_process_pss_bytes("Rss: 8192 kB\n"), None);
         assert_eq!(parse_process_pss_bytes("Pss: invalid kB\n"), None);
+    }
+
+    #[test]
+    fn exited_process_during_pss_read_is_distinguished_from_unreadable_process() {
+        assert_eq!(
+            classify_process_pss_read(None, || false),
+            ProcessPssRead::Exited
+        );
+        assert_eq!(
+            classify_process_pss_read(None, || true),
+            ProcessPssRead::Unavailable
+        );
+        assert_eq!(
+            classify_process_pss_read(Some("Pss: invalid kB\n"), || true),
+            ProcessPssRead::Unavailable
+        );
+        assert_eq!(
+            classify_process_pss_read(Some("Pss: 8 kB\n"), || true),
+            ProcessPssRead::Available(8 * 1024)
+        );
+    }
+
+    #[test]
+    fn zombie_or_dead_process_with_missing_pss_is_excluded_but_live_process_is_unavailable() {
+        let zombie_status = "Name:\thelper\nState:\tZ (zombie)\n";
+        let dead_status = "Name:\thelper\nState:\tX (dead)\n";
+        let live_status = "Name:\thelper\nState:\tS (sleeping)\n";
+
+        for status in [zombie_status, dead_status] {
+            let running = process_status_is_running(status).unwrap_or(true);
+            assert_eq!(
+                classify_process_pss_read(None, || running),
+                ProcessPssRead::Exited
+            );
+        }
+
+        let running = process_status_is_running(live_status).unwrap_or(true);
+        assert_eq!(
+            classify_process_pss_read(None, || running),
+            ProcessPssRead::Unavailable
+        );
+        assert_eq!(process_status_is_running("Name:\thelper\n"), None);
     }
 
     #[test]

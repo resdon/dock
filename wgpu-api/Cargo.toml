@@ -31,11 +31,8 @@ gif = "0.13"
 half = "2.7"
 # Math library for vectors, matrices, and quaternions
 glam = "0.29"
-# Slint UI toolkit (optional, for wgpu-30 integration)
-slint = { version = "1.18", features = ["unstable-wgpu-30"], optional = true }
 
 [features]
-slint-wgpu-30 = ["slint"]
 profiler = ["dep:wgpu-profiler"]
 
 [dev-dependencies]

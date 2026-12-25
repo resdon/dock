@@ -8,7 +8,6 @@ Dock uses a **hybrid threading model**: a single main thread for Wayland and ren
 flowchart LR
     A[Main Thread] --> B[Wayland Event Loop]
     A --> C[wgpu Rendering]
-    A --> D[Slint Widget Render]
     E[PipeWire Thread] --> F[Stream Capture]
     G[D-Bus Thread] --> H[Async Runtime]
     I[System Monitor] --> J[Process Scanner]
@@ -30,7 +29,6 @@ flowchart LR
 - wgpu device and surface operations
 - Scene graph traversal and rendering
 - Physics simulation steps
-- Slint widget rendering
 - Input event processing
 
 **Constraints:**

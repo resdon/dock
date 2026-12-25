@@ -216,12 +216,41 @@ fn fit_single_line_font_size(
     font_family: Option<&str>,
 ) -> f32 {
     let max_width = date_time_column_text_width(block_width, column_padding);
-    let mut font_size = fit_text_font_size(text, preferred_size, block_width, column_padding);
+    let font_size = fit_text_font_size(text, preferred_size, block_width, column_padding);
 
-    while font_size > 4.0
-        && renderer
-            .measure_text_line_count(text, font_size, font_family, max_width)
-            .is_some_and(|line_count| line_count > 1)
+    reduce_font_size_until_single_line(font_size, |size| {
+        renderer.measure_text_line_count(text, size, font_family, max_width)
+    })
+}
+
+fn fit_single_line_time_font_size(
+    renderer: &mut WgpuRenderer,
+    text: &str,
+    preferred_size: f32,
+    block_width: f32,
+    block_height: f32,
+    column_padding: u32,
+    font_family: Option<&str>,
+) -> f32 {
+    let max_width = date_time_column_text_width(block_width, column_padding);
+    let font_size = fit_time_font_size(
+        text,
+        preferred_size,
+        block_width,
+        block_height,
+        column_padding,
+    );
+
+    reduce_font_size_until_single_line(font_size, |size| {
+        renderer.measure_text_line_count(text, size, font_family, max_width)
+    })
+}
+
+fn reduce_font_size_until_single_line(
+    mut font_size: f32,
+    mut measure_line_count: impl FnMut(f32) -> Option<usize>,
+) -> f32 {
+    while font_size > 4.0 && measure_line_count(font_size).is_some_and(|line_count| line_count > 1)
     {
         font_size = (font_size - 0.5).max(4.0);
     }
@@ -412,9 +441,18 @@ pub fn draw_date_time_block(
             block_width as f32,
             config.date_time_block_time_column_ratio,
         );
-        let (time_font_size, time_text_y) = fit_time_baseline(
+        let time_font_size = fit_single_line_time_font_size(
+            renderer,
             &time_str,
             config.date_time_block_time_font_size as f32,
+            time_column_width,
+            block_height as f32,
+            config.date_time_block_column_padding,
+            time_font_family,
+        );
+        let (_, time_text_y) = fit_time_baseline(
+            &time_str,
+            time_font_size,
             time_column_width,
             dock_icon_bottom_baseline(
                 block_height as f32,
@@ -557,8 +595,8 @@ mod tests {
         date_time_column_text_width, date_time_details_column_layout, date_time_font_data,
         date_time_single_line_text_command, date_time_text_command, date_year_label,
         dock_icon_bottom_baseline, fit_row_font_size, fit_text_font_size, fit_time_baseline,
-        fit_time_font_size, format_clock_time, DATE_TIME_FONT_FAMILY,
-        DEFAULT_ALIGNED_TIME_BASELINE,
+        fit_time_font_size, format_clock_time, reduce_font_size_until_single_line,
+        DATE_TIME_FONT_FAMILY, DEFAULT_ALIGNED_TIME_BASELINE,
     };
 
     #[test]
@@ -663,6 +701,15 @@ mod tests {
         let (time_size, time_y) = fit_time_baseline("08:47 PM", 32.0, 104.0, 32.0, 43.0, 8);
         assert!(time_y >= time_size);
         assert!(time_y + time_size * 0.2 <= 43.0);
+    }
+
+    #[test]
+    fn clock_font_shrinks_until_the_meridiem_stays_on_the_same_line() {
+        let fitted = reduce_font_size_until_single_line(14.0, |font_size| {
+            Some(if font_size > 12.0 { 2 } else { 1 })
+        });
+
+        assert_eq!(fitted, 12.0);
     }
 
     #[test]

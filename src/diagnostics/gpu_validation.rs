@@ -6,7 +6,7 @@
 //!
 //! # Usage
 //! ```rust
-//! use dock::diagnostics::GpuValidator;
+//! use library::diagnostics::GpuValidator;
 //!
 //! let validator = GpuValidator::new();
 //! validator.record_error("texture upload", "invalid image dimensions");

@@ -19,7 +19,7 @@ Total: 16.67 ms
 ├── GPU command encoding: 1-2 ms
 ├── GPU rendering: 4-8 ms (varies by complexity)
 ├── Video frame upload: 1-3 ms (if active)
-└── Slint widget rendering: 1-2 ms
+└── Remaining frame budget: scheduling and presentation overhead
 ```
 
 ## Latency Budgets

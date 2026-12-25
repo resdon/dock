@@ -3038,7 +3038,7 @@ impl<Element> WindowFooter<Element> {
 /// Renderer-independent description of a GUI window and its content.
 ///
 /// `Section` and `Footer` allow callers to customize the component element types
-/// without coupling this model to Slint, Wayland, or a particular renderer.
+/// without coupling this model to a UI toolkit, Wayland, or a particular renderer.
 /// Capability fields describe which interactions the eventual window should
 /// support; they do not perform those interactions themselves.
 #[derive(Clone, Debug, PartialEq)]

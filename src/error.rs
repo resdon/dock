@@ -31,7 +31,7 @@ use thiserror::Error;
 ///
 /// # Examples
 /// ```
-/// use dock::error::AppResult;
+/// use library::error::AppResult;
 ///
 /// async fn initialize_dock() -> AppResult<()> {
 ///     // ... initialization code
@@ -88,7 +88,7 @@ pub enum AppError {
 ///
 /// # Examples
 /// ```
-/// use dock::error::AppResult;
+/// use library::error::AppResult;
 ///
 /// fn load_config() -> AppResult<String> {
 ///     Ok("config".to_string())
@@ -163,7 +163,7 @@ static ERROR_REPORTER_INIT: std::sync::OnceLock<Result<(), String>> = std::sync:
 ///
 /// # Examples
 /// ```no_run
-/// use dock::error::init_error_reporter;
+/// use library::error::init_error_reporter;
 ///
 /// #[tokio::main]
 /// async fn main() -> anyhow::Result<()> {
@@ -190,7 +190,7 @@ pub fn init_error_reporter() -> anyhow::Result<()> {
 ///
 /// # Examples
 /// ```no_run
-/// use dock::error::init_tracing;
+/// use library::error::init_tracing;
 ///
 /// fn main() {
 ///     init_tracing("dock=debug,wgpu_api=info");
@@ -216,7 +216,7 @@ pub fn init_tracing(default_filter: &str) {
 ///
 /// # Examples
 /// ```no_run
-/// use dock::error::init_development;
+/// use library::error::init_development;
 ///
 /// #[tokio::main]
 /// async fn main() -> anyhow::Result<()> {
@@ -241,11 +241,13 @@ pub fn init_development() -> anyhow::Result<()> {
 ///
 /// # Examples
 /// ```
-/// use dock::error::log_and_context;
+/// use library::error::log_and_context;
 ///
 /// async fn load_data() -> anyhow::Result<Vec<u8>> {
-///     let data = std::fs::read("data.bin")
-///         .map_err(|e| log_and_context(e, "Failed to read data file"))?;
+///     let data = log_and_context(
+///         std::fs::read("data.bin"),
+///         "Failed to read data file",
+///     )?;
 ///     Ok(data)
 /// }
 /// ```

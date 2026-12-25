@@ -128,13 +128,6 @@ cargo tree -i zbus
 | pipewire-sys | 0.10.x | Low-level FFI |
 | libspa-sys | 0.10.x | SPA FFI |
 
-### Core — UI
-
-| Library | Version | Notes |
-|---------|---------|-------|
-| slint | 1.18.1 | Software renderer |
-| slint-build | 1.18.1 | Build-time compiler |
-
 ### Physics
 
 | Library | Version | Notes |
@@ -202,7 +195,6 @@ These dependencies must be upgraded together:
 |------|-------------|
 | **resvg ↔ usvg** | resvg depends on specific usvg version |
 | **rapier2d ↔ nalgebra** | rapier2d 0.36 depends on nalgebra 0.35 |
-| **slint ↔ slint-build** | Same major.minor version |
 | **pipewire ↔ pipewire-sys ↔ libspa-sys** | Same major.minor version |
 | **zbus ↔ zvariant** | zvariant merged into zbus 6.0 |
 | **wgpu-api ↔ wgpu** | wgpu-api depends on wgpu 30 |
@@ -214,7 +206,6 @@ These dependencies must be upgraded together:
 |------|---------|-----------|--------|
 | 2026-11 | wayland-client | 0.31.14 → 0.31.15 | Compatible release |
 | 2026-11 | wayland-protocols | 0.32.9 → 0.32.13 | Compatible release |
-| 2026-11 | slint | 1.18 → 1.18.1 | Patch release |
 | 2026-11 | pipewire | 0.10 → 0.10.1 | Patch release |
 | 2026-11 | rapier2d | 0.32 → 0.36.1 | Major upgrade, API changes |
 | 2026-11 | nalgebra | 0.34 → 0.35 | Required by rapier2d 0.36 |
@@ -233,6 +224,7 @@ These dependencies must be upgraded together:
 |------------|--------|
 | wgpu 0.20 (wgpu-api) | Dead weight — wgpu-api never imported wgpu types |
 | lazy_static | Consolidated with once_cell |
+| Slint integration | Unused widget bridge and UI source removed |
 | zvariant (separate) | Merged into zbus 6.0 |
 
 ## Dependency Health Checklist

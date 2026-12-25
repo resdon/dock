@@ -145,6 +145,19 @@ pub enum DrawCommand {
         /// Stroke width in logical pixels.
         stroke_width: f32,
     },
+    /// Draw an analytically antialiased circle.
+    Circle {
+        /// Center in logical pixels.
+        center: Point,
+        /// Radius in logical pixels.
+        radius: f32,
+        /// Fill color.
+        color: Color,
+        /// Optional inset stroke color.
+        stroke: Option<Color>,
+        /// Inset stroke width in logical pixels.
+        stroke_width: f32,
+    },
     /// Draw a textured quad.
     Image {
         /// Destination rectangle in screen space.
@@ -545,6 +558,18 @@ mod tests {
             stroke_width: 2.0,
         };
         assert!(matches!(cmd, DrawCommand::Rectangle { .. }));
+    }
+
+    #[test]
+    fn test_draw_command_circle() {
+        let cmd = DrawCommand::Circle {
+            center: Point::new(40.0, 30.0),
+            radius: 12.0,
+            color: Color::BLUE,
+            stroke: Some(Color::WHITE),
+            stroke_width: 2.0,
+        };
+        assert!(matches!(cmd, DrawCommand::Circle { .. }));
     }
 
     #[test]

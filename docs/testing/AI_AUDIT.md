@@ -1,6 +1,6 @@
 # WAYDOCK — Independent Code Audit Instructions
 
-You are the independent senior Rust, Wayland, Vulkan, wgpu and Slint code auditor.
+You are the independent senior Rust, Wayland, Vulkan, and wgpu code auditor.
 
 Your task is to inspect the complete repository after the rendering backend migration.
 
@@ -16,7 +16,8 @@ Verify:
 - [ ] Vulkan is the selected backend
 - [ ] FemtoVG rendering has been removed
 - [ ] CPU/software rendering has been removed (or documented as necessary fallback)
-- [ ] Slint remains functional
+- [ ] Slint dependencies, UI source, and unused bridge code are absent
+- [ ] Rust widgets use the expected wgpu/Wayland integration
 - [ ] No duplicate rendering systems exist
 - [ ] No unnecessary compatibility layers remain
 - [ ] wgpu-api crate has actual wgpu dependency (not just types)
@@ -106,21 +107,15 @@ Inspect:
 - [ ] Surface destruction order
 - [ ] Resize and recovery behavior
 
-## 6. Slint Audit
+## 6. Widget Integration Audit
 
 Verify:
 
-- [ ] Widget compatibility
-- [ ] Layout correctness
-- [ ] Text rendering
-- [ ] Image rendering
-- [ ] Event propagation
-- [ ] Focus management
-- [ ] Property synchronization
-- [ ] Animation behavior
-- [ ] Accessibility
-
-**Do not invent unsupported Slint APIs.**
+- [ ] Widget layout and hit testing match the visible controls
+- [ ] Text and image rendering use the GPU renderer
+- [ ] Pointer and keyboard events reach the appropriate widget actions
+- [ ] Popup placement, scaling, and close behavior are correct
+- [ ] Widget state updates are synchronized with their background services
 
 ## 7. Rust Safety Audit
 

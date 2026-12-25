@@ -275,9 +275,9 @@ pub fn draw_window_list_popup(
                 if let Some(renderer) = gpu_context.as_deref_mut() {
                     let text_font_size = window_list_font_size(frame.config) * scale;
                     let text_max_width = window_list_text_width(frame.config) * scale;
-                    for row in &mut popup_rows {
+                    for (row, title) in popup_rows.iter_mut().zip(&row_titles) {
                         if let Some(shaped_line_count) = renderer.measure_text_line_count(
-                            &row.text,
+                            title,
                             text_font_size,
                             popup_font_family,
                             text_max_width,
@@ -287,6 +287,8 @@ pub fn draw_window_list_popup(
                                 shaped_line_count,
                                 window_list_font_size(frame.config),
                                 frame.config.popup_row_padding as f32,
+                                title,
+                                frame.config.popup_row_height as i32,
                             );
                         }
                     }

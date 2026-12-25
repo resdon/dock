@@ -74,7 +74,7 @@ cat /proc/$PID/smaps_rollup
 | `Pss_Shmem` | Proportional shared-memory usage |
 | `Swap` | Memory swapped out |
 
-`Pss` is especially useful for this dock because rendering may involve Wayland SHM buffers (main dock/Slint software path), shared libraries, and mapped resources.
+`Pss` is especially useful for this dock because rendering uses Wayland DMA-BUF resources alongside shared libraries and mapped resources.
 
 ### Monitor continuously
 

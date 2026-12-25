@@ -30,7 +30,7 @@ Detect errors in every subsystem before they become crashes or data corruption.
 | PipeWire | Stream disconnect callbacks, buffer availability checks | `pw-cli`, `pw-top` |
 | Memory | AddressSanitizer, Miri, allocation failure handlers | Sanitizers, Miri |
 | Threading | ThreadSanitizer, panic hooks | Sanitizers, `std::panic` |
-| UI/Slint | Widget creation errors, rendering failures | Slint error callbacks |
+| UI | Widget creation errors, rendering failures | Application logs and visual inspection |
 | D-Bus | Method call timeouts, service-not-found errors | `journalctl` |
 
 ### Structured Logging Pattern

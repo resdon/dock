@@ -4,7 +4,7 @@ This document describes the error detection, diagnosis, recovery, and prevention
 
 ## Overview
 
-Dock combines Vulkan, wgpu, Wayland, PipeWire, DMA-BUF, Slint, and multithreaded Rust. Errors can originate in one subsystem but manifest in a completely different one:
+Dock combines Vulkan, wgpu, Wayland, PipeWire, DMA-BUF, and multithreaded Rust. Errors can originate in one subsystem but manifest in a completely different one:
 
 - A **Vulkan validation error** can manifest as a rendering failure.
 - A **PipeWire buffer problem** can cause frozen screen capture.
@@ -393,7 +393,7 @@ The error handling system is organized into three modules:
 | `gpu.rs` | GPU/wgpu | Device reinit, memory release, presentation retry |
 | `wayland.rs` | Wayland | Surface recreation, output requery, scale factor resize |
 | `pipewire.rs` | PipeWire | Stream reconnect, buffer wait, format fallback |
-| `ui.rs` | UI/Slint | Rendering path restart, layout recalc, state resync |
+| `ui.rs` | UI | Rendering path restart, layout recalc, state resync |
 | `memory.rs` | Memory | Cache eviction, pool expansion, fallback handling |
 | `system.rs` | System/D-Bus | Connection retry with backoff, default fallback |
 

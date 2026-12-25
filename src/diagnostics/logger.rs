@@ -6,9 +6,9 @@
 //!
 //! # Usage
 //! ```rust
-//! use dock::diagnostics::SubsystemLogger;
+//! use library::diagnostics::{Subsystem, SubsystemLogger};
 //!
-//! let logger = SubsystemLogger::new("gpu");
+//! let logger = SubsystemLogger::new(Subsystem::Gpu);
 //! logger.info("Renderer initialized");
 //! logger.error("Device lost", "Reinitializing GPU");
 //! ```
@@ -89,7 +89,7 @@ impl std::fmt::Display for Subsystem {
 ///
 /// # Examples
 /// ```
-/// use dock::diagnostics::SubsystemLogger;
+/// use library::diagnostics::{Subsystem, SubsystemLogger};
 ///
 /// let logger = SubsystemLogger::new(Subsystem::Gpu);
 /// logger.info("Renderer initialized successfully");

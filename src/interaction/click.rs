@@ -273,11 +273,26 @@ pub fn handle_click_events(
                                 (position, output_name)
                             })
                             .unwrap_or(((12, 12), None));
-                        if let Err(error) = state.standalone_widget_processes.toggle(
-                            widget,
-                            placement.0,
-                            placement.1.as_deref(),
-                        ) {
+                        let keyboard_layouts = state
+                            .keyboard_layout_names
+                            .iter()
+                            .filter_map(|layout| {
+                                crate::app::system_bar::normalize_layout_label(layout)
+                            })
+                            .collect::<Vec<_>>();
+                        let selected_layout = (!state.system_bar.keyboard_layout.is_empty()
+                            && state.system_bar.keyboard_layout != "--")
+                            .then_some(state.system_bar.keyboard_layout.as_str());
+                        if let Err(error) = state
+                            .standalone_widget_processes
+                            .toggle_with_keyboard_state(
+                                widget,
+                                placement.0,
+                                placement.1.as_deref(),
+                                &keyboard_layouts,
+                                selected_layout,
+                            )
+                        {
                             tracing::error!(?widget, %error, "Failed to toggle standalone status widget");
                         }
                         continue;

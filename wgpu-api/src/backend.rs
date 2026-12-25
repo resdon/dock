@@ -136,30 +136,55 @@ impl SolidVertex {
             Self::new([x + w, y + h], color),
         ]
     }
+}
 
-    /// Build a circle approximated as a polygon.
-    pub fn circle(
-        center_x: f32,
-        center_y: f32,
+/// Vertex data for an analytically antialiased rounded rectangle or circle.
+///
+/// The shape is described in physical-pixel coordinates so fragment derivatives
+/// produce approximately one-pixel edge coverage at every output scale.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SdfVertex {
+    /// Expanded quad position in clip space [-1, +1].
+    pub position: [f32; 2],
+    /// Position relative to the shape center in physical pixels.
+    pub local_position: [f32; 2],
+    /// Shape half-size in physical pixels.
+    pub half_size: [f32; 2],
+    /// Corner radius in physical pixels.
+    pub radius: f32,
+    /// Inset stroke width in physical pixels; zero means fill only.
+    pub stroke_width: f32,
+    /// Fill color (RGBA).
+    pub fill_color: [f32; 4],
+    /// Stroke color (RGBA).
+    pub stroke_color: [f32; 4],
+}
+
+impl SdfVertex {
+    /// Size of a single SDF vertex in bytes.
+    pub const SIZE: u32 = std::mem::size_of::<Self>() as u32;
+
+    /// Create a new SDF shape vertex.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        position: [f32; 2],
+        local_position: [f32; 2],
+        half_size: [f32; 2],
         radius: f32,
-        segments: usize,
-        color: [f32; 4],
-    ) -> Vec<Self> {
-        let mut vertices = Vec::with_capacity(3 * segments);
-        for i in 0..segments {
-            let a1 = (i as f32 / segments as f32) * std::f32::consts::PI * 2.0;
-            let a2 = ((i + 1) as f32 / segments as f32) * std::f32::consts::PI * 2.0;
-            vertices.push(Self::new([center_x, center_y], color));
-            vertices.push(Self::new(
-                [center_x + radius * a1.cos(), center_y + radius * a1.sin()],
-                color,
-            ));
-            vertices.push(Self::new(
-                [center_x + radius * a2.cos(), center_y + radius * a2.sin()],
-                color,
-            ));
+        stroke_width: f32,
+        fill_color: [f32; 4],
+        stroke_color: [f32; 4],
+    ) -> Self {
+        Self {
+            position,
+            local_position,
+            half_size,
+            radius,
+            stroke_width,
+            fill_color,
+            stroke_color,
         }
-        vertices
     }
 }
 
@@ -201,6 +226,8 @@ pub struct GpuBackend {
     textured_pipeline: Option<wgpu::RenderPipeline>,
     /// Render pipeline for solid color rendering.
     solid_pipeline: Option<wgpu::RenderPipeline>,
+    /// Render pipeline for antialiased SDF shapes.
+    sdf_pipeline: Option<wgpu::RenderPipeline>,
     /// Uniform buffer for transform data.
     uniform_buffer: Option<wgpu::Buffer>,
     /// Uniform bind group.
@@ -218,6 +245,10 @@ pub struct GpuBackend {
     solid_vertex_buffer: Option<wgpu::Buffer>,
     /// FIX (v1.5.5): Current capacity of the solid vertex buffer in vertices.
     solid_vertex_capacity: u32,
+    /// Persistent vertex buffer for antialiased SDF shapes.
+    sdf_vertex_buffer: Option<wgpu::Buffer>,
+    /// Current capacity of the SDF vertex buffer in vertices.
+    sdf_vertex_capacity: u32,
     /// FIX (v1.5.5): Persistent vertex buffer for textured quads (images + video).
     /// Reused every frame to avoid per-primitive GPU buffer allocation.
     textured_vertex_buffer: Option<wgpu::Buffer>,
@@ -320,6 +351,7 @@ impl GpuBackend {
             surface_configs: HashMap::new(),
             textured_pipeline: None,
             solid_pipeline: None,
+            sdf_pipeline: None,
             uniform_buffer: None,
             uniform_bind_group: None,
             sampler: None,
@@ -329,6 +361,8 @@ impl GpuBackend {
             // FIX (v1.5.5): Persistent vertex buffers start empty; they grow on first use.
             solid_vertex_buffer: None,
             solid_vertex_capacity: 0,
+            sdf_vertex_buffer: None,
+            sdf_vertex_capacity: 0,
             textured_vertex_buffer: None,
             textured_vertex_capacity: 0,
         };
@@ -591,6 +625,67 @@ impl GpuBackend {
                 cache: None,
             });
         self.solid_pipeline = Some(solid_pipeline);
+
+        let sdf_vert_module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("SDF Shape Vertex Shader"),
+                source: wgpu::ShaderSource::Wgsl(shaders::SDF_VERTEX_SHADER.into()),
+            });
+        let sdf_frag_module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("SDF Shape Fragment Shader"),
+                source: wgpu::ShaderSource::Wgsl(shaders::SDF_FRAGMENT_SHADER.into()),
+            });
+        let sdf_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("SDF Shape Pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &sdf_vert_module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: SdfVertex::SIZE as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x2,
+                            1 => Float32x2,
+                            2 => Float32x2,
+                            3 => Float32,
+                            4 => Float32,
+                            5 => Float32x4,
+                            6 => Float32x4,
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &sdf_frag_module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        self.sdf_pipeline = Some(sdf_pipeline);
     }
 
     /// Register a texture with the GPU backend.
@@ -725,7 +820,8 @@ impl GpuBackend {
         surface: *mut std::ffi::c_void,
     ) -> Result<wgpu::Surface<'static>, String> {
         use raw_window_handle::{
-            DisplayHandle, RawDisplayHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
+            DisplayHandle, RawDisplayHandle, WaylandDisplayHandle, WaylandWindowHandle,
+            WindowHandle,
         };
         use std::ptr::NonNull;
 
@@ -811,13 +907,6 @@ impl GpuBackend {
         }
     }
 
-    /// Get a reference to the wgpu instance.
-    ///
-    /// Used for Slint wgpu-30 integration via `WGPUConfiguration::Manual`.
-    pub fn instance(&self) -> &wgpu::Instance {
-        &self.instance
-    }
-
     /// Get a reference to the wgpu device.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
@@ -843,6 +932,11 @@ impl GpuBackend {
         self.solid_pipeline.as_ref()
     }
 
+    /// Get the antialiased SDF-shape render pipeline.
+    pub fn sdf_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
+        self.sdf_pipeline.as_ref()
+    }
+
     /// Get the uniform buffer.
     pub fn uniform_buffer(&self) -> Option<&wgpu::Buffer> {
         self.uniform_buffer.as_ref()
@@ -861,7 +955,8 @@ impl GpuBackend {
     /// Update the uniform buffer with new transform data.
     pub fn update_uniforms(&mut self, uniforms: &UniformBufferObject) {
         if let Some(buf) = &self.uniform_buffer {
-            self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&[*uniforms]));
+            self.queue
+                .write_buffer(buf, 0, bytemuck::cast_slice(&[*uniforms]));
         }
     }
 
@@ -915,6 +1010,24 @@ impl GpuBackend {
         }
     }
 
+    /// Ensure the persistent SDF vertex buffer can hold `count` vertices.
+    pub fn ensure_sdf_vertex_buffer(&mut self, count: u32) {
+        if count == 0 {
+            return;
+        }
+        if self.sdf_vertex_capacity < count {
+            let capacity = count.max(256).min(count.saturating_mul(4)).max(count);
+            let size = (capacity as u64) * (std::mem::size_of::<SdfVertex>() as u64);
+            self.sdf_vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Persistent SDF Shape Vertex Buffer"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.sdf_vertex_capacity = capacity;
+        }
+    }
+
     /// FIX (v1.5.5): Ensure the textured vertex buffer exists with at least `count` vertices.
     /// Grows the buffer if current capacity is insufficient.
     pub fn ensure_textured_vertex_buffer(&mut self, count: u32) {
@@ -925,12 +1038,13 @@ impl GpuBackend {
             // Grow buffer: at least 256 vertices, up to 4× requested, capped at 65536
             let capacity = (count.max(256).min(count * 4)).min(65536);
             let size = (capacity as u64) * (std::mem::size_of::<TexturedVertex>() as u64);
-            self.textured_vertex_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Persistent Textured Vertex Buffer"),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.textured_vertex_buffer =
+                Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Persistent Textured Vertex Buffer"),
+                    size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
             self.textured_vertex_capacity = capacity;
         }
     }
@@ -938,6 +1052,11 @@ impl GpuBackend {
     /// FIX (v1.5.5): Get the persistent solid vertex buffer.
     pub fn solid_vertex_buffer(&self) -> Option<&wgpu::Buffer> {
         self.solid_vertex_buffer.as_ref()
+    }
+
+    /// Get the persistent SDF shape vertex buffer.
+    pub fn sdf_vertex_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.sdf_vertex_buffer.as_ref()
     }
 
     /// FIX (v1.5.5): Get the persistent textured vertex buffer.
@@ -1049,7 +1168,7 @@ impl GpuBackend {
     ) -> Result<(wgpu::Texture, DmabufExportInfo), String> {
         let fourcc = wgpu_dmabuf::format::Fourcc::Argb8888;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        
+
         let modifiers = wgpu_dmabuf::modifiers::shareable(&self.adapter, fourcc, usage)
             .map_err(|e| format!("Failed to get shareable modifiers: {}", e))?;
         if modifiers.is_empty() {
@@ -1078,10 +1197,9 @@ impl GpuBackend {
                 .planes
                 .iter()
                 .map(|p| {
-                    let fd = p
-                        .fd
-                        .try_clone()
-                        .map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?;
+                    let fd =
+                        p.fd.try_clone()
+                            .map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?;
                     Ok(DmabufPlane {
                         fd,
                         offset: p.offset,
@@ -1322,9 +1440,8 @@ mod tests {
     }
 
     #[test]
-    fn test_solid_vertex_circle() {
-        let vertices = SolidVertex::circle(0.0, 0.0, 50.0, 32, [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(vertices.len(), 32 * 3);
+    fn test_sdf_vertex_layout_size() {
+        assert_eq!(SdfVertex::SIZE, 64);
     }
 
     #[test]

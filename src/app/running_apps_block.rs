@@ -32,7 +32,7 @@ const EXPANDED_COLUMNS: usize = 4;
 const GRID_ROWS: usize = 2;
 const GRID_CAPACITY: usize = RUNNING_APP_GRID_CAPACITY;
 const COLLAPSED_APP_CAPACITY: usize = 3;
-const ICON_SIZE: f32 = crate::app::side_bars::TRAY_ICON_SIZE as f32;
+const ICON_SIZE: f32 = 20.0;
 const GRID_PADDING: f32 = 4.0;
 const GRID_CELL_SIZE: f64 = 28.0;
 const DRAG_THRESHOLD_SQUARED: f64 = 36.0;
@@ -192,6 +192,12 @@ fn app_slot_position(slot: usize, expanded: bool) -> Option<(f32, f32)> {
         grid_content_offset(expanded) as f32 + GRID_PADDING + column as f32 * GRID_CELL_SIZE as f32,
         GRID_PADDING + row as f32 * GRID_CELL_SIZE as f32,
     ))
+}
+
+fn app_icon_position(slot: usize, expanded: bool) -> Option<(f32, f32)> {
+    let (x, y) = app_slot_position(slot, expanded)?;
+    let inset = (GRID_CELL_SIZE as f32 - ICON_SIZE) / 2.0;
+    Some((x + inset, y + inset))
 }
 
 fn expand_control_position(expanded: bool) -> (f32, f32) {
@@ -664,7 +670,7 @@ fn append_grid_item_icon(
     alpha: f32,
     refresh_cache: bool,
 ) {
-    let Some((x, y)) = app_slot_position(slot, expanded) else {
+    let Some((x, y)) = app_icon_position(slot, expanded) else {
         return;
     };
     let Some(icon) = grid_item_icon(item_key, background_apps) else {
@@ -834,7 +840,7 @@ pub fn draw_running_apps_block(
     }
     if let Some((source, target)) = drag_visual {
         let target = target.unwrap_or(source);
-        if let Some((x, y)) = app_slot_position(target, expanded) {
+        if let Some((x, y)) = app_icon_position(target, expanded) {
             commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(x - 2.0, y - 2.0, ICON_SIZE + 4.0, ICON_SIZE + 4.0),
                 color: wgpu_api::Color::rgba(0.35, 0.75, 0.45, alpha * 0.45),
@@ -939,12 +945,12 @@ pub fn draw_running_apps_block(
 #[cfg(test)]
 mod tests {
     use super::{
-        BLOCK_HEIGHT, BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY,
-        GRID_CELL_SIZE, GRID_PADDING, GridDisplayState, GridTarget, ICON_SIZE, SURFACE_WIDTH,
-        app_slot_position, append_grid_border, background_grid_item_keys, dock_surface_origin,
-        expand_control_position, expand_toggle_label, grid_columns, grid_display_state,
-        grid_surface_margins, grid_surface_origin, grid_target_at, move_grid_item,
-        reconcile_grid_slots,
+        app_icon_position, app_slot_position, append_grid_border, background_grid_item_keys,
+        dock_surface_origin, expand_control_position, expand_toggle_label, grid_columns,
+        grid_display_state, grid_surface_margins, grid_surface_origin, grid_target_at,
+        move_grid_item, reconcile_grid_slots, GridDisplayState, GridTarget, BLOCK_HEIGHT,
+        BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY, GRID_CELL_SIZE,
+        GRID_PADDING, ICON_SIZE, SURFACE_WIDTH,
     };
     use crate::config::{DockAnchor, DockConfig};
     use crate::models::BackgroundApp;
@@ -1101,10 +1107,21 @@ mod tests {
     }
 
     #[test]
-    fn background_icons_match_the_system_tray_size_without_overlapping_cells() {
-        assert_eq!(ICON_SIZE, crate::app::side_bars::TRAY_ICON_SIZE as f32);
-        assert_eq!(ICON_SIZE, 24.0);
+    fn background_icons_are_visually_smaller_than_system_tray_icons() {
+        assert_eq!(ICON_SIZE, 20.0);
+        assert!(ICON_SIZE < crate::app::side_bars::TRAY_ICON_SIZE as f32);
         assert!(GRID_CELL_SIZE >= ICON_SIZE as f64);
+        for expanded in [false, true] {
+            for slot in 0..GRID_CAPACITY {
+                let Some((cell_x, cell_y)) = app_slot_position(slot, expanded) else {
+                    continue;
+                };
+                let (icon_x, icon_y) = app_icon_position(slot, expanded).unwrap();
+                let centered_inset = (GRID_CELL_SIZE as f32 - ICON_SIZE) / 2.0;
+                assert_eq!(icon_x, cell_x + centered_inset);
+                assert_eq!(icon_y, cell_y + centered_inset);
+            }
+        }
         assert_eq!(
             BLOCK_WIDTH as f64,
             2.0 * GRID_CELL_SIZE + 2.0 * GRID_PADDING as f64

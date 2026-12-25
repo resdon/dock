@@ -24,12 +24,12 @@ use crate::types::{DockInstance, PopupSurface};
 
 use super::draw::DrawFrameData;
 
-/// Popup width matching the bluetooth-widget Slint design.
+/// Width of the Bluetooth popup in logical pixels.
 pub const BLUETOOTH_POPUP_WIDTH: i32 = 402;
-/// Popup height matching the bluetooth-widget Slint design.
+/// Height of the Bluetooth popup in logical pixels.
 pub const BLUETOOTH_POPUP_HEIGHT: i32 = 318;
 
-// ===== Hit-test constants (unchanged from Slint layout) =====
+// ===== Hit-test constants for the popup layout =====
 
 /// Minimize button in the header (top-right corner).
 pub const HEADER_MINIMIZE_X: i32 = 358;

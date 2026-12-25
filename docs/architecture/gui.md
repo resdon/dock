@@ -138,7 +138,10 @@ Generic windows default to a 12-logical-pixel rounded background and outline.
 smaller window dimension during rendering. If a custom background texture is
 used, the host should provide matching transparent rounded corners; child
 content is not masked to the rounded contour, so keep it inset from the corner
-area where it could otherwise draw over the rounded frame.
+area where it could otherwise draw over the rounded frame. A section background
+whose bounds exactly match the root window inherits its corner radius, preventing
+the full-panel section fill from covering the rounded window background with
+square corners; smaller sections keep their normal rectangular backgrounds.
 
 Tables default to 1-logical-pixel continuous borders around the viewport,
 headers, rows, and cells. `TableBorders` can select dashed, continuous, or no
@@ -212,12 +215,12 @@ and is not currently used to create Dock's existing popup surfaces automatically
 `src/bin/volume_widget.rs` is a separate executable (`volume-widget`) that uses
 the generic GUI models and renderer without starting Dock's `AppState`. Run it
 with `cargo run --bin volume-widget`; the installed package also provides a
-`Mounted Drives` desktop entry. It creates a 280×360 logical-pixel
+`Mounted Drives` desktop entry. It creates a 420×360 logical-pixel
 `wlr-layer-shell` surface. A direct launch defaults to the top-right of the first
 discovered output; a dock launch positions it beside the clicked status strip on
 that output. The panel is non-exclusive and occupies its own top layer. Its rows keep
 the 50%-larger vertical spacing from the 240×240 design, while horizontal content
-scales to fit the 280-pixel width. The five visible rows remain available through
+scales to fit the 420-pixel width. The five visible rows remain available through
 the existing scrollbar and wheel controls.
 
 `services::mounted_volumes` scans Linux mountinfo and queries eligible local
@@ -225,26 +228,36 @@ block, optical, and supported remote filesystems with `statvfs` every second by
 default. Kernel pseudo-filesystems are filtered out. Storage I/O stays on a
 worker thread; changed snapshots signal the Wayland event loop through a bounded
 channel and eventfd. The header's refresh control wakes that worker for an
-immediate scan; the close control exits the standalone widget. Each row shows a
+immediate scan; the close control exits the standalone widget. Network, Keyboard,
+Audio Mixer, and Bluetooth use a matching top-right red close square; it closes
+only when the pointer is released inside the control. Each row shows a
 36-pixel icon, the volume title followed by
 `|` and its mount path (for example, `System drive | /`), used/total/free
-capacity, and a normalized usage bar. Long titles are clipped to the row's
-available label width after shortening to 32 characters. The panel background
-uses an 18-logical-pixel rounded corner radius with transparent pixels outside
+capacity, and a normalized usage bar. The 420×360 logical-pixel panel gives
+drive labels a wider text column and retains up to 64 characters of each title.
+The panel background uses an 18-logical-pixel rounded corner radius with transparent pixels outside
 its silhouette. When more than five volumes are mounted, a vertical scrollbar
 appears; its thumb can be dragged, and the wheel remains available for scrolling.
-Usage bars are about 215.8 logical pixels wide, with 10 pixels between each
+Usage bars are about 323.8 logical pixels wide, with 10 pixels between each
 thumbnail and its title, capacity text, and usage bar. The system mount remains first;
 remaining rows are grouped as local disks, removable drives, optical media, then
 remote/cloud mounts, with names sorted alphabetically within each group.
 Double-clicking a visible volume row opens its mount point with the user's default
 file manager through `xdg-open`; a single click does not launch anything. Capacity
 is best-effort: inaccessible or zero-sized mounts have no meter value.
+Mounted-volume text uses the bundled `Final Draft` font and the shared widget
+palette: the heading and volume names are light blue, capacity/usage text and
+meters are green, empty/scanning states are yellow, and unavailable capacity or
+scan errors are red. The row layout and controls are unchanged. Shared typography
+and semantic color tokens are maintained in `src/bin/shared/widget_style.rs` for
+reuse by standalone widgets.
 
-The widget reads its settings from the shared `~/.config/dock/config.json` under
-`mounted_volumes_widget`. Existing config files receive defaults automatically.
-Button visibility, square size (16–40 logical pixels), spacing, normal/hover
-colors, and automatic refresh interval (250–60,000 milliseconds) are configurable:
+The widget reads button and scan settings from `mounted_volumes_widget` in
+`~/.config/dock/config.json` unless a dedicated
+`~/.config/dock/widgets/volume-widget.json` file exists; the dedicated file takes
+precedence. Existing main config files receive defaults automatically. Button
+visibility, square size (16–40 logical pixels), spacing, normal/hover colors, and
+automatic refresh interval (250–60,000 milliseconds) are configurable:
 
 ```json
 {
@@ -266,11 +279,22 @@ release. GPU resources are created only through the renderer API. This widget
 requires a Wayland compositor with `wlr-layer-shell` and DMA-BUF support; it does
 not perform mount, unmount, or filesystem operations.
 
+## Standalone Audio Mixer Widget
+
+`src/bin/audio_widget.rs` builds the `audio-widget` panel. Application-stream rows
+resolve the stream's application name through Dock's existing desktop/icon
+resolver and load the matching icon as a renderer-owned texture; the bundled
+`audio-card.svg` remains the fallback when no app icon is found. Rows reserve a
+left icon column before their labels. PipeWire channel-route nodes such as
+`output_FL > …` and portal capture nodes named
+`xdg-desktop-portal-wlr:capture_*` are plumbing rather than application playback
+streams and are omitted from the application mixer list.
+
 ## Standalone System Monitor Widget
 
 `src/bin/monitor_widget.rs` builds the independent `monitor-widget` executable;
 run it with `cargo run --bin monitor-widget`. It does not initialize Dock's
-application state. The non-exclusive 360×310 logical-pixel layer surface renders
+application state. The non-exclusive 440×284 logical-pixel layer surface renders
 the shared GUI `Table` through its own renderer. A direct launch defaults to the
 top-right of the first output; a dock launch positions it beside the clicked
 status strip on that output. Its six columns show application name, CPU, PSS,
@@ -280,6 +304,8 @@ application in the latest snapshot, excluding the monitor process itself. It
 lists only applications with visible installed XDG desktop entries; a process matching a
 desktop entry's executable or Flatpak ID identifies the app, and descendant
 helpers are aggregated into that app instead of displayed as separate rows.
+The monitor widget excludes its own process and descendants from application
+attribution so its monitoring helpers cannot inflate or invalidate an app row.
 Processes without a recognized app ancestor may also join an app when they share
 an unambiguous app-specific systemd unit: `app-*` or `snap.*` scopes and dedicated
 `.service` units are accepted. Broad login/session scopes and `/proc/<pid>/comm`
@@ -290,20 +316,22 @@ Linux proportional set size (PSS) from `/proc/<pid>/smaps_rollup`, so pages shar
 with helper processes or other applications are apportioned rather than counted
 in full for every process. Linux task IDs are filtered using both sysinfo thread
 metadata and `/proc/<pid>/status` `Tgid`, so each address space contributes once.
-It never falls back to RSS: if any member process in
-an app row has no readable PSS value, that row displays `N/A` rather than a
-misleading partial total. An aggregate greater than host `MemTotal` is also
+It never falls back to RSS: if any still-running member process in an app row has
+no readable PSS value, that row displays `N/A` rather than a misleading partial
+total. Processes that exit or become zombies between enumeration and PSS sampling
+are omitted from that snapshot. An aggregate greater than host `MemTotal` is also
 invalid and displays `N/A`. Set `DOCK_MONITOR_DEBUG=1` when launching the widget
 to log each attributed process PID, app ID, PSS bytes, inaccessible/malformed
 `smaps_rollup` reads, and any impossible app total for diagnosis. The host RAM footer remains
 `MemTotal - MemAvailable` from `/proc/meminfo`. The title
 shows the number of listed apps. The table starts RAM-descending; each sortable
 header toggles its own sort direction, and requested sorts are applied after a
-one-second debounce. Its 360×310 layout uses 28-pixel rows and shows five
-complete rows; long app lists can be scrolled with the wheel or the draggable
-vertical scrollbar. The three-row host summary footer uses compact
-`|`-separated metric labels in a 3×3 table with 18-pixel rows and 10-pixel text;
-it has no row or column separators. App icons from the XDG icon resolver appear
+one-second debounce. Its 440×284 layout uses a wider 150-pixel application-name
+column, 28-pixel rows, and shows five
+complete rows with no empty placeholder row; long app lists can be scrolled with
+the wheel or the draggable vertical scrollbar. The three-row host summary footer
+uses compact `|`-separated labels in a 3×3 table, with 18-pixel rows and 10-pixel
+text; it has no row or column separators. App icons from the XDG icon resolver appear
 to the left of names with a five-pixel text gap; only visible-row icons are
 uploaded, and off-screen icon textures are released when the table scrolls. The process table has a continuous
 1-logical-pixel perimeter and horizontal separators between its header and rows
@@ -317,6 +345,9 @@ top-right close button has no text glyph and remains clickable. Only visible
 application rows and their Kill buttons are included in each render model,
 keeping command-buffer size bounded even when the host has many processes. The
 close button exits the executable.
+The monitor follows the shared standalone-widget style template in
+`src/bin/shared/widget_style.rs`: it uses the bundled `Final Draft` font, light
+blue title/table headings, red Kill heading, and yellow unavailable values.
 
 `services::system_monitor` samples process CPU/RAM using `sysinfo`, process disk
 I/O from `/proc/<pid>/io`, and host CPU, memory, disk, and network counters from

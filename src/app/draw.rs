@@ -143,7 +143,7 @@ impl AppState {
             );
             // audio_popup::draw_audio_popup(...);
             // Bluetooth popup — the BT icon on the dashed block opens a subsurface popup.
-            // FIX (v1.5.5): Ported from Slint to wgpu GPU rendering.
+            // Render the Bluetooth popup through the wgpu GPU path.
             bluetooth_popup::draw_bluetooth_popup(
                 dock_instance,
                 qh,

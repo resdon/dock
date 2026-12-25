@@ -89,10 +89,11 @@ install: build
 	fi
 	
 	@echo "Installing assets to $(FINAL_DATADIR)..."
-	mkdir -p $(FINAL_DATADIR)/24
+	mkdir -p $(FINAL_DATADIR)/fonts $(FINAL_DATADIR)/svg $(FINAL_DATADIR)/widgets
 	install -m 755 scripts/launcher.sh $(FINAL_DATADIR)/launcher.sh
-	install -m 644 assets/font.ttf $(FINAL_DATADIR)/font.ttf
-	cp -r assets/24/* $(FINAL_DATADIR)/24/
+	cp -r assets/fonts/. $(FINAL_DATADIR)/fonts/
+	cp -r assets/svg/. $(FINAL_DATADIR)/svg/
+	cp -r config/widgets/. $(FINAL_DATADIR)/widgets/
 
 	@echo "Indexing icon paths..."
 	bash ./scripts/list_icons.sh $(FINAL_DATADIR)/icon_list.txt
@@ -102,7 +103,7 @@ install: build
 dist: build
 	@echo "Creating release archive..."
 	rm -rf dock-linux-amd64 dock-linux-amd64.tar.gz
-	mkdir -p dock-linux-amd64/assets/24 dock-linux-amd64/scripts
+	mkdir -p dock-linux-amd64/assets/fonts dock-linux-amd64/assets/svg dock-linux-amd64/scripts dock-linux-amd64/config/widgets
 	cp target/release/$(BINARY_NAME) dock-linux-amd64/
 	cp target/release/volume-widget dock-linux-amd64/
 	cp volume-widget.desktop dock-linux-amd64/
@@ -117,8 +118,9 @@ dist: build
 	cp target/release/bluetooth-widget dock-linux-amd64/
 	cp bluetooth-widget.desktop dock-linux-amd64/
 	cp Makefile dock-linux-amd64/
-	cp assets/font.ttf dock-linux-amd64/assets/
-	cp assets/24/*.svg dock-linux-amd64/assets/24/
+	cp -r assets/fonts/. dock-linux-amd64/assets/fonts/
+	cp -r assets/svg/. dock-linux-amd64/assets/svg/
+	cp -r config/widgets/. dock-linux-amd64/config/widgets/
 	cp scripts/launcher.sh dock-linux-amd64/scripts/
 	cp scripts/list_icons.sh dock-linux-amd64/scripts/
 	chmod +x dock-linux-amd64/scripts/*.sh

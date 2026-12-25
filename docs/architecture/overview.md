@@ -55,7 +55,7 @@ widget is selected.
 │                                                                 │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌────────────────┐ │
 │  │  Dock    │  │ Widgets  │  │ Popups   │  │ System Bar     │ │
-│  │  State   │  │  (Slint) │  │  (Wayland│  │  (audio, BT,  │ │
+│  │  State   │  │  (Rust)  │  │  (Wayland│  │  (audio, BT,  │ │
 │  │          │  │          │  │  / visual)│  │  network)      │ │
 │  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────────┬───────┘ │
 │       │              │              │                 │         │

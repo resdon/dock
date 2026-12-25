@@ -324,8 +324,7 @@ impl ResolutionTrace {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplicationIdentity {
     pub identifier: String,
     pub name: String,
@@ -338,9 +337,7 @@ pub struct ApplicationIdentity {
     pub category: Option<String>,
 }
 
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaunchContext {
     pub launch_interface: Option<String>,
     pub command: Option<String>,
@@ -350,15 +347,12 @@ pub struct LaunchContext {
     pub working_directory: Option<PathBuf>,
 }
 
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InstallationContext {
     pub install_root: Option<PathBuf>,
     pub desktop_file: Option<PathBuf>,
     pub desktop_actions: Vec<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplicationCapabilities {
@@ -391,8 +385,7 @@ impl Default for ApplicationCapabilities {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum ApplicationPriority {
     Background,
     #[default]
@@ -401,7 +394,6 @@ pub enum ApplicationPriority {
     Foreground,
     System,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ApplicationStatus {
@@ -416,8 +408,7 @@ pub struct ApplicationStatus {
     pub attention: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum ProcessPriority {
     Background,
     #[default]
@@ -426,7 +417,6 @@ pub enum ProcessPriority {
     Foreground,
     System,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProcessStatus {
@@ -442,8 +432,7 @@ pub struct ProcessStatus {
     pub exited: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum WindowPriority {
     Background,
     #[default]
@@ -454,9 +443,7 @@ pub enum WindowPriority {
     SystemTray,
 }
 
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum WindowLayer {
     Background,
     #[default]
@@ -465,7 +452,6 @@ pub enum WindowLayer {
     Overlay,
     SystemTray,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WindowStatus {

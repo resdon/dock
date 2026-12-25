@@ -29,13 +29,6 @@
 | **pipewire-sys** | `0.10.1` | Low-level PipeWire FFI |
 | **libspa-sys** | `0.10.1` | SPA (Simple Plugin API) FFI for audio/video processing |
 
-### Core — UI & Widget System
-
-| Library | Version | Purpose |
-|---------|---------|---------|
-| **slint** | `1.18.1` | Dock icon/widget rendering via Slint UI framework |
-| **slint-build** | `1.18.1` | Build-time Slint compiler (build dependency) |
-
 ### Physics Engine
 
 | Library | Version | Purpose |
@@ -128,7 +121,6 @@
 | **wgpu + wgpu-dmabuf** | wgpu-dmabuf 0.1 depends on wgpu 30.0.1 |
 | **rapier2d + nalgebra** | **Removed** per ADR 005 — analytical springs are sufficient |
 | **resvg + usvg** | resvg 0.47.0 and usvg 0.48.1 — do not upgrade independently |
-| **slint + slint-build** | Must be on the same version (1.18.1) |
 | **pipewire + pipewire-sys + libspa-sys** | Must be on the same version (0.10.1) |
 | **zbus** | Version 6.0 — `zvariant` is merged; no separate dependency needed |
 
@@ -162,7 +154,7 @@
 
 | Crate | Dependencies | Dev Dependencies |
 |-------|-------------|-----------------|
-| **dock** (root) | ~42 | 1 (slint-build) |
+| **dock** (root) | ~42 | — |
 | **wgpu-api** | ~14 | 2 (tokio, criterion) |
 | **Total unique** | ~50 | — |
 

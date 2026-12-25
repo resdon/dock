@@ -13,7 +13,7 @@ Dock is a hardware-accelerated desktop dock/application launcher for Linux (Wayl
 | **wgpu** | GPU rendering, compute and render pipelines |
 | **Wayland** | Window management, compositor integration, input |
 | **PipeWire** | Screen/window capture, video streams, DMA-BUF |
-| **Slint** | Dock icons and UI widget rendering |
+| **Rust widgets** | Dock icons, controls, and UI widget behavior |
 | **FemtoVG** | **Removed** — replaced by wgpu-api custom renderer |
 | **Rapier2D** | Rigid-body physics (collision detection, joints) |
 
@@ -35,7 +35,7 @@ Dock is a hardware-accelerated desktop dock/application launcher for Linux (Wayl
 | **System map** | `docs/architecture/SYSTEM_MAP.md` |
 | **Architecture docs** | `docs/architecture/` (14 files) |
 | **Reference library** | `docs/reference/` (11 files covering ~50 libraries) |
-| **ADRs** | `docs/decisions/` (4 architectural decision records) |
+| **ADRs** | `docs/decisions/` (6 architectural decision records) |
 | **Contracts** | `docs/contracts/` (3 subsystem boundary contracts) |
 | **Diagrams** | `docs/diagrams/rendering.mmd` (8 Mermaid diagrams) |
 | **Per-subsystem rules** | `wgpu-api/src/<subsystem>/AGENTS.md` |
@@ -49,7 +49,7 @@ The `docs/reference/` directory contains detailed documentation for all major de
 | GPU Rendering | `gpu-rendering.md` | wgpu 30, Vulkan, wgpu-dmabuf |
 | Wayland | `wayland.md` | wayland-client 0.31, wayland-protocols 0.32, smithay 0.20 |
 | PipeWire | `pipewire.md` | pipewire 0.10, pipewire-sys, libspa-sys |
-| UI & Widgets | `slint.md` | slint 1.18, slint-build |
+| UI & Widgets | `../architecture/gui.md` | Rust GUI models and widgets |
 | Image & SVG | `image-svg.md` | image 0.25, resvg 0.47, usvg 0.48, tiny-skia |
 | Text & Fonts | `text-fonts.md` | cosmic-text 0.18, fontdb, swash, fontdue |
 | Physics & Math | `physics.md` | rapier2d 0.36, nalgebra 0.35, glam 0.29, bytemuck |
@@ -175,7 +175,7 @@ pub fn function_name(...) { ... }
 
 The protocol includes three mandatory testing gates:
 1. **Gate 1: Build correctness** — Formatting, compilation, Clippy, unit tests, dependency checks
-2. **Gate 2: Runtime correctness** — Real Wayland session, Vulkan rendering, Slint widgets, visual regression, stress testing
+2. **Gate 2: Runtime correctness** — Real Wayland session, Vulkan rendering, dock and popup widgets, visual regression, stress testing
 3. **Gate 3: Performance acceptance** — CPU, RAM, VRAM, frame times measured against the previous Git checkpoint
 
 ## Error Handling Policy
@@ -318,9 +318,9 @@ Linux integration, event handling, capture, DMA-BUF and zero-copy transfers.
 - **Reference**: `docs/reference/wayland.md`, `docs/reference/pipewire.md`
 - **Architecture**: `docs/architecture/wayland.md`, `docs/architecture/pipewire.md`
 
-### 3. Slint + wgpu-api
-Widget architecture, rendering integration, text and GPU rendering.
-- **Reference**: `docs/reference/slint.md`, `docs/reference/gpu-rendering.md`
+### 3. Rust widgets + wgpu-api
+Widget state, rendering integration, text and GPU presentation.
+- **Architecture**: `docs/architecture/gui.md`, `docs/architecture/renderer.md`
 
 ### 4. cosmic-text + resvg
 Correct text, fonts, SVG and image rendering.

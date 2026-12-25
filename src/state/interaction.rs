@@ -270,8 +270,8 @@ impl AppState {
                 "result received app_id={app_id} size={}",
                 result.size
             ));
-            // FIX (v1.5.5): Store icon as Arc<[u8]> so the cache shares the
-            // underlying data with Slint and GPU rendering paths instead of copying.
+            // Store icon pixels as Arc<[u8]> so rendering consumers can share
+            // the cached data instead of copying it.
             self.icon_cache.insert(
                 app_id.clone(),
                 (Arc::from(result.rgba.as_slice()), result.size),

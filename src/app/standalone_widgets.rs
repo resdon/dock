@@ -1,6 +1,6 @@
 //! Launch and lifecycle management for the compact status widgets.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -11,7 +11,7 @@ use crate::config::{DockAnchor, DockConfig};
 pub enum StandaloneWidget {
     /// Network link and throughput panel.
     Network,
-    /// Read-only keyboard layout status panel.
+    /// Keyboard layout status and selection panel.
     Keyboard,
     /// Process and system resource monitor.
     Monitor,
@@ -37,14 +37,28 @@ impl StandaloneWidget {
     }
 
     fn panel_dimensions(self) -> (i32, i32) {
-        match self {
-            Self::Network => (360, 252),
-            Self::Keyboard => (320, 154),
-            Self::Monitor => (360, 310),
-            Self::MountedVolumes => (280, 360),
+        let defaults = match self {
+            Self::Network => (163, 192),
+            Self::Keyboard => (148, 104),
+            Self::Monitor => (440, 284),
+            Self::MountedVolumes => (420, 360),
             Self::AudioMixer => (380, 384),
             Self::Bluetooth => (380, 360),
-        }
+        };
+        let settings = crate::widget_config::load_widget_settings(self.executable_name());
+        let custom_dimensions = matches!(self, Self::Network);
+        (
+            if custom_dimensions {
+                settings.panel_width.unwrap_or(defaults.0 as u32)
+            } else {
+                defaults.0 as u32
+            } as i32,
+            if custom_dimensions {
+                settings.panel_height.unwrap_or(defaults.1 as u32)
+            } else {
+                defaults.1 as u32
+            } as i32,
+        )
     }
 }
 
@@ -143,21 +157,59 @@ impl StandaloneWidgetProcesses {
         position: (i32, i32),
         output_name: Option<&str>,
     ) -> io::Result<WidgetToggle> {
+        self.toggle_with_keyboard_state(widget, position, output_name, &[], None)
+    }
+
+    /// Toggles a standalone widget and supplies the current XKB layouts to the
+    /// keyboard panel. Subsequent active-layout changes are streamed over the
+    /// keyboard panel's standard input.
+    pub fn toggle_with_keyboard_state(
+        &mut self,
+        widget: StandaloneWidget,
+        position: (i32, i32),
+        output_name: Option<&str>,
+        layouts: &[String],
+        selected_layout: Option<&str>,
+    ) -> io::Result<WidgetToggle> {
         let executable = sibling_executable(widget.executable_name())
             .unwrap_or_else(|| PathBuf::from(widget.executable_name()));
         let mut command = Command::new(executable);
         command
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .env("DOCK_WIDGET_X", position.0.to_string())
             .env("DOCK_WIDGET_Y", position.1.to_string());
+        if widget == StandaloneWidget::Keyboard {
+            command
+                .stdin(Stdio::piped())
+                .env("DOCK_KEYBOARD_LAYOUTS", layouts.join(","))
+                .env("DOCK_KEYBOARD_PARENT_UPDATES", "1");
+            if let Some(selected_layout) = selected_layout {
+                command.env("DOCK_KEYBOARD_SELECTED_LAYOUT", selected_layout);
+            } else {
+                command.env_remove("DOCK_KEYBOARD_SELECTED_LAYOUT");
+            }
+        } else {
+            command.stdin(Stdio::null());
+        }
         if let Some(output_name) = output_name {
             command.env("DOCK_WIDGET_OUTPUT_NAME", output_name);
         } else {
             command.env_remove("DOCK_WIDGET_OUTPUT_NAME");
         }
         self.toggle_with(widget, || command.spawn())
+    }
+
+    /// Sends the latest active layout to a running panel launched from Dock.
+    pub fn update_keyboard_layout(&mut self, layout: &str) -> io::Result<()> {
+        let Some((StandaloneWidget::Keyboard, child)) = self.active.as_mut() else {
+            return Ok(());
+        };
+        if let Some(stdin) = child.stdin.as_mut() {
+            writeln!(stdin, "{layout}")?;
+            stdin.flush()?;
+        }
+        Ok(())
     }
 
     fn toggle_with(
@@ -212,7 +264,7 @@ fn sibling_executable(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::{popup_position, StandaloneWidget, StandaloneWidgetProcesses, WidgetToggle};
     use crate::config::{DockAnchor, DockConfig};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn icons_resolve_to_their_standalone_widget_binaries() {
@@ -289,6 +341,28 @@ mod tests {
     }
 
     #[test]
+    fn active_keyboard_layout_is_forwarded_to_the_keyboard_child() {
+        let mut processes = StandaloneWidgetProcesses::default();
+        assert_eq!(
+            processes
+                .toggle_with(StandaloneWidget::Keyboard, || {
+                    Command::new("sh")
+                        .args(["-c", "IFS= read -r layout && [ \"$layout\" = RU ]"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                })
+                .unwrap(),
+            WidgetToggle::Opened
+        );
+
+        processes.update_keyboard_layout("RU").unwrap();
+        let (_, mut child) = processes.active.take().unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
     fn panels_open_inward_from_the_tray_for_each_dock_anchor() {
         let mut config = DockConfig::default();
         config.margin = 10;
@@ -299,25 +373,39 @@ mod tests {
         config.anchor = DockAnchor::Bottom;
         assert_eq!(
             popup_position(StandaloneWidget::Network, &config, (72, 48), (1920, 1080)),
-            (698, 758)
+            (797, 818)
         );
 
         config.anchor = DockAnchor::Top;
         assert_eq!(
             popup_position(StandaloneWidget::Network, &config, (72, 48), (1920, 1080)),
-            (698, 70)
+            (797, 70)
         );
 
         config.anchor = DockAnchor::Left;
         assert_eq!(
             popup_position(StandaloneWidget::Network, &config, (72, 48), (1920, 1080)),
-            (98, 414)
+            (98, 444)
         );
 
         config.anchor = DockAnchor::Right;
         assert_eq!(
             popup_position(StandaloneWidget::Network, &config, (72, 48), (1920, 1080)),
-            (1462, 414)
+            (1659, 444)
+        );
+    }
+
+    #[test]
+    fn keyboard_panel_uses_compact_dimensions_for_tray_alignment() {
+        let mut config = DockConfig::default();
+        config.margin = 10;
+        config.dashed_block_gap_from_dock = 4;
+        config.dashed_block_width = 84;
+        config.dashed_block_height = 56;
+
+        assert_eq!(
+            popup_position(StandaloneWidget::Keyboard, &config, (72, 48), (1920, 1080),),
+            (804, 906)
         );
     }
 
@@ -337,7 +425,7 @@ mod tests {
                 (72, 48),
                 (1920, 1080),
             ),
-            (738, 650)
+            (668, 650)
         );
 
         config.anchor = DockAnchor::Top;
@@ -348,7 +436,7 @@ mod tests {
                 (72, 48),
                 (1920, 1080),
             ),
-            (738, 70)
+            (668, 70)
         );
 
         config.anchor = DockAnchor::Left;
@@ -370,7 +458,40 @@ mod tests {
                 (72, 48),
                 (1920, 1080),
             ),
-            (1542, 360)
+            (1402, 360)
+        );
+    }
+
+    #[test]
+    fn monitor_panel_uses_wide_tray_relative_position_for_each_anchor() {
+        let mut config = DockConfig::default();
+        config.margin = 10;
+        config.dashed_block_gap_from_dock = 4;
+        config.dashed_block_width = 84;
+        config.dashed_block_height = 56;
+
+        config.anchor = DockAnchor::Bottom;
+        assert_eq!(
+            popup_position(StandaloneWidget::Monitor, &config, (72, 48), (1920, 1080)),
+            (658, 726)
+        );
+
+        config.anchor = DockAnchor::Top;
+        assert_eq!(
+            popup_position(StandaloneWidget::Monitor, &config, (72, 48), (1920, 1080)),
+            (658, 70)
+        );
+
+        config.anchor = DockAnchor::Left;
+        assert_eq!(
+            popup_position(StandaloneWidget::Monitor, &config, (72, 48), (1920, 1080)),
+            (98, 398)
+        );
+
+        config.anchor = DockAnchor::Right;
+        assert_eq!(
+            popup_position(StandaloneWidget::Monitor, &config, (72, 48), (1920, 1080)),
+            (1382, 398)
         );
     }
 

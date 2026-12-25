@@ -1,6 +1,6 @@
 //! System bar monitor.
 //!
-//! Samples keyboard layout, network rates, and clock for the bottom status bar.
+//! Samples keyboard layout, network type and rates, and clock for the bottom status bar.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -39,6 +39,7 @@ pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
                 },
                 download_rate: "0B/s".to_string(),
                 upload_rate: "0B/s".to_string(),
+                network_is_wireless: crate::app::network::active_interface_is_wireless(),
                 date: initial_date,
                 time: initial_time,
             };
@@ -94,6 +95,7 @@ pub fn spawn_system_bar_monitor(tx: Sender<SystemBarSnapshot>) {
                     },
                     download_rate: format_rate((download as f64 / elapsed) as u64),
                     upload_rate: format_rate((upload as f64 / elapsed) as u64),
+                    network_is_wireless: crate::app::network::active_interface_is_wireless(),
                     date,
                     time,
                 };
@@ -278,7 +280,7 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn normalize_layout_label(label: &str) -> Option<String> {
+pub(crate) fn normalize_layout_label(label: &str) -> Option<String> {
     let label = label.trim();
     if label.is_empty() {
         return None;
@@ -392,6 +394,16 @@ fn format_tm(local: &libc::tm, format: &'static [u8]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn format_clock_time(local: &libc::tm) -> String {
+    let hour = local.tm_hour.rem_euclid(24);
+    let hour_12 = match hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let meridiem = if hour < 12 { "AM" } else { "PM" };
+    format!("{hour_12:02}:{:02} {meridiem}", local.tm_min)
+}
+
 /// Get the current local date and time as formatted strings.
 ///
 /// # Safety
@@ -405,7 +417,7 @@ fn local_date_and_time() -> (String, String) {
     if unsafe { libc::localtime_r(&now, &mut local) }.is_null() {
         return (String::new(), String::new());
     }
-    (format_tm(&local, b"%d %b\0"), format_tm(&local, b"%H:%M\0"))
+    (format_tm(&local, b"%d %b\0"), format_clock_time(&local))
 }
 
 #[cfg(test)]
@@ -418,6 +430,29 @@ mod tests {
         assert_eq!(format_rate(1536), "2K/s");
         assert_eq!(format_rate(1_572_864), "1.5M/s");
         assert_eq!(format_rate(1_610_612_736), "1.5G/s");
+    }
+
+    #[test]
+    fn clock_includes_am_pm_marker() {
+        let (_, time) = local_date_and_time();
+
+        assert!(
+            time.ends_with(" AM") || time.ends_with(" PM"),
+            "clock time should include an AM/PM marker, got {time:?}"
+        );
+    }
+
+    #[test]
+    fn clock_formats_midnight_noon_and_pm_as_twelve_hour_time() {
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        local.tm_min = 7;
+        assert_eq!(format_clock_time(&local), "12:07 AM");
+
+        local.tm_hour = 12;
+        assert_eq!(format_clock_time(&local), "12:07 PM");
+
+        local.tm_hour = 17;
+        assert_eq!(format_clock_time(&local), "05:07 PM");
     }
 
     #[test]

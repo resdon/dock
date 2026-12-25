@@ -27,6 +27,7 @@ const TRAY_HEIGHT: i32 = 72;
 const TRAY_GAP: i32 = 6;
 pub const SYSTEM_BAR_HEIGHT: i32 = 34;
 const SYSTEM_BAR_MIN_WIDTH: i32 = 360;
+const SYSTEM_BAR_TIME_GLYPH_WIDTH: f32 = 10.0;
 const SIDE_BOX_GAP: i32 = 8;
 const LEFT_TRAY_FAILURE_RENDERER: u8 = 1;
 const LEFT_TRAY_FAILURE_ADAPTER: u8 = 2;
@@ -68,6 +69,10 @@ fn tray_logical_size(item_count: usize) -> (i32, i32) {
         rows as i32 * TRAY_ICON_SIZE + rows.saturating_sub(1) as i32 * TRAY_SPACING;
     let height = (content_height + TRAY_PADDING_Y * 2).max(TRAY_HEIGHT);
     (TRAY_BOX_WIDTH, height)
+}
+
+fn system_bar_time_text_width(time: &str, scale: f32) -> f32 {
+    time.chars().count() as f32 * SYSTEM_BAR_TIME_GLYPH_WIDTH * scale
 }
 
 pub(crate) fn tray_bottom_in_dock(app_row_height: i32) -> i32 {
@@ -163,14 +168,17 @@ pub(super) fn keyboard_flag_texture(
     }
 
     let filename = format!("{asset_code}.svg");
-    let asset_path = [
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/flags")
-            .join(&filename),
-        PathBuf::from("/usr/share/dock/flags").join(&filename),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())?;
+    let mut asset_paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/svg/systray/flags")
+        .join(&filename)];
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    {
+        asset_paths.push(data_home.join("dock/svg/systray/flags").join(&filename));
+    }
+    asset_paths.push(PathBuf::from("/usr/share/dock/svg/systray/flags").join(&filename));
+    let asset_path = asset_paths.into_iter().find(|path| path.is_file())?;
     let svg_data = fs::read(asset_path).ok()?;
 
     use resvg::tiny_skia::{Pixmap, Transform};
@@ -906,7 +914,7 @@ pub fn draw_bottom_system_bar(
         };
         let right_margin = 12.0 * scale_f32;
         let pair_gap = 8.0 * scale_f32;
-        let time_est_width = time.len() as f32 * 8.0 * scale_f32;
+        let time_est_width = system_bar_time_text_width(time, scale_f32);
         let date_est_width = date.len() as f32 * 7.0 * scale_f32;
         let time_x = width - right_margin - time_est_width;
         let date_x = time_x - pair_gap - date_est_width;
@@ -1035,8 +1043,8 @@ pub fn draw_bottom_system_bar(
 #[cfg(test)]
 mod tests {
     use super::{
-        keyboard_flag_asset_code, render_tray_shm_pixels, tray_bar_position, tray_icon_position,
-        tray_logical_size, tray_parent_commit_required,
+        keyboard_flag_asset_code, render_tray_shm_pixels, system_bar_time_text_width,
+        tray_bar_position, tray_icon_position, tray_logical_size, tray_parent_commit_required,
     };
     use crate::models::{TrayIcon, TrayItem, TrayStatus};
 
@@ -1067,6 +1075,12 @@ mod tests {
     fn empty_left_tray_keeps_visible_box_geometry() {
         assert_eq!(tray_logical_size(0), (76, 72));
         assert_eq!(tray_logical_size(1), (76, 72));
+    }
+
+    #[test]
+    fn system_bar_clock_reserves_space_for_the_meridiem() {
+        assert_eq!(system_bar_time_text_width("05:38 AM", 1.0), 80.0);
+        assert_eq!(system_bar_time_text_width("05:38 PM", 2.0), 160.0);
     }
 
     #[test]

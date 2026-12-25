@@ -37,7 +37,7 @@ use crate::DesktopAction;
 
 // --- Unified Interaction State ---
 
-/// Internal dock state used by the Slint renderer for icon layout and animations.
+/// Internal dock state used to build the rendered icon layout and animations.
 #[derive(Clone, Debug)]
 pub struct DockState {
     /// Pinned apps with their positions and running state
@@ -383,6 +383,8 @@ pub struct DockInstance {
     pub last_dashed_block_alpha: f32,
     /// Last keyboard layout rendered in the dashed block.
     pub last_dashed_block_keyboard_layout: Option<String>,
+    /// Last active-network icon type rendered in the dashed block.
+    pub last_dashed_block_network_is_wireless: bool,
 }
 
 impl DockInstance {

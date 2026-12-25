@@ -10,7 +10,7 @@ This directory contains the testing infrastructure and documentation for the Way
 | 1. Static Analysis | Rust compilation, Clippy, formatting, dependency checks | `scripts/check.sh` |
 | 2. Profiling | CPU and RAM profiling with perf, heaptrack, Massif, Tracy | `profiling.md` |
 | 3. GPU Validation | wgpu error scopes, Vulkan validation, RenderDoc, MangoHud | `gpu-validation.md` |
-| 4. Compatibility Tests | Wayland and Slint compatibility test framework | `../tests/compatibility.rs` |
+| 4. Compatibility Tests | Wayland compatibility test framework | `../tests/compatibility.rs` |
 | 5. Visual Regression | Screenshot comparison with tolerance-based testing | `visual-regression.md` |
 | 6. Fuzzing | cargo-fuzz targets for config, scene, geometry, animation | `fuzzing.md` |
 | 7. AI Code Audit | Independent code audit instructions for AI agents | `AI_AUDIT.md` |
@@ -24,7 +24,7 @@ See [TESTING_PROTOCOL.md](TESTING_PROTOCOL.md) for the **mandatory 22-phase test
 - Dependency and security checks
 - Automated tests with required coverage
 - Shader validation and GPU/Vulkan testing
-- Wayland and Slint compatibility tests
+- Wayland surface and widget integration tests
 - Visual regression testing
 - CPU, RAM, and VRAM profiling
 - Responsiveness and frame timing
@@ -99,7 +99,7 @@ See [AI_AUDIT.md](AI_AUDIT.md) for the independent code audit template covering:
 - Architecture audit
 - CPU and memory audit
 - GPU audit
-- Wayland and Slint audit
+- Wayland and widget integration audit
 - Rust safety audit
 - Performance audit with measurement template
 

@@ -205,7 +205,7 @@ pub fn draw_audio_popup(
             content: "PipeWire unavailable".to_string(),
             font_size: 10.0 * scale_f32,
             color: wgpu_api::Color {
-                r: 255.0 / 255.0,
+                r: 1.0,
                 g: 214.0 / 255.0,
                 b: 105.0 / 255.0,
                 a: 1.0,

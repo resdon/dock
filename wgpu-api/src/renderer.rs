@@ -30,6 +30,10 @@ enum DrawSpan {
         start: usize,
         vertex_count: usize,
     },
+    Sdf {
+        start: usize,
+        vertex_count: usize,
+    },
     Textured {
         texture_id: TextureId,
         start: usize,
@@ -46,6 +50,19 @@ fn append_draw_span(spans: &mut Vec<DrawSpan>, span: DrawSpan) {
                     vertex_count,
                 },
                 DrawSpan::Solid {
+                    start: next_start,
+                    vertex_count: next_count,
+                },
+            ) if *start + *vertex_count == next_start => {
+                *vertex_count += next_count;
+                return;
+            }
+            (
+                DrawSpan::Sdf {
+                    start,
+                    vertex_count,
+                },
+                DrawSpan::Sdf {
                     start: next_start,
                     vertex_count: next_count,
                 },
@@ -74,114 +91,125 @@ fn append_draw_span(spans: &mut Vec<DrawSpan>, span: DrawSpan) {
     spans.push(span);
 }
 
-const ROUNDED_CORNER_SEGMENTS: usize = 8;
-const ROUNDED_RECT_POINTS: usize = 4 * (ROUNDED_CORNER_SEGMENTS + 1);
-const ROUNDED_RECT_FILL_VERTICES: usize = ROUNDED_RECT_POINTS * 3;
-const ROUNDED_RECT_STROKE_VERTICES: usize = ROUNDED_RECT_POINTS * 6;
+const SDF_ANTIALIAS_PADDING: f32 = 1.5;
 
-fn rounded_rect_boundary(rect: Rect, radius: f32, scale: f32) -> [[f32; 2]; ROUNDED_RECT_POINTS] {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let x = rect.x * scale;
-    let y = rect.y * scale;
-    let width = (rect.width * scale).max(0.0);
-    let height = (rect.height * scale).max(0.0);
-    let radius = (radius.max(0.0) * scale).min(width.min(height) * 0.5);
-
-    std::array::from_fn(|index| {
-        let corner = index / (ROUNDED_CORNER_SEGMENTS + 1);
-        let segment = index % (ROUNDED_CORNER_SEGMENTS + 1);
-        let (center_x, center_y, start_angle) = match corner {
-            0 => (x + radius, y + radius, std::f32::consts::PI),
-            1 => (x + width - radius, y + radius, -std::f32::consts::FRAC_PI_2),
-            2 => (x + width - radius, y + height - radius, 0.0),
-            _ => (x + radius, y + height - radius, std::f32::consts::FRAC_PI_2),
-        };
-        let angle = start_angle
-            + std::f32::consts::FRAC_PI_2 * segment as f32 / ROUNDED_CORNER_SEGMENTS as f32;
-        [
-            center_x + angle.cos() * radius,
-            center_y + angle.sin() * radius,
-        ]
-    })
+#[derive(Clone, Copy)]
+struct SdfShapeStyle {
+    radius: f32,
+    fill_color: [f32; 4],
+    stroke: Option<([f32; 4], f32)>,
 }
 
-fn append_rounded_fill(
-    vertices: &mut Vec<crate::backend::SolidVertex>,
-    rect: Rect,
-    radius: f32,
-    color: [f32; 4],
+#[derive(Clone, Copy)]
+struct SdfTarget {
     coordinate_scale: f32,
     surface_width: f32,
     surface_height: f32,
-) {
-    let points = rounded_rect_boundary(rect, radius, coordinate_scale);
-    let center = [
-        (rect.x + rect.width * 0.5) * coordinate_scale,
-        (rect.y + rect.height * 0.5) * coordinate_scale,
+}
+
+fn append_sdf_shape(
+    vertices: &mut Vec<crate::backend::SdfVertex>,
+    rect: Rect,
+    style: SdfShapeStyle,
+    target: SdfTarget,
+) -> bool {
+    if ![
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        target.coordinate_scale,
+        target.surface_width,
+        target.surface_height,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+        || target.coordinate_scale <= 0.0
+        || target.surface_width <= 0.0
+        || target.surface_height <= 0.0
+    {
+        return false;
+    }
+
+    let half_size = [
+        rect.width * target.coordinate_scale * 0.5,
+        rect.height * target.coordinate_scale * 0.5,
     ];
-    let to_x = |x: f32| (x / surface_width) * 2.0 - 1.0;
-    let to_y = |y: f32| 1.0 - (y / surface_height) * 2.0;
-
-    for index in 0..ROUNDED_RECT_POINTS {
-        let next = (index + 1) % ROUNDED_RECT_POINTS;
-        vertices.extend_from_slice(&[
-            crate::backend::SolidVertex::new([to_x(center[0]), to_y(center[1])], color),
-            crate::backend::SolidVertex::new(
-                [to_x(points[index][0]), to_y(points[index][1])],
-                color,
-            ),
-            crate::backend::SolidVertex::new([to_x(points[next][0]), to_y(points[next][1])], color),
-        ]);
-    }
-}
-
-fn append_rounded_stroke(
-    vertices: &mut Vec<crate::backend::SolidVertex>,
-    rect: Rect,
-    radius: f32,
-    stroke_width: f32,
-    color: [f32; 4],
-    coordinate_scale: f32,
-    surface_width: f32,
-    surface_height: f32,
-) {
-    let inset = stroke_width
-        .max(0.0)
-        .min(rect.width.min(rect.height).max(0.0) * 0.5);
-    if inset <= 0.0 {
-        return;
+    let center = [
+        (rect.x + rect.width * 0.5) * target.coordinate_scale,
+        (rect.y + rect.height * 0.5) * target.coordinate_scale,
+    ];
+    if !half_size.into_iter().chain(center).all(f32::is_finite) {
+        return false;
     }
 
-    let inner_rect = Rect::new(
-        rect.x + inset,
-        rect.y + inset,
-        (rect.width - inset * 2.0).max(0.0),
-        (rect.height - inset * 2.0).max(0.0),
-    );
-    let outer = rounded_rect_boundary(rect, radius, coordinate_scale);
-    let inner = rounded_rect_boundary(inner_rect, (radius - inset).max(0.0), coordinate_scale);
-    let to_x = |x: f32| (x / surface_width) * 2.0 - 1.0;
-    let to_y = |y: f32| 1.0 - (y / surface_height) * 2.0;
+    let max_radius = half_size[0].min(half_size[1]);
+    let radius = if style.radius.is_finite() {
+        (style.radius.max(0.0) * target.coordinate_scale).min(max_radius)
+    } else {
+        0.0
+    };
+    let (stroke_color, stroke_width) = match style.stroke {
+        Some((color, width)) if width.is_finite() && width > 0.0 => {
+            (color, (width * target.coordinate_scale).min(max_radius))
+        }
+        _ => (style.fill_color, 0.0),
+    };
 
-    for index in 0..ROUNDED_RECT_POINTS {
-        let next = (index + 1) % ROUNDED_RECT_POINTS;
-        let outer_start = [to_x(outer[index][0]), to_y(outer[index][1])];
-        let outer_end = [to_x(outer[next][0]), to_y(outer[next][1])];
-        let inner_start = [to_x(inner[index][0]), to_y(inner[index][1])];
-        let inner_end = [to_x(inner[next][0]), to_y(inner[next][1])];
-        vertices.extend_from_slice(&[
-            crate::backend::SolidVertex::new(outer_start, color),
-            crate::backend::SolidVertex::new(outer_end, color),
-            crate::backend::SolidVertex::new(inner_end, color),
-            crate::backend::SolidVertex::new(outer_start, color),
-            crate::backend::SolidVertex::new(inner_end, color),
-            crate::backend::SolidVertex::new(inner_start, color),
-        ]);
+    let left = center[0] - half_size[0] - SDF_ANTIALIAS_PADDING;
+    let top = center[1] - half_size[1] - SDF_ANTIALIAS_PADDING;
+    let right = center[0] + half_size[0] + SDF_ANTIALIAS_PADDING;
+    let bottom = center[1] + half_size[1] + SDF_ANTIALIAS_PADDING;
+    if ![left, top, right, bottom].into_iter().all(f32::is_finite) {
+        return false;
     }
+    let to_x = |x: f32| (x / target.surface_width) * 2.0 - 1.0;
+    let to_y = |y: f32| 1.0 - (y / target.surface_height) * 2.0;
+    let quad = [
+        (
+            [left, top],
+            [
+                -half_size[0] - SDF_ANTIALIAS_PADDING,
+                -half_size[1] - SDF_ANTIALIAS_PADDING,
+            ],
+        ),
+        (
+            [right, top],
+            [
+                half_size[0] + SDF_ANTIALIAS_PADDING,
+                -half_size[1] - SDF_ANTIALIAS_PADDING,
+            ],
+        ),
+        (
+            [left, bottom],
+            [
+                -half_size[0] - SDF_ANTIALIAS_PADDING,
+                half_size[1] + SDF_ANTIALIAS_PADDING,
+            ],
+        ),
+        (
+            [right, bottom],
+            [
+                half_size[0] + SDF_ANTIALIAS_PADDING,
+                half_size[1] + SDF_ANTIALIAS_PADDING,
+            ],
+        ),
+    ];
+    let vertices_for_quad = [quad[0], quad[1], quad[2], quad[2], quad[1], quad[3]];
+    vertices.extend(vertices_for_quad.map(|(position, local_position)| {
+        crate::backend::SdfVertex::new(
+            [to_x(position[0]), to_y(position[1])],
+            local_position,
+            half_size,
+            radius,
+            stroke_width,
+            style.fill_color,
+            stroke_color,
+        )
+    }));
+    true
 }
 
 /// GPU backend to use.
@@ -312,7 +340,7 @@ pub struct Renderer {
     gpu_backend: Option<GpuBackend>,
     /// GPU text renderer sharing this renderer's device and queue.
     /// Lazily initialized on first use to avoid loading all system fonts at startup.
-    /// The main dock uses Slint CPU rendering; only popups need GPU text.
+    /// Font loading is deferred until a GPU text command needs it.
     text_manager: Option<crate::text_render::TextManager>,
     /// Current frame state (set during begin_frame/end_frame).
     frame_state: Option<FrameState>,
@@ -323,9 +351,8 @@ pub struct Renderer {
 impl Renderer {
     /// Lazily initialize the GPU text manager on first use.
     ///
-    /// Defers loading all system fonts (~6-10 MB PSS) until a popup actually
-    /// needs GPU text rendering. The main dock uses Slint CPU rendering, so
-    /// startup memory is saved when no popups are open.
+    /// Defers loading system fonts until a GPU text command needs rendering,
+    /// saving startup memory when the renderer has no text to draw.
     fn get_or_init_text_manager(&mut self) {
         if self.text_manager.is_none() {
             if let Some(backend) = &self.gpu_backend {
@@ -371,15 +398,17 @@ impl Renderer {
     ) -> Option<usize> {
         self.get_or_init_text_manager();
         let text_manager = self.text_manager.as_mut()?;
-        Some(text_manager.measure_line_count(crate::text_render::TextItem {
-            text: text.to_owned(),
-            position: (0.0, 0.0),
-            font_size,
-            font_family: font_family.map(str::to_owned),
-            color: [1.0; 4],
-            max_width,
-            align: 0.0,
-        }))
+        Some(
+            text_manager.measure_line_count(crate::text_render::TextItem {
+                text: text.to_owned(),
+                position: (0.0, 0.0),
+                font_size,
+                font_family: font_family.map(str::to_owned),
+                color: [1.0; 4],
+                max_width,
+                align: 0.0,
+            }),
+        )
     }
 
     /// Create a new Renderer with default configuration.
@@ -411,8 +440,7 @@ impl Renderer {
 
         // FIX (v1.5.5): Defer TextManager creation until first use.
         // Loading all system fonts (~6-10 MB PSS) at startup wastes memory when
-        // the main dock uses Slint CPU rendering. TextManager is only needed for
-        // popup text rendering via wgpu. See lazy getter `get_or_init_text_manager`.
+        // no GPU text is being rendered. See lazy getter `get_or_init_text_manager`.
         let (adapter_name, device_description) = if gpu_backend.is_some() {
             ("GPU Backend".to_string(), "wgpu Device".to_string())
         } else {
@@ -739,21 +767,14 @@ impl Renderer {
         self.gpu_backend.is_some()
     }
 
-    /// Get a reference to the wgpu instance for Slint integration.
-    ///
-    /// Returns None if the GPU backend is not initialized.
-    pub fn instance(&self) -> Option<&wgpu::Instance> {
-        self.gpu_backend.as_ref().map(|b| b.instance())
-    }
-
-    /// Get a reference to the wgpu device for Slint integration.
+    /// Get a reference to the wgpu device.
     ///
     /// Returns None if the GPU backend is not initialized.
     pub fn device(&self) -> Option<&wgpu::Device> {
         self.gpu_backend.as_ref().map(|b| b.device())
     }
 
-    /// Get a reference to the wgpu queue for Slint integration.
+    /// Get a reference to the wgpu queue.
     ///
     /// Returns None if the GPU backend is not initialized.
     pub fn queue(&self) -> Option<&wgpu::Queue> {
@@ -1421,38 +1442,14 @@ impl Renderer {
         let to_x = |x: f32| (x / width) * 2.0 - 1.0;
         let to_y = |y: f32| 1.0 - (y / height) * 2.0;
 
-        // FIX (v1.5.5): Collect all vertices into batched vectors instead of
+        // FIX (v1.5.5): Collect vertices into batched vectors instead of
         // creating a GPU buffer per primitive.
-        let additional_solid_vertices = commands.iter().fold(0usize, |total, command| {
-            let DrawCommand::Rectangle {
-                radius,
-                stroke,
-                stroke_width,
-                ..
-            } = command
-            else {
-                return total;
-            };
-            let rounded_fill = if radius.is_finite() && *radius > 0.0 {
-                ROUNDED_RECT_FILL_VERTICES.saturating_sub(6)
-            } else {
-                0
-            };
-            let outline = if stroke.is_some() && stroke_width.is_finite() && *stroke_width > 0.0 {
-                ROUNDED_RECT_STROKE_VERTICES
-            } else {
-                0
-            };
-            total.saturating_add(rounded_fill).saturating_add(outline)
-        });
-        let solid_capacity = commands
-            .len()
-            .saturating_mul(6)
-            .saturating_add(additional_solid_vertices);
         let mut solid_vertices: Vec<crate::backend::SolidVertex> =
-            Vec::with_capacity(solid_capacity);
+            Vec::with_capacity(commands.len().saturating_mul(6));
+        let mut sdf_vertices: Vec<crate::backend::SdfVertex> =
+            Vec::with_capacity(commands.len().saturating_mul(6));
         let mut textured_vertices: Vec<crate::backend::TexturedVertex> =
-            Vec::with_capacity(commands.len() * 6);
+            Vec::with_capacity(commands.len().saturating_mul(6));
         let mut draw_spans = Vec::with_capacity(commands.len());
 
         for cmd in commands {
@@ -1465,56 +1462,110 @@ impl Renderer {
                     stroke_width,
                 } => {
                     let c = [color.r, color.g, color.b, color.a];
-                    let start = solid_vertices.len();
-                    if radius.is_finite() && *radius > 0.0 {
-                        append_rounded_fill(
-                            &mut solid_vertices,
+                    let stroke = stroke
+                        .filter(|_| stroke_width.is_finite() && *stroke_width > 0.0)
+                        .map(|stroke_color| {
+                            (
+                                [
+                                    stroke_color.r,
+                                    stroke_color.g,
+                                    stroke_color.b,
+                                    stroke_color.a,
+                                ],
+                                *stroke_width,
+                            )
+                        });
+                    if (radius.is_finite() && *radius > 0.0) || stroke.is_some() {
+                        let start = sdf_vertices.len();
+                        if append_sdf_shape(
+                            &mut sdf_vertices,
                             *rect,
-                            *radius,
-                            c,
-                            coordinate_scale,
-                            width,
-                            height,
-                        );
+                            SdfShapeStyle {
+                                radius: *radius,
+                                fill_color: c,
+                                stroke,
+                            },
+                            SdfTarget {
+                                coordinate_scale,
+                                surface_width: width,
+                                surface_height: height,
+                            },
+                        ) {
+                            append_draw_span(
+                                &mut draw_spans,
+                                DrawSpan::Sdf {
+                                    start,
+                                    vertex_count: sdf_vertices.len() - start,
+                                },
+                            );
+                        }
                     } else {
+                        let start = solid_vertices.len();
                         let x0 = to_x(rect.x * coordinate_scale);
                         let y0 = to_y(rect.y * coordinate_scale);
                         let x1 = to_x((rect.x + rect.width) * coordinate_scale);
                         let y1 = to_y((rect.y + rect.height) * coordinate_scale);
                         let quad = crate::backend::SolidVertex::quad(x0, y0, x1 - x0, y1 - y0, c);
                         solid_vertices.extend_from_slice(&quad);
-                    }
-                    append_draw_span(
-                        &mut draw_spans,
-                        DrawSpan::Solid {
-                            start,
-                            vertex_count: solid_vertices.len() - start,
-                        },
-                    );
-                    if let Some(stroke_color) =
-                        stroke.filter(|_| stroke_width.is_finite() && *stroke_width > 0.0)
-                    {
-                        let start = solid_vertices.len();
-                        append_rounded_stroke(
-                            &mut solid_vertices,
-                            *rect,
-                            if radius.is_finite() { *radius } else { 0.0 },
-                            *stroke_width,
-                            [
-                                stroke_color.r,
-                                stroke_color.g,
-                                stroke_color.b,
-                                stroke_color.a,
-                            ],
-                            coordinate_scale,
-                            width,
-                            height,
-                        );
                         append_draw_span(
                             &mut draw_spans,
                             DrawSpan::Solid {
                                 start,
-                                vertex_count: solid_vertices.len() - start,
+                                vertex_count: quad.len(),
+                            },
+                        );
+                    }
+                }
+                crate::render::DrawCommand::Circle {
+                    center,
+                    radius,
+                    color,
+                    stroke,
+                    stroke_width,
+                } => {
+                    if !radius.is_finite() || *radius <= 0.0 {
+                        continue;
+                    }
+                    let rect = Rect::new(
+                        center.x - radius,
+                        center.y - radius,
+                        radius * 2.0,
+                        radius * 2.0,
+                    );
+                    let fill_color = [color.r, color.g, color.b, color.a];
+                    let stroke = stroke
+                        .filter(|_| stroke_width.is_finite() && *stroke_width > 0.0)
+                        .map(|stroke_color| {
+                            (
+                                [
+                                    stroke_color.r,
+                                    stroke_color.g,
+                                    stroke_color.b,
+                                    stroke_color.a,
+                                ],
+                                *stroke_width,
+                            )
+                        });
+                    let start = sdf_vertices.len();
+                    if append_sdf_shape(
+                        &mut sdf_vertices,
+                        rect,
+                        SdfShapeStyle {
+                            radius: *radius,
+                            fill_color,
+                            stroke,
+                        },
+                        SdfTarget {
+                            coordinate_scale,
+                            surface_width: width,
+                            surface_height: height,
+                        },
+                    ) {
+                        append_draw_span(
+                            &mut draw_spans,
+                            DrawSpan::Sdf {
+                                start,
+                                vertex_count: sdf_vertices.len() - start,
                             },
                         );
                     }
@@ -1666,6 +1717,14 @@ impl Renderer {
                     .write_buffer(buffer, 0, bytemuck::cast_slice(&solid_vertices));
             }
         }
+        if !sdf_vertices.is_empty() {
+            backend.ensure_sdf_vertex_buffer(sdf_vertices.len() as u32);
+            if let Some(buffer) = backend.sdf_vertex_buffer() {
+                backend
+                    .queue()
+                    .write_buffer(buffer, 0, bytemuck::cast_slice(&sdf_vertices));
+            }
+        }
         if !textured_vertices.is_empty() {
             backend.ensure_textured_vertex_buffer(textured_vertices.len() as u32);
             if let Some(buffer) = backend.textured_vertex_buffer() {
@@ -1692,6 +1751,26 @@ impl Renderer {
                         render_pass.set_bind_group(0, bind_group, &[]);
                     }
                     let vertex_size = std::mem::size_of::<crate::backend::SolidVertex>() as u64;
+                    let start_bytes = start as u64 * vertex_size;
+                    let end_bytes = (start as u64 + vertex_count as u64) * vertex_size;
+                    render_pass.set_vertex_buffer(0, buffer.slice(start_bytes..end_bytes));
+                    render_pass.draw(0..vertex_count as u32, 0..1);
+                }
+                DrawSpan::Sdf {
+                    start,
+                    vertex_count,
+                } => {
+                    let Some(pipeline) = backend.sdf_pipeline() else {
+                        continue;
+                    };
+                    let Some(buffer) = backend.sdf_vertex_buffer() else {
+                        continue;
+                    };
+                    render_pass.set_pipeline(pipeline);
+                    if let Some(bind_group) = backend.uniform_bind_group() {
+                        render_pass.set_bind_group(0, bind_group, &[]);
+                    }
+                    let vertex_size = std::mem::size_of::<crate::backend::SdfVertex>() as u64;
                     let start_bytes = start as u64 * vertex_size;
                     let end_bytes = (start as u64 + vertex_count as u64) * vertex_size;
                     render_pass.set_vertex_buffer(0, buffer.slice(start_bytes..end_bytes));
@@ -1981,23 +2060,129 @@ mod tests {
     }
 
     #[test]
-    fn rounded_rect_boundary_uses_rounded_corners_and_clamps_oversized_radius() {
-        let rect = Rect::new(4.0, 8.0, 80.0, 40.0);
-        let boundary = rounded_rect_boundary(rect, 12.0, 1.0);
-        assert!((boundary[0][0] - 4.0).abs() < 0.001);
-        assert!((boundary[0][1] - 20.0).abs() < 0.001);
-        assert!(!boundary.iter().any(|point| {
-            (point[0] - rect.x).abs() < 0.001 && (point[1] - rect.y).abs() < 0.001
-        }));
-        assert!(boundary.iter().all(|point| {
-            point[0] >= rect.x - 0.001
-                && point[0] <= rect.x + rect.width + 0.001
-                && point[1] >= rect.y - 0.001
-                && point[1] <= rect.y + rect.height + 0.001
-        }));
+    fn sdf_spans_coalesce_without_reordering_other_draws() {
+        let texture_id = TextureId::new(11);
+        let mut spans = Vec::new();
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Solid {
+                start: 0,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Sdf {
+                start: 0,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Sdf {
+                start: 6,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Textured {
+                texture_id,
+                start: 0,
+                vertex_count: 6,
+            },
+        );
+        append_draw_span(
+            &mut spans,
+            DrawSpan::Solid {
+                start: 6,
+                vertex_count: 6,
+            },
+        );
 
-        let clamped = rounded_rect_boundary(rect, 50.0, 1.0);
-        assert!((clamped[0][1] - (rect.y + rect.height * 0.5)).abs() < 0.001);
+        assert_eq!(
+            spans,
+            vec![
+                DrawSpan::Solid {
+                    start: 0,
+                    vertex_count: 6,
+                },
+                DrawSpan::Sdf {
+                    start: 0,
+                    vertex_count: 12,
+                },
+                DrawSpan::Textured {
+                    texture_id,
+                    start: 0,
+                    vertex_count: 6,
+                },
+                DrawSpan::Solid {
+                    start: 6,
+                    vertex_count: 6,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn sdf_shapes_use_padded_quads_and_clamp_radius_and_stroke() {
+        let mut vertices = Vec::new();
+        assert!(append_sdf_shape(
+            &mut vertices,
+            Rect::new(4.0, 8.0, 80.0, 40.0),
+            SdfShapeStyle {
+                radius: 50.0,
+                fill_color: [1.0, 0.0, 0.0, 1.0],
+                stroke: Some(([0.0, 0.0, 1.0, 1.0], 100.0)),
+            },
+            SdfTarget {
+                coordinate_scale: 1.0,
+                surface_width: 200.0,
+                surface_height: 100.0,
+            },
+        ));
+
+        assert_eq!(vertices.len(), 6);
+        assert_eq!(vertices[0].local_position, [-41.5, -21.5]);
+        assert_eq!(vertices[0].half_size, [40.0, 20.0]);
+        assert_eq!(vertices[0].radius, 20.0);
+        assert_eq!(vertices[0].stroke_width, 20.0);
+        assert_eq!(vertices[0].fill_color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(vertices[0].stroke_color, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn sdf_shape_builder_rejects_non_finite_or_empty_geometry() {
+        let mut vertices = Vec::new();
+        assert!(!append_sdf_shape(
+            &mut vertices,
+            Rect::new(0.0, 0.0, f32::NAN, 10.0),
+            SdfShapeStyle {
+                radius: 2.0,
+                fill_color: [1.0; 4],
+                stroke: None,
+            },
+            SdfTarget {
+                coordinate_scale: 1.0,
+                surface_width: 100.0,
+                surface_height: 100.0,
+            },
+        ));
+        assert!(!append_sdf_shape(
+            &mut vertices,
+            Rect::new(0.0, 0.0, 0.0, 10.0),
+            SdfShapeStyle {
+                radius: 2.0,
+                fill_color: [1.0; 4],
+                stroke: None,
+            },
+            SdfTarget {
+                coordinate_scale: 1.0,
+                surface_width: 100.0,
+                surface_height: 100.0,
+            },
+        ));
+        assert!(vertices.is_empty());
     }
 
     #[test]

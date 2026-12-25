@@ -10,7 +10,7 @@ The application uses:
 - Wayland
 - Vulkan through wgpu
 - Custom wgpu renderer
-- Slint UI and widgets
+- Rust-based dock, popup, and standalone widgets
 - Custom animation and effects systems
 
 Your responsibility is to identify bugs, regressions, memory leaks, rendering problems, performance issues and architectural violations.
@@ -28,7 +28,7 @@ All performance testing must follow this order:
 1. Lowest possible CPU usage.
 2. Lowest possible system RAM usage.
 3. Highest possible responsiveness.
-4. Graphics, animations, interactivity and Slint compatibility.
+4. Graphics, animations, interactivity and widget integration.
 5. Lowest possible VRAM usage.
 
 Performance improvements must not silently break functionality.
@@ -51,7 +51,7 @@ Inspect:
 - All crates.
 - Renderer architecture.
 - Wayland integration.
-- Slint integration.
+- Widget and renderer integration.
 - Shader files.
 - Existing tests.
 - Existing CI configuration.
@@ -62,7 +62,7 @@ Verify that:
 - Vulkan is the intended graphics backend.
 - Femto rendering has been removed.
 - CPU/software rendering backends have been removed.
-- Slint remains integrated.
+- Widgets use Rust models and wgpu/Wayland rendering; no unused UI framework remains.
 - No obsolete rendering dependencies remain.
 
 Do not delete or overwrite user changes.
@@ -241,37 +241,21 @@ Verify:
 
 Do not claim compositor compatibility based only on compilation.
 
-## 10. Phase 8 — Slint compatibility tests
+## 10. Phase 8 — Widget rendering and interaction tests
 
-Test actual Slint widgets.
+Test the dock, popup, and standalone widgets in a real Wayland session.
 
 Verify:
 
-- Buttons.
-- Text inputs.
-- Labels.
-- Images.
-- Checkboxes.
-- Sliders.
-- Scrollable content.
-- Custom widgets.
-- Layouts.
-- Property bindings.
-- Signals and callbacks.
-- Focus.
-- Keyboard navigation.
-- Pointer interaction.
-- Text rendering.
-- Clipping.
-- Transparency.
-- Themes.
-- Animations.
+- Widget layout and clipping.
+- Text and image rendering.
+- Pointer hit testing and activation.
+- Open, close, and popup placement behavior.
+- Keyboard navigation where supported.
+- Scaling and output changes.
+- Animation and transparency behavior.
 
-Test both ordinary UI rendering and complex widget combinations.
-
-Verify that no CPU full-frame rasterization or unnecessary GPU readback has been introduced.
-
-Document any Slint API limitations.
+Verify that rendering stays on the wgpu/DMA-BUF path and that unused UI frameworks or CPU full-frame rendering are not introduced.
 
 ## 11. Phase 9 — Visual regression testing
 
@@ -532,7 +516,6 @@ Include:
 - Vulkan driver.
 - Rust version.
 - wgpu version.
-- Slint version.
 - Display refresh rate.
 
 ### Build
@@ -559,7 +542,7 @@ Include:
 ### Compatibility
 
 - Wayland.
-- Slint widgets.
+- Dock, popup, and standalone widget surfaces.
 - Orientations.
 - Monitor scaling.
 
@@ -612,7 +595,7 @@ Prove that Waydock is:
 - Responsive.
 - GPU efficient.
 - Visually correct.
-- Slint compatible.
+- Widget behavior correct.
 - Wayland compatible.
 - Recoverable through Git.
 
@@ -628,7 +611,7 @@ Formatting, compilation, Clippy, unit tests and dependency checks.
 
 ### Gate 2: Runtime correctness
 
-Real Wayland session, Vulkan rendering, Slint widgets, visual regression and stress testing.
+Real Wayland session, Vulkan rendering, dock and popup widgets, visual regression and stress testing.
 
 ### Gate 3: Performance acceptance
 

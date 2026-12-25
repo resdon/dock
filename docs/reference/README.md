@@ -13,7 +13,7 @@ This library enables AI coding agents to understand not just how individual libr
 | GPU Rendering | [gpu-rendering.md](gpu-rendering.md) | wgpu, Vulkan, wgpu-dmabuf |
 | Wayland & Windowing | [wayland.md](wayland.md) | wayland-client, wayland-protocols, smithay, raw-window-handle |
 | PipeWire & Capture | [pipewire.md](pipewire.md) | pipewire, pipewire-sys, libspa-sys |
-| UI & Widgets | [slint.md](slint.md) | slint, slint-build |
+| UI & Widgets | [gui.md](../architecture/gui.md) | Rust GUI models and widgets |
 | Image & SVG | [image-svg.md](image-svg.md) | image, resvg, usvg, tiny-skia, cairo, fast_image_resize |
 | Text & Fonts | [text-fonts.md](text-fonts.md) | cosmic-text, fontdb, swash, fontdue |
 | Physics & Math | [physics.md](physics.md) | glam, bytemuck (Rapier2D removed per ADR 005) |
@@ -38,7 +38,6 @@ This library enables AI coding agents to understand not just how individual libr
 | rapier2d | — | **Removed** (ADR 005) |
 | cosmic-text | — | `0.18` |
 | tokio | `1.54` (full) | — |
-| slint | `1.18.1` | — |
 | pipewire | `0.10.1` | — |
 | zbus | `6` | — |
 | sysinfo | `0.40` | — |
@@ -64,11 +63,6 @@ graph LR
     subgraph Video["Video Stack"]
         PW[pipewire] --> SPA[libspa-sys]
         PW --> DMABUF
-    end
-
-    subgraph UI["UI Stack"]
-        SLINT[slint] --> IMAGE[image]
-        SLINT --> COSMIC[cosmic-text]
     end
 
     subgraph Physics["Physics Stack"]

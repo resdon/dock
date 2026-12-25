@@ -94,6 +94,16 @@ make install
 cargo build --release
 ```
 
+When running Dock from a debug build, build every binary before launching it:
+
+```bash
+cargo build --bins
+cargo run --bin dock
+```
+
+`cargo run --bin dock` alone builds only Dock. The status strip starts the
+standalone widget executables as sibling binaries, so they must also be built.
+
 ### 3. Launching the Dock
 
 #### Run in Background (CLI):
@@ -142,7 +152,7 @@ Run the separate process and host-resource monitor with:
 cargo run --bin monitor-widget
 ```
 
-The monitor opens a 360×310 logical-pixel Wayland panel with application name,
+The monitor opens a 440×284 logical-pixel Wayland panel with application name,
 CPU, PSS, GPU, VRAM, and a per-row Kill button. A direct launch defaults to the
 top-right; launching it from the dock's status strip places it beside the strip
 on the clicked output. Per-app disk and network columns are omitted.
@@ -170,9 +180,9 @@ desktop entry. It requires `wlr-layer-shell` and compositor DMA-BUF support.
 cargo run --bin network-widget
 ```
 
-The compact panel shows the default-route interface and link status, IPv4/IPv6
-addresses, live receive/transmit rates, and Wi-Fi signal strength or Ethernet
-link speed when the kernel exposes it. A direct launch defaults to the top-right;
+The compact 163×192 panel shows the default-route interface and link status, live
+receive/transmit rates, Wi-Fi signal strength or Ethernet link speed when the
+kernel exposes it, and internet ping. A direct launch defaults to the top-right;
 launching it from the dock's status strip places it beside the strip on the
 clicked output. It adds a fault row only for
 drops, errors, or carrier changes observed in the last minute. Network sampling
@@ -186,11 +196,13 @@ entry.
 cargo run --bin keyboard-widget
 ```
 
-The keyboard panel is a best-effort, read-only status view. It listens to
-`xkb-monitor -n` when that helper is installed and otherwise displays
-`Unavailable`. labwc does not provide a client API for changing the active
-keyboard layout, so this panel does not claim to switch layouts. The Arch package
-and `make install` provide a **Keyboard Layout** desktop entry.
+The keyboard panel shows available layouts and the currently selected layout.
+When opened from Dock it uses the active Wayland XKB keymap and receives live
+selection updates; direct launches use `xkb-monitor -n` for live selection when
+available. Clicking an available flag cycles to that layout using the configured
+XKB group-toggle shortcut through `ydotool`; this requires a running `ydotool`
+daemon and permission to access `/dev/uinput`. The Arch package and `make install`
+provide a **Keyboard Layout** desktop entry.
 
 ### Run the standalone volume mixer
 
@@ -217,6 +229,29 @@ It shows an unavailable state if BlueZ is not accessible and never takes ownersh
 of a discovery session started by another client. It requires `wlr-layer-shell`,
 compositor DMA-BUF support, and BlueZ. The Arch package and `make install` provide
 a **Bluetooth Devices** desktop entry with a Bluetooth icon.
+
+### Widget configuration
+
+Bundled JSON templates for every standalone widget are in `config/widgets/` and
+are installed under `/usr/share/dock/widgets/`. To override a widget, copy its
+template to `~/.config/dock/widgets/<widget-name>.json`; user values are merged
+over the bundled defaults, and omitted keys retain their defaults. Values are
+validated and bounded before use.
+
+| Widget | Supported settings |
+| --- | --- |
+| `network-widget` | `panel_width`, `panel_height`, `panel_margin`, `corner_radius`, `refresh_interval_ms`, `font_scale` |
+| `keyboard-widget` | `panel_margin`, `corner_radius`, `font_scale`, `layout_helper`, `layout_helper_args` |
+| `audio-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
+| `bluetooth-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
+| `monitor-widget` | `panel_margin`, `refresh_interval_ms`, `sort_debounce_ms`, `font_scale` |
+| `volume-widget` | `panel_margin`, and `mounted_volumes_widget` button visibility, size, gap, colors, and refresh interval |
+
+Dimensions, margins, and corner radii use logical pixels; intervals use
+milliseconds; `font_scale` is a multiplier where `1.0` preserves the default.
+The mounted-volume widget continues to read `mounted_volumes_widget` from
+`~/.config/dock/config.json` when no dedicated `volume-widget.json` override is
+present.
 
 The dashed status-icon strip beside the dock launches the network, system monitor,
 mounted-drives, volume-mixer, and Bluetooth standalone widgets. Click the

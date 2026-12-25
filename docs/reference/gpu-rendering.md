@@ -57,7 +57,6 @@ wgpu is the GPU rendering backend, used exclusively by the root crate (`dock`). 
 - **wgpu-dmabuf**: Exports wgpu textures as DMA-BUFs for Wayland surface presentation. Depends on wgpu `30.0.1`.
 - **PipeWire**: Video frames are uploaded to wgpu textures via staging buffers.
 - **Scene Graph**: Scene nodes reference wgpu textures by handle, not by wgpu type.
-- **Slint**: Uses `unstable-wgpu-30` feature for GPU rendering integration. Main dock uses Slint software renderer → CPU buffer → Wayland SHM (correct for headless Wayland).
 
 ---
 

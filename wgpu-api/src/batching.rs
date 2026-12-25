@@ -7,7 +7,7 @@
 //!
 //! Sort compatible draw commands by:
 //! 1. Render target
-//! 2. Pipeline type (Solid2D, TexturedQuad, Text, Composite)
+//! 2. Pipeline type (Solid2D, Sdf2D, TexturedQuad, Text, Composite)
 //! 3. Texture or texture atlas
 //! 4. Blend mode
 //!
@@ -67,6 +67,11 @@ impl BatchKey {
         Self::new(PipelineType::Solid2D, None, blend_mode, clip_index)
     }
 
+    /// Create an analytic SDF-shape batch key.
+    pub fn sdf(blend_mode: BlendMode, clip_index: u32) -> Self {
+        Self::new(PipelineType::Sdf2D, None, blend_mode, clip_index)
+    }
+
     /// Create a textured batch key.
     pub fn textured(texture_id: TextureId, blend_mode: BlendMode, clip_index: u32) -> Self {
         Self::new(
@@ -100,6 +105,7 @@ pub struct BatchedCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawCommandType {
     Rectangle,
+    Circle,
     Image,
     Text,
     Video,
@@ -207,12 +213,18 @@ impl BatchSorter {
             DrawCommand::Rectangle {
                 rect,
                 color,
+                radius,
                 stroke,
                 stroke_width,
-                ..
             } => {
                 // Main fill
-                let key = BatchKey::solid(self.blend_mode, self.clip_index);
+                let sdf_shape = (radius.is_finite() && *radius > 0.0)
+                    || (stroke.is_some() && stroke_width.is_finite() && *stroke_width > 0.0);
+                let key = if sdf_shape {
+                    BatchKey::sdf(self.blend_mode, self.clip_index)
+                } else {
+                    BatchKey::solid(self.blend_mode, self.clip_index)
+                };
                 let instance = QuadInstance::solid(
                     [rect.x, rect.y],
                     [rect.width, rect.height],
@@ -240,7 +252,7 @@ impl BatchSorter {
                             rect.width + stroke_width,
                             rect.height + stroke_width,
                         );
-                        let key = BatchKey::solid(self.blend_mode, self.clip_index);
+                        let key = BatchKey::sdf(self.blend_mode, self.clip_index);
                         let instance = QuadInstance::solid(
                             [stroke_rect.x, stroke_rect.y],
                             [stroke_rect.width, stroke_rect.height],
@@ -263,6 +275,29 @@ impl BatchSorter {
                         self.z_order += 1;
                     }
                 }
+            }
+            DrawCommand::Circle {
+                center,
+                radius,
+                color,
+                ..
+            } => {
+                let key = BatchKey::sdf(self.blend_mode, self.clip_index);
+                let instance = QuadInstance::solid(
+                    [center.x - radius, center.y - radius],
+                    [radius * 2.0, radius * 2.0],
+                    [color.r, color.g, color.b, color.a],
+                );
+                self.add_batched(
+                    key,
+                    BatchedCommand {
+                        key,
+                        z_order: self.z_order,
+                        instance,
+                        original: DrawCommandType::Circle,
+                    },
+                );
+                self.z_order += 1;
             }
             DrawCommand::Image {
                 dest_rect,
@@ -599,8 +634,23 @@ impl DrawCallEstimator {
 
         for cmd in commands {
             match cmd {
-                DrawCommand::Rectangle { .. } => {
-                    keys.insert((PipelineType::Solid2D, None));
+                DrawCommand::Rectangle {
+                    radius,
+                    stroke,
+                    stroke_width,
+                    ..
+                } => {
+                    let pipeline = if (radius.is_finite() && *radius > 0.0)
+                        || (stroke.is_some() && stroke_width.is_finite() && *stroke_width > 0.0)
+                    {
+                        PipelineType::Sdf2D
+                    } else {
+                        PipelineType::Solid2D
+                    };
+                    keys.insert((pipeline, None));
+                }
+                DrawCommand::Circle { .. } => {
+                    keys.insert((PipelineType::Sdf2D, None));
                 }
                 DrawCommand::Image { texture, .. } => {
                     keys.insert((PipelineType::TexturedQuad, Some(*texture)));
@@ -637,6 +687,25 @@ mod tests {
         assert_eq!(key.pipeline_type, PipelineType::Solid2D);
         assert!(key.texture_id.is_none());
         assert_eq!(key.blend_mode, BlendMode::Alpha);
+    }
+
+    #[test]
+    fn test_circle_commands_use_the_sdf_pipeline() {
+        let circle = DrawCommand::Circle {
+            center: crate::geometry::Point::new(32.0, 24.0),
+            radius: 12.0,
+            color: Color::BLUE,
+            stroke: None,
+            stroke_width: 0.0,
+        };
+        let mut sorter = BatchSorter::new();
+        sorter.add_command(&circle);
+        let batches = sorter.finish();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].key.pipeline_type, PipelineType::Sdf2D);
+        assert_eq!(batches[0].commands[0].original, DrawCommandType::Circle);
+        assert_eq!(DrawCallEstimator::estimate(&[circle]), 1);
     }
 
     #[test]

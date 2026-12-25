@@ -1,6 +1,6 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.5.9
+pkgver=1.6.0
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
@@ -28,8 +28,8 @@ makedepends=(
   'cargo'
   'pkgconf'
 )
-# Source tarball contains the full project tree: wgpu-api/, build.rs, ui.slint,
-# bluetooth-widget.slint, Cargo.lock, scripts/, assets/, src/, and Cargo.toml.
+# Source tarball contains the full project tree: wgpu-api/, Cargo.lock, scripts/,
+# assets/, src/, and Cargo.toml.
 source=("$pkgname-$pkgver.tar.gz::https://github.com/resdon/dock/archive/refs/heads/$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -73,19 +73,13 @@ package() {
   install -Dm644 "bluetooth-widget.desktop" \
     "$pkgdir/usr/share/applications/bluetooth-widget.desktop"
 
-  # Shared Assets
+  # Shared assets
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"
-  install -Dm644 "assets/font.ttf" "$pkgdir/usr/share/dock/font.ttf"
-  install -Dm644 "assets/fonts/Final Draft.otf" \
-    "$pkgdir/usr/share/dock/fonts/Final Draft.otf"
-
-  # Keyboard layout flag SVGs
-  install -d "$pkgdir/usr/share/dock/flags"
-  install -Dm644 assets/flags/*.svg -t "$pkgdir/usr/share/dock/flags/"
-
-  # Animation Frame SVGs
-  install -d "$pkgdir/usr/share/dock/24"
-  install -Dm644 assets/24/*.svg -t "$pkgdir/usr/share/dock/24/"
+  install -d "$pkgdir/usr/share/dock/fonts" "$pkgdir/usr/share/dock/svg" \
+    "$pkgdir/usr/share/dock/widgets"
+  cp -r assets/fonts/. "$pkgdir/usr/share/dock/fonts/"
+  cp -r assets/svg/. "$pkgdir/usr/share/dock/svg/"
+  cp -r config/widgets/. "$pkgdir/usr/share/dock/widgets/"
 
   # Generate System Icon Cache Index
   chmod +x scripts/list_icons.sh

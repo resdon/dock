@@ -318,7 +318,7 @@ pub fn handle_motion_events(
                     // from disagreeing with the actual clickable icon.
                     let hovered_app = state.get_app_id_at_location(new_x, new_y);
 
-                    // Update hovered_icon index for rendering (Slint hover outlines)
+                    // Update the hovered icon index for rendering.
                     let apps_in_dock = state.get_apps_in_dock();
                     let new_hovered_index = hovered_app
                         .as_ref()

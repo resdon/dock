@@ -112,6 +112,90 @@ fn main(input: FragmentInput) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Vertex shader for analytic rounded-rectangle and circle rendering.
+pub const SDF_VERTEX_SHADER: &str = r#"
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+    @location(1) local_position: vec2<f32>,
+    @location(2) half_size: vec2<f32>,
+    @location(3) radius: f32,
+    @location(4) stroke_width: f32,
+    @location(5) fill_color: vec4<f32>,
+    @location(6) stroke_color: vec4<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) local_position: vec2<f32>,
+    @location(1) half_size: vec2<f32>,
+    @location(2) radius: f32,
+    @location(3) stroke_width: f32,
+    @location(4) fill_color: vec4<f32>,
+    @location(5) stroke_color: vec4<f32>,
+}
+
+struct Uniforms {
+    transform: mat2x2<f32>,
+    offset: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+
+@vertex
+fn main(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    let position = uniforms.transform * input.position + uniforms.offset;
+    output.clip_position = vec4<f32>(position, 0.0, 1.0);
+    output.local_position = input.local_position;
+    output.half_size = input.half_size;
+    output.radius = input.radius;
+    output.stroke_width = input.stroke_width;
+    output.fill_color = input.fill_color;
+    output.stroke_color = input.stroke_color;
+    return output;
+}
+"#;
+
+/// Fragment shader for derivative-smoothed SDF shape edges and inset strokes.
+pub const SDF_FRAGMENT_SHADER: &str = r#"
+struct FragmentInput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) local_position: vec2<f32>,
+    @location(1) half_size: vec2<f32>,
+    @location(2) radius: f32,
+    @location(3) stroke_width: f32,
+    @location(4) fill_color: vec4<f32>,
+    @location(5) stroke_color: vec4<f32>,
+}
+
+@fragment
+fn main(input: FragmentInput) -> @location(0) vec4<f32> {
+    let radius = clamp(input.radius, 0.0, min(input.half_size.x, input.half_size.y));
+    let q = abs(input.local_position) - (input.half_size - vec2<f32>(radius));
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    let antialias_width = max(fwidth(distance), 0.0001);
+    let outer_coverage = 1.0 - smoothstep(-antialias_width, antialias_width, distance);
+    let inner_coverage = select(
+        outer_coverage,
+        1.0 - smoothstep(
+            -antialias_width,
+            antialias_width,
+            distance + input.stroke_width,
+        ),
+        input.stroke_width > 0.0,
+    );
+
+    let fill_alpha = inner_coverage * input.fill_color.a;
+    let stroke_alpha = max(outer_coverage - inner_coverage, 0.0) * input.stroke_color.a;
+    let alpha = fill_alpha + stroke_alpha;
+    if alpha <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let rgb = (input.fill_color.rgb * fill_alpha + input.stroke_color.rgb * stroke_alpha) / alpha;
+    return vec4<f32>(rgb, alpha);
+}
+"#;
+
 /// Vertex shader for post-processing effects (full-screen quad).
 ///
 /// Generates a full-screen quad in clip space and outputs texture

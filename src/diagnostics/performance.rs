@@ -6,7 +6,7 @@
 //!
 //! # Usage
 //! ```rust
-//! use dock::diagnostics::PerformanceMonitor;
+//! use library::diagnostics::PerformanceMonitor;
 //!
 //! let mut monitor = PerformanceMonitor::new();
 //! monitor.start_frame();

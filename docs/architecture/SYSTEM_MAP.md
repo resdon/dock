@@ -38,11 +38,10 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 24. [Viewport](#24-viewport)
 25. [Morphing](#25-morphing)
 26. [Clip](#26-clip)
-27. [Slint Integration](#27-slint-integration)
-28. [GIF](#28-gif)
-29. [Math Utilities](#29-math-utilities)
-30. [Monitor](#30-monitor)
-31. [Performance](#31-performance)
+27. [GIF](#27-gif)
+28. [Math Utilities](#28-math-utilities)
+29. [Monitor](#29-monitor)
+30. [Performance](#30-performance)
 
 ---
 
@@ -789,36 +788,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 
 ---
 
-## 27. Slint Integration
-
-**Responsibilities:** Integration with Slint UI framework for dock widgets, system bar, and popups.
-
-**Public Interface:**
-- `WidgetId`
-- `DockItem`, `DockWidget`, `DashConfig`
-- `DeviceEntry`, `BluetoothAction`, `BluetoothState`, `BluetoothWidget`
-- `SlintRenderMode`, `SlintIntegrationConfig`
-- `SlintComponent`, `WidgetRegistry`
-- `SlintEvent`, `SlintMouseButton`
-
-**Owned Resources:**
-- Widget registry (Slint component instances)
-- Widget-to-node mapping
-
-**Dependencies:**
-- `slint` crate (UI framework)
-- `scene/` (scene nodes for widgets)
-
-**Invariants:**
-- Slint widgets are rendered into scene nodes.
-- Widget events are converted to interaction commands.
-
-**Implementation:** `wgpu-api/src/slint.rs`
-**Tests:** Integrated with application tests
-
----
-
-## 28. GIF
+## 27. GIF
 
 **Responsibilities:** GIF decoding and animation playback.
 
@@ -844,7 +814,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 
 ---
 
-## 29. Math Utilities
+## 28. Math Utilities
 
 **Responsibilities:** Math helper functions and glam (Rust math library) integration.
 
@@ -872,7 +842,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 
 ---
 
-## 30. Monitor
+## 29. Monitor
 
 **Responsibilities:** Resource monitoring for GPU and CPU memory usage, cache statistics, and system health.
 
@@ -904,7 +874,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 
 ---
 
-## 31. Performance
+## 30. Performance
 
 **Responsibilities:** Performance profiling, timing, frame rate analysis, and stress testing.
 
@@ -1007,7 +977,6 @@ graph LR
     subgraph Platform["Platform"]
         W1[wayland]
         V1[video]
-        S1[slint]
     end
 
     subgraph Tools["Tools"]
@@ -1042,7 +1011,6 @@ graph LR
     A2 --> A1
     W1 --> C1
     V1 --> C1
-    S1 --> C2
     M1 --> C6
     P2 --> C1
     F6 --> I1
@@ -1090,7 +1058,7 @@ graph LR
 | 1. Static Analysis | `scripts/check.sh` | Automated fmt, check, clippy, tests, audit pipeline |
 | 2. Profiling | `docs/testing/profiling.md` | CPU/RAM profiling with perf, heaptrack, Massif, Tracy |
 | 3. GPU Validation | `docs/testing/gpu-validation.md` | wgpu error scopes, Vulkan layers, RenderDoc, MangoHud |
-| 4. Compatibility | `tests/compatibility.rs` | Wayland and Slint compatibility test framework |
+| 4. Compatibility | `tests/compatibility.rs` | Wayland compatibility test framework |
 | 5. Visual Regression | `docs/testing/visual-regression.md` | Screenshot comparison with tolerance |
 | 6. Fuzzing | `docs/testing/fuzzing.md` | cargo-fuzz targets and stress tests |
 | 7. AI Audit | `docs/testing/AI_AUDIT.md` | Independent code audit instructions |
@@ -1137,7 +1105,6 @@ The wgpu-api crate provides a complete rendering stack: wgpu device/queue creati
 - `wgpu-api/src/backend.rs` — `GpuBackend` with wgpu::Device, wgpu::Queue, pipelines, textures, surfaces
 - `wgpu-api/src/renderer.rs` — `Renderer` with scene traversal, draw command encoding, GPU submission
 - `wgpu-api/src/gpu.rs` — Pipeline types, texture/buffer caches, uniform buffers
-- `wgpu-api/src/slint.rs` — `SlintWgpuAdapter` for Slint wgpu-30 integration
 
 **Reference:** `docs/architecture/WAYDOCK_WGPU_BACKEND.md`, `docs/architecture/renderer.md`, `docs/contracts/renderer.md`
 

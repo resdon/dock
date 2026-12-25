@@ -69,17 +69,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .map_err(|e| format!("Failed to create tokio runtime: {}", e))?;
 
-    // GPU rendering via wgpu-api — initializes Vulkan device and queue.
-    // The GPU backend is available for features like popup rendering and visual effects.
-    // Main dock rendering uses Slint CPU → SHM (correct for headless Wayland).
-    // Full GPU rendering requires DMA-BUF export to present frames to the compositor.
+    // GPU rendering via wgpu-api — initializes the Vulkan device and queue used by
+    // the dock and popup renderers.
     match rt.block_on(wgpu_api::Renderer::new()) {
         Ok(renderer) => {
             state.gpu_context = Some(renderer);
             state.gpu_available = true;
         }
         Err(e) => {
-            eprintln!("[main] GPU renderer unavailable, falling back to CPU path: {e}");
+            eprintln!("[main] GPU renderer unavailable; dock rendering is disabled: {e}");
             state.gpu_available = false;
         }
     }
@@ -395,8 +393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (app_id, anim) in state.animations.iter_mut() {
             if anim.update() {
                 if let Some(frame) = anim.current_frame() {
-                    // FIX (v1.5.5): Store animated icon frame as Arc<[u8]> so
-                    // the cache shares data with Slint and GPU paths.
+                    // Store animated icon frames as shared bytes for GPU uploads.
                     state
                         .icon_cache
                         .insert(app_id.clone(), (Arc::from(frame.rgba.as_slice()), frame.width));

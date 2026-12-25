@@ -124,13 +124,16 @@ pub struct TrayAction {
     pub y: i32,
 }
 
-/// Compact status-bar data sampled outside the Wayland render loop. Values are
-/// display-ready strings so the renderer does no process or filesystem I/O.
+/// Compact status-bar data sampled outside the Wayland render loop. Display
+/// values are ready for rendering without process or filesystem I/O.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemBarSnapshot {
     pub keyboard_layout: String,
     pub download_rate: String,
     pub upload_rate: String,
+    /// Whether the active network interface is wireless; false when wired or
+    /// unavailable.
+    pub network_is_wireless: bool,
     pub date: String,
     pub time: String,
 }
@@ -148,9 +151,18 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
+/// Maximum default-output volume supported by the audio mixer, as a linear
+/// multiplier (1.53 corresponds to 153%).
+pub const MAX_OUTPUT_VOLUME: f32 = 1.53;
+
+/// Maximum application-stream volume supported by the audio mixer, as a linear
+/// multiplier (2.0 corresponds to 200%).
+pub const MAX_STREAM_VOLUME: f32 = 2.0;
+
 /// Active audio stream from PipeWire (e.g., a playing application).
 ///
 /// Each stream has its own PipeWire node ID that can be controlled independently.
+/// Stream volume is a linear multiplier in `0.0..=MAX_STREAM_VOLUME`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioStream {
     pub id: u32,

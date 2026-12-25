@@ -603,7 +603,7 @@ impl Default for MountedVolumesWidgetConfig {
 
 impl MountedVolumesWidgetConfig {
     /// Clamp button geometry, validate colors, and bound filesystem scan cadence.
-    fn validate(self) -> Self {
+    pub(crate) fn validate(self) -> Self {
         let defaults = Self::default();
         Self {
             close_button_enabled: self.close_button_enabled,

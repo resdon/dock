@@ -1,9 +1,11 @@
 # ADR 005: WAYDOCK Core Engineering Priorities
 
-**Status**: Accepted  
-**Date**: 2026-11-10  
-**Scope**: All subsystems (renderer, physics, Wayland, PipeWire, UI, system)  
-**Replaces**: No prior ADR; this is the foundational priority document.
+- **Status**: Accepted; the Slint integration details are superseded by ADR 006.
+- **Date**: 2026-11-10
+- **Scope**: All subsystems (renderer, physics, Wayland, PipeWire, UI, system)
+- **Replaces**: No prior ADR; this is the foundational priority document.
+
+The priority ordering remains in force. ADR 006 supersedes only the obsolete Slint integration decisions below.
 
 ---
 

@@ -6,7 +6,7 @@
 //!
 //! # Usage
 //! ```rust
-//! use dock::diagnostics::HealthMonitor;
+//! use library::diagnostics::HealthMonitor;
 //!
 //! let monitor = HealthMonitor::new();
 //! let status = monitor.check_all();
@@ -66,11 +66,7 @@ pub struct HealthMonitor {
 }
 
 impl HealthMonitor {
-    /// Create a new health monitor.
-    ///
-    /// # Arguments
-    /// * `check_interval` - How often to run health checks.
-    /// * `failure_threshold` - Consecutive failures before marking unhealthy.
+    /// Create a health monitor with unknown subsystem states and the default interval.
     pub fn new() -> Self {
         let now = Instant::now();
         Self {

@@ -100,7 +100,6 @@ pub mod renderer;
 pub mod scene;
 pub mod shaders;
 pub mod shaping;
-pub mod slint;
 pub mod surface;
 pub mod text;
 pub(crate) mod text_render;
@@ -191,13 +190,6 @@ pub use wayland::{
     TouchEvent, TouchEventType, TouchId, VisualPopup, WaylandConnection, WaylandPopup,
     WaylandPopupConfig, WaylandPopupId, WaylandWindow, WaylandWindowConfig, WaylandWindowId,
     WindowState, WindowType,
-};
-
-// Slint integration and widget types
-pub use slint::{
-    BluetoothAction, BluetoothState, BluetoothWidget, DashConfig, DeviceEntry, DockItem,
-    DockWidget, SlintComponent, SlintEvent, SlintIntegrationConfig, SlintMouseButton,
-    SlintRenderMode, WidgetId, WidgetRegistry,
 };
 
 // GPU backend types

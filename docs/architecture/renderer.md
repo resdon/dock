@@ -47,24 +47,26 @@ flowchart TD
 
 ### Current Rendering Architecture
 
-The dock uses a **hybrid rendering approach**:
+The dock and its popup/widget surfaces use the wgpu renderer and Wayland DMA-BUF presentation:
 
 | Component | Rendering Method | Path |
 |-----------|-----------------|------|
-| **Main dock** | Slint software renderer | Slint → CPU pixel buffer → Wayland SHM |
-| **Popups** | wgpu-api (when GPU features needed) | wgpu-api → wgpu → Vulkan → Wayland DMA-BUF |
+| **Main dock** | wgpu-api | wgpu-api → wgpu → Vulkan → Wayland DMA-BUF |
+| **Popups and widget surfaces** | wgpu-api | wgpu-api → wgpu → Vulkan → Wayland DMA-BUF |
 
-**Slint Integration**: The main dock uses Slint's `MinimalSoftwareWindow` for headless rendering. This is the correct pattern for Slint on Wayland without a windowing system. Slint renders to CPU pixel buffers which are then presented via Wayland SHM.
-
-**wgpu-api Backend**: Owns the GPU device, pipelines, texture resources, and frame submission. The application uses it for the dock and selected popup/widget surfaces through DMA-BUF when available; these paths retain their CPU/SHM fallback. GPU draw commands describe logical-pixel geometry where documented, and DMA-BUF rendering applies the supplied logical-to-physical scale.
+**wgpu-api Backend**: Owns the GPU device, pipelines, texture resources, and frame submission. The application renders dock and popup/widget surfaces through DMA-BUF; GPU draw commands describe logical-pixel geometry where documented, and rendering applies the supplied logical-to-physical scale. There is no Slint renderer or CPU rendering fallback.
 
 ### Rendering Fixes and Integration Notes
 
 - Text draw commands are prepared together in a single batch through the renderer-owned glyphon text manager and rendered in the same pass as shapes and images. Glyphon preparation replaces its pending glyph vertices, so splitting text across prepare calls can overwrite earlier labels. The atlas's in-use set is reset once per frame so stale, changing window-title glyphs can be evicted instead of accumulating until text preparation fails.
-- The textured and solid pipelines, uniform bindings, and sampled-texture bindings share a compatible bind-group layout. Sampled texture bind groups are cached with their textures.
-- Interleaved solid-shape and textured-image commands preserve submission order; adjacent compatible primitives still share vertex uploads and draw spans, keeping popup overlays above preview images.
+- The textured, solid, and SDF pipelines use a compatible renderer-owned uniform bind-group layout. Sampled texture bind groups are cached with their textures.
+- Interleaved solid, SDF-shape, and textured-image commands preserve submission order; adjacent compatible primitives share vertex uploads and draw spans, keeping popup overlays above preview images.
+- Rounded rectangles, stroked rectangles, and circles use a renderer-owned SDF pipeline: one padded quad carries logical geometry converted to physical-pixel distance parameters, and fragment derivatives smooth the outer and inset-stroke coverage. The uniform corner radius is clamped to half the smaller dimension; ordinary sharp, unstroked rectangles stay on the solid pipeline.
 - The date/time surface is positioned 14 logical pixels left of its calculated horizontal anchor beside the dock, consistently at startup and after dock geometry changes.
 - The date/time widget's weekday and date use the existing right-hand column, centered 12 logical pixels toward the clock; the column's text-fitting width is unchanged.
+- Bundled SVGs and widget icon assets are organized under `assets/svg/`: application icons live in `apps/`, widget controls in `gui/`, status/keyboard icons in `systray/` (including keyboard flags and network-manager animation frames), and mounted-volume icons in `systray/volume-widget/`. Bundled fonts, including `font.ttf` and `Final Draft.otf`, live under `assets/fonts/` and are installed under `/usr/share/dock/fonts/`.
+- The dashed-block shortcuts use bundled Bluetooth, CPU, audio, and network-server SVGs; its network shortcut selects `network-wired.svg` or `network-wireless.svg` from the active interface type sampled off the render path. The mounted-volume panel uses the bundled `drive-harddisk.svg` for local/removable/optical filesystems and `icloud.svg` for remote filesystems.
+- Named bundled SVGs are also available through the icon resolver for application and StatusNotifier icons. It checks `systray/`, `systray/volume-widget/`, and `buttons/` in source, user-data, and system asset locations before regular theme lookup; keyboard flags and other unrelated nested assets are not scanned.
 - Static dock, tray, and dashed-widget icons use stable texture keys so redraws do not recreate GPU textures. Dynamic window-capture frames replace their cached texture.
 - DMA-BUF widget rendering converts logical geometry and text to physical pixels before drawing. The scale-aware API takes physical target dimensions and a logical-to-physical scale factor.
 - Window-list rows have dashed separators; only the row under the pointer receives a dashed perimeter. When the pointer leaves, the list closes after the configured popup timeout, capped at two seconds.

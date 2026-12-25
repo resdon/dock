@@ -1,7 +1,7 @@
-//! Wayland and Slint compatibility tests
+//! Wayland compatibility tests
 //!
 //! These tests verify that the dock interacts correctly with the Wayland compositor
-//! and that Slint widgets render and behave correctly.
+//! and that its surfaces behave correctly.
 //! They require a running Wayland display server.
 
 #[cfg(test)]
@@ -28,26 +28,5 @@ mod wayland_tests {
     #[ignore = "requires running Wayland compositor/display (review #377)"]
     fn test_frame_callback() {
         // Placeholder: requires live compositor integration harness.
-    }
-}
-
-#[cfg(test)]
-mod slint_tests {
-    #[test]
-    #[ignore = "requires Slint runtime/platform setup in CI environment (review #377)"]
-    fn test_widget_rendering() {
-        // Placeholder: requires rendering harness.
-    }
-
-    #[test]
-    #[ignore = "requires Slint runtime/platform setup in CI environment (review #377)"]
-    fn test_text_rendering() {
-        // Placeholder: requires rendering harness.
-    }
-
-    #[test]
-    #[ignore = "requires Slint runtime/platform setup in CI environment (review #377)"]
-    fn test_layout_behavior() {
-        // Placeholder: requires rendering harness.
     }
 }

@@ -10,7 +10,7 @@ This document is the **primary entry point** for any AI coding agent working on 
 - A **physics engine** with springs, rigid bodies, and force fields for natural UI animation
 - **Wayland client integration** for window management and input
 - **PipeWire integration** for screen/window capture and video streams
-- A **Slint-based widget system** for dock icons and UI components
+- Rust-implemented dock widgets and UI components
 - A **scene graph** for hierarchical rendering
 
 ## Codebase Structure
@@ -46,7 +46,6 @@ dock/
 │   ├── services/             ← Background services (PipeWire, monitoring)
 │   ├── resolvers/            ← Icon, application, process resolution
 │   └── ...
-└── ui.slint                  ← Slint UI definition
 ```
 
 ## Subsystem Summary
@@ -286,7 +285,7 @@ The `docs/testing/` directory contains the mandatory testing protocol and 8-laye
 - `.github/workflows/ci.yml` — GitHub Actions: static analysis, dependency audit, physics tests, docs build
 
 **Tests:**
-- `tests/compatibility.rs` — Wayland and Slint compatibility test framework
+- `tests/compatibility.rs` — Wayland compatibility test framework
 
 ## Core Engineering Priorities
 
@@ -295,19 +294,15 @@ Per [ADR 005](docs/decisions/005-waydock-priorities.md), these priorities are ma
 1. **Lowest possible CPU usage**
 2. **Lowest possible system RAM usage**
 3. **Highest possible responsiveness**
-4. **Graphics, animations, interactivity and Slint integration**
+4. **Graphics, animations, interactivity and UI integration**
 5. **Lowest possible VRAM usage**
 
 Key rules: event-driven Wayland loop, zero idle rendering, no steady-state heap allocations, analytical springs over general-purpose physics, bounded caches, lazy allocation.
 
 ## Rendering Architecture Note
 
-The dock uses a **hybrid rendering approach**:
-- **Main dock**: Slint software renderer → CPU pixel buffer → Wayland SHM. This is the correct pattern for headless Slint on Wayland.
-- **Popups**: wgpu-api GPU backend when GPU features are needed.
+The dock uses GPU rendering through `wgpu-api` and presents frames through Wayland DMA-BUF. The main dock and its popups do not use Slint or a CPU rendering fallback.
 - **FemtoVG**: Removed. All FemtoVG rendering has been eliminated.
-
-Slint's `unstable-wgpu-30` feature is enabled, but full GPU integration for the main dock is not possible without replacing Slint entirely with wgpu-api's scene graph. The current architecture preserves Slint for widget semantics while providing a wgpu backend for future GPU features.
 
 ## Reference Library
 
@@ -318,7 +313,7 @@ The `docs/reference/` directory contains detailed documentation for all major de
 | GPU Rendering | [gpu-rendering.md](docs/reference/gpu-rendering.md) | wgpu, Vulkan, wgpu-dmabuf |
 | Wayland & Windowing | [wayland.md](docs/reference/wayland.md) | wayland-client, wayland-protocols, smithay, raw-window-handle |
 | PipeWire & Capture | [pipewire.md](docs/reference/pipewire.md) | pipewire, pipewire-sys, libspa-sys |
-| UI & Widgets | [slint.md](docs/reference/slint.md) | slint, slint-build |
+| UI & Widgets | [gui.md](docs/architecture/gui.md) | Rust GUI models and widgets |
 | Image & SVG | [image-svg.md](docs/reference/image-svg.md) | image, resvg, usvg, tiny-skia, cairo, fast_image_resize |
 | Text & Fonts | [text-fonts.md](docs/reference/text-fonts.md) | cosmic-text, fontdb, swash, fontdue |
 | Physics & Math | [physics.md](docs/reference/physics.md) | rapier2d, nalgebra, glam, bytemuck |

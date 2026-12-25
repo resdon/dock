@@ -179,13 +179,11 @@ pub fn draw_main_dock(
 
     dock.dock_state = Some(dock_state.clone());
 
-    // GPU rendering path via DMA-BUF: renders the dock through wgpu-api
-    // and presents via DMA-BUF zero-copy sharing with the Wayland compositor.
-    // Falls back to Slint CPU rendering if GPU is unavailable or fails.
+    // Render the dock through wgpu-api and present via DMA-BUF zero-copy sharing
+    // with the Wayland compositor.
     use wayland_client::Proxy;
 
-    // Build draw commands from dock state for GPU rendering.
-    // Layout matches the Slint ui.slint definition exactly:
+    // Build draw commands from dock state for GPU rendering:
     // - Background: full dock rectangle with configurable color/border
     // - Icons: 48px base size, y=6px, 12px left padding, 8px spacing between items
     // - Running dashes: 32px span centered under each icon, y=58px, 2px height
@@ -259,8 +257,8 @@ pub fn draw_main_dock(
         // so all layout coordinates must be scaled accordingly.
         let scale = dock_scale as f32;
 
-        // Layout constants matching ui.slint exactly (in logical pixels),
-        // scaled to physical pixels for GPU rendering.
+        // Layout constants use logical pixels and are scaled to physical pixels
+        // for GPU rendering.
         let icon_size = frame.box_size as f32;
         let icon_scale = icon_size / 48.0;
         let icon_size_px = icon_size * scale;
@@ -324,7 +322,7 @@ pub fn draw_main_dock(
             },
         });
 
-        // Calculate drag target slot index for sliding animation (matches slint_dock.rs)
+        // Calculate the drag target slot index for the sliding animation.
         let item_slot_width = (frame.box_size as f32 + frame.spacing as f32) * scale;
         let padding_logical = frame.spacing as f32 * 1.5; // 12px logical padding
         let (gpu_drag_source_idx, gpu_drag_target_slot) = if is_dragging {
@@ -347,14 +345,12 @@ pub fn draw_main_dock(
             (-1, -1)
         };
 
-        // Draw icons and running indicators — layout matches ui.slint exactly
+        // Draw icons and running indicators using the dock's configured layout.
         for (i, pin) in dock_state.pins.iter().enumerate() {
             // FIX (v1.5.5): Skip the dragged icon — it will be drawn at the cursor
             // position below. Before this fix, the icon was rendered at both its
             // original dock slot and at the cursor position, creating a duplicate.
-            // The Slint (CPU fallback) path already handled this correctly: ui.slint
-            // sets opacity: 0 on the dragged TouchArea. The GPU path was missing
-            // the equivalent skip.
+            // The dragged icon is rendered separately at the cursor position.
             if is_dragging && dragged_app_id.is_some_and(|id| *id == pin.app_id) {
                 continue;
             }
@@ -470,7 +466,7 @@ pub fn draw_main_dock(
             let icon_x = px + (ps - scaled_ps) / 2.0;
             let icon_y = py + (ps - scaled_ps) / 2.0;
 
-            // Hover highlight: colored outline behind icon (matches ui.slint icon_outline)
+            // Hover highlight: colored outline behind the icon.
             if config.hover_highlight && dock_state.hovered_index == Some(i) {
                 let thickness = scale.max(1.0);
                 let outline_offset = 2.0 * thickness;
@@ -589,7 +585,7 @@ pub fn draw_main_dock(
                 }
             }
 
-            // Running indicator dashes — match ui.slint 32px-span design exactly
+            // Running indicator dashes use a 32px span centered under each icon.
             if pin.is_running {
                 let window_count = pin.running_count.min(5);
                 let config = dash_configs.get(window_count - 1);
@@ -636,7 +632,6 @@ pub fn draw_main_dock(
         //
         // Before this fix, the GPU path had no drag ghost at all — the icon simply
         // disappeared from its original position with nothing following the cursor.
-        // The Slint path already drew the drag ghost via draw_dragged_icon().
         if is_dragging {
             if let Some(app_id) = dragged_app_id {
                 if let Some(texture_id) = icon_textures.get(app_id) {

@@ -4,6 +4,8 @@
 **Date**: 2026-11-12
 **Status**: Complete
 
+**Historical note**: This v1.5.5 snapshot predates ADR 006; its Slint-specific icon-cache discussion describes the then-existing code, not the current widget architecture.
+
 ## Executive Summary
 
 The memory audit identified **PipeWire capture** and **icon cache** as the largest consumers, accounting for ~70% of total memory usage. All prioritized optimizations have been implemented, reducing typical usage from ~120 MB to ~47 MB.

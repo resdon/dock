@@ -1,0 +1,7 @@
+{
+  "panel_margin": 12,
+  "corner_radius": 12.0,
+  "font_scale": 1.0,
+  "layout_helper": "xkb-monitor",
+  "layout_helper_args": ["-n"]
+}
