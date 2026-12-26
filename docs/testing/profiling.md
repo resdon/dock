@@ -19,6 +19,18 @@ cargo build --profile profiling
 ./target/profiling/dock
 ```
 
+## Optional Runtime Telemetry
+
+Dock and its GPU-backed standalone widgets can write a `[RESOURCE]` process
+snapshot to stderr every 10 seconds after a one-second warm-up. This lightweight
+sampler is disabled by default; set `DOCK_RESOURCE_PROFILE=1` to enable it, and
+`DOCK_RESOURCE_INTERVAL_SECS` to adjust the interval to 2–60 seconds. It includes
+process CPU, RSS and PSS, plus process GPU utilization/VRAM when exposed by the
+driver. PSS is proportional shared-page accounting, and GPU metrics marked
+`N/A` are unavailable per-process measurements, not zero usage. Use the tools
+below for call stacks, heap allocation attribution, frame timelines, or GPU pass
+timing.
+
 ## Profiling Toolkit
 
 ### Tracy — CPU/GPU Timeline Profiler

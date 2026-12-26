@@ -1,8 +1,10 @@
-//! Comprehensive GPU/CPU/RAM resource monitoring.
+//! Caller-driven resource estimates and performance bookkeeping.
 //!
-//! This module provides detailed tracking of all resource consumption across
-//! the rendering pipeline: GPU memory (VRAM), CPU memory (RAM), cache hit rates,
-//! buffer allocation patterns, texture lifecycle, and system resource limits.
+//! This module provides types for recording caller-supplied GPU/CPU memory
+//! estimates, cache counters, frame statistics, and system limits. It does not
+//! inspect wgpu allocations, query physical VRAM, or automatically receive
+//! allocation events from the renderer. For process RSS/PSS and driver-reported
+//! process VRAM, the application uses its Linux resource telemetry service.
 //!
 //! ## Architecture
 //!
@@ -28,17 +30,13 @@
 //! └──────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! ## Integration Points
+//! ## Measurement Boundary
 //!
-//! - **gpu.rs**: TextureCache, BufferCache, GpuResources report memory usage
-//! - **glyph.rs**: GlyphAtlas reports atlas memory consumption
-//! - **video.rs**: VideoManager reports frame buffer memory
-//! - **renderer.rs**: Renderer aggregates all resource reports
-//!
-//! ## Monitoring Strategy
-//!
-//! All monitoring is CPU-side. GPU-side monitoring (query pools, timestamps)
-//! is designed for future integration via wgpu's timestamp query features.
+//! The counters in this module are bookkeeping, not a driver query. Consumers
+//! must explicitly report allocations and deallocations, and any supplied
+//! sizes are estimates unless measured by the caller. wgpu does not expose a
+//! portable per-resource VRAM usage API; driver-level process counters are
+//! collected outside this crate by the application.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

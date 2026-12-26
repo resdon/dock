@@ -68,6 +68,54 @@ pub(crate) fn date_time_block_bottom_margin(
     (output_height - dock_bottom_edge).max(0)
 }
 
+pub(crate) fn date_time_block_layer_margins(
+    output_size: (i32, i32),
+    dock_width: i32,
+    dock_height: i32,
+    gap: i32,
+    block_width: i32,
+    margin: i32,
+    anchor: &crate::config::DockAnchor,
+) -> (i32, i32, i32, i32) {
+    match anchor {
+        crate::config::DockAnchor::Bottom => {
+            let (right, _) = date_time_block_horizontal_margins(
+                output_size.0,
+                dock_width,
+                gap,
+                block_width,
+                margin,
+                anchor,
+            );
+            let bottom = date_time_block_bottom_margin(output_size.1, dock_height, margin, anchor);
+            (0, right, bottom, 0)
+        }
+        crate::config::DockAnchor::Top => {
+            let (right, _) = date_time_block_horizontal_margins(
+                output_size.0,
+                dock_width,
+                gap,
+                block_width,
+                margin,
+                anchor,
+            );
+            (margin, right, 0, 0)
+        }
+        crate::config::DockAnchor::Left => (margin, 0, 0, margin),
+        crate::config::DockAnchor::Right => (margin, margin, 0, 0),
+    }
+}
+
+pub(crate) fn vertical_sidecar_bottom_margin(
+    output_height: i32,
+    dock_height: i32,
+    gap: i32,
+    sidecar_height: i32,
+) -> i32 {
+    let dock_bottom = output_height / 2 + dock_height / 2;
+    (output_height - dock_bottom - gap - sidecar_height).max(0)
+}
+
 fn raw_window_app_id(window: &crate::state::WindowState) -> String {
     window
         .app_id
@@ -257,7 +305,16 @@ impl AppState {
         // actual surface dimensions, not AppState::width (which is the output
         // width), otherwise hit-testing is shifted on small dock surfaces.
         let dock = self.docks.first();
-        let dock_width = dock.map(|d| d.width as f64).unwrap_or(self.width as f64);
+        let is_vertical = crate::app::dock_layout::is_vertical(&self.config.anchor);
+        let dock_width = dock
+            .map(|d| {
+                if is_vertical {
+                    d.height as f64
+                } else {
+                    d.width as f64
+                }
+            })
+            .unwrap_or(self.width as f64);
         let app_row_height = DOCK_HEIGHT;
 
         if x < 0.0 || y < 0.0 || x >= dock_width || y >= app_row_height {
@@ -319,60 +376,93 @@ impl AppState {
     /// sends its matching configure event.
     pub fn sync_dock_surface_width(&mut self, app_count: usize) -> bool {
         let tray_item_count = self.tray_items.len();
-        let desired_width = {
-            let app_count = app_count.max(1) as i32;
-            let app_row_width = app_count * (48 + 8) - 8;
-            (app_row_width + 24).max(72) as u32
+        let (desired_surface_width, desired_surface_height) = crate::app::dock_layout::surface_size(
+            app_count,
+            self.config.dock_height,
+            &self.config.anchor,
+        );
+        let desired_width = if crate::app::dock_layout::is_vertical(&self.config.anchor) {
+            desired_surface_height
+        } else {
+            desired_surface_width
         };
-        let hidden = self.hide_state.is_fully_hidden();
+        let hidden = self.dock_manually_hidden || self.hide_state.is_fully_hidden();
         let compositor_state = &self.compositor_state;
         let mut changed = false;
 
         for dock in &mut self.docks {
-            if dock.requested_width == desired_width {
+            if dock.requested_width == desired_width
+                && dock.width == desired_surface_width
+                && dock.height == desired_surface_height
+            {
                 continue;
             }
 
-            let previous_width = dock.width;
             dock.requested_width = desired_width;
-            if previous_width == desired_width {
-                continue;
-            }
-
-            dock.width = desired_width;
+            dock.width = desired_surface_width;
+            dock.height = desired_surface_height;
             dock.configured = false;
             dock.status_strip_rendered = false;
             if let Some(widget_bar) = dock.status_widget_bar.as_mut() {
                 let tray_box_width = 76;
                 let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
-                let y = (app_row_height - 72) / 2;
                 let tray_width = if tray_item_count == 0 {
                     0
                 } else {
                     tray_box_width
                 };
-                let bar_x =
-                    desired_width as i32 + 8 + tray_width + if tray_width > 0 { 8 } else { 0 };
-                widget_bar.position = (bar_x, y);
-                widget_bar.subsurface.set_position(bar_x, y);
+                let position = if crate::app::dock_layout::is_vertical(&self.config.anchor) {
+                    (
+                        (desired_surface_width as i32 - 72) / 2,
+                        desired_width as i32 + 8 + tray_width + if tray_width > 0 { 8 } else { 0 },
+                    )
+                } else {
+                    let y = (app_row_height - 72) / 2;
+                    (
+                        desired_width as i32 + 8 + tray_width + if tray_width > 0 { 8 } else { 0 },
+                        y,
+                    )
+                };
+                widget_bar.position = position;
+                widget_bar.subsurface.set_position(position.0, position.1);
             }
             if let Some(system_bar) = dock.system_status_bar.as_mut() {
                 let strip_width = desired_width.max(360) as i32;
-                let bar_x = (desired_width as i32 - strip_width) / 2;
-                let bar_y = crate::state::dock::DOCK_HEIGHT as i32 + 6;
+                let (bar_x, bar_y) = if crate::app::dock_layout::is_vertical(&self.config.anchor) {
+                    (
+                        (desired_surface_width as i32 - strip_width) / 2,
+                        desired_width as i32 + 6,
+                    )
+                } else {
+                    (
+                        (desired_surface_width as i32 - strip_width) / 2,
+                        crate::state::dock::DOCK_HEIGHT as i32 + 6,
+                    )
+                };
                 system_bar.position = (bar_x, bar_y);
                 system_bar.subsurface.set_position(bar_x, bar_y);
                 system_bar.width = strip_width as u32;
             }
-            // Only change the width; use config dock height to keep the dock positioned correctly
-            let dock_height = self.config.dock_height;
-            dock.surface.set_size(desired_width, dock_height);
+            dock.surface
+                .set_size(desired_surface_width, desired_surface_height);
             if hidden {
                 // Resizing a hidden layer surface must also resize its 3px
                 // bottom reveal region; Wayland preserves the old region.
                 // Clone qh only when actually needed (width changed and dock is hidden).
                 let qh = self.qh.clone();
-                dock.update_input_region(compositor_state, true, 0, desired_width as i32, &qh);
+                dock.update_input_region(
+                    compositor_state,
+                    true,
+                    0,
+                    if crate::app::dock_layout::is_vertical(&self.config.anchor) {
+                        desired_surface_height as i32
+                    } else {
+                        desired_surface_width as i32
+                    },
+                    self.dock_manually_hidden,
+                    &self.config.anchor,
+                    &qh,
+                );
             } else {
                 dock.surface.wl_surface().commit();
             }
@@ -380,6 +470,7 @@ impl AppState {
         }
 
         if changed {
+            self.sync_dock_handle_position();
             // Reposition both blocks to follow the dock's new width.
             self.sync_dashed_block_position();
             self.sync_running_apps_block_position();
@@ -387,6 +478,98 @@ impl AppState {
             self.needs_redraw = true;
         }
         changed
+    }
+
+    /// Repositions each handle at the bottom of its output after geometry changes.
+    pub fn sync_dock_handle_position(&mut self) {
+        let output_state = &self.output_state;
+        let anchor = &self.config.anchor;
+        let margin = self.config.margin;
+
+        for dock in &mut self.docks {
+            let Some(handle) = dock.dock_handle_surface.as_mut() else {
+                continue;
+            };
+            let output_size = output_state
+                .info(&dock.output)
+                .and_then(|info| info.logical_size)
+                .unwrap_or((1920, 1080));
+            let position = crate::app::dock_handle::subsurface_position(
+                output_size,
+                dock.width as i32,
+                dock.height as i32,
+                margin,
+                anchor,
+            );
+            if handle.position != position {
+                handle.subsurface.set_position(position.0, position.1);
+                handle.surface.commit();
+                handle.position = position;
+            }
+        }
+    }
+
+    /// Toggles the whole dock's visibility without changing the configured auto-hide mode.
+    pub fn toggle_dock_visibility(&mut self) {
+        self.dock_manually_hidden = !self.dock_manually_hidden;
+        let hidden = self.dock_manually_hidden;
+        self.hide_state.hide_timer = None;
+        self.hide_state.current_alpha = if hidden { 0.0 } else { 1.0 };
+        self.hide_state.target_alpha = self.hide_state.current_alpha;
+        self.hide_state.mode = if hidden {
+            crate::graphics::hide::Mode::Hidden
+        } else {
+            crate::graphics::hide::Mode::Visible
+        };
+        self.hide_state.just_became_hidden = false;
+        self.hide_state.just_became_visible = false;
+        self.close_context_menu_now();
+        self.close_window_list_now();
+        self.audio_panel_open = false;
+        self.audio_slider_drag = None;
+        self.bluetooth_panel_open = false;
+        self.rclone_panel_open = false;
+        self.process_panel_open = false;
+        self.hover_state.is_visible = false;
+        self.hover_state.app_id = None;
+        self.set_dock_input_region(hidden, 0, 0, hidden, &self.config.anchor, &self.qh);
+        for dock in &self.docks {
+            if let Some(block) = dock.dashed_block_surface.as_ref() {
+                let region = self
+                    .compositor_state
+                    .wl_compositor()
+                    .create_region(&self.qh, ());
+                if !hidden {
+                    region.add(0, 0, block.width as i32, block.height as i32);
+                }
+                block.surface.wl_surface().set_input_region(Some(&region));
+                region.destroy();
+                block.surface.wl_surface().commit();
+            }
+            if let Some(block) = dock.running_apps_block_surface.as_ref() {
+                if hidden {
+                    let region = self
+                        .compositor_state
+                        .wl_compositor()
+                        .create_region(&self.qh, ());
+                    block.surface.wl_surface().set_input_region(Some(&region));
+                    region.destroy();
+                    block.surface.wl_surface().commit();
+                } else {
+                    crate::app::running_apps_block::configure_grid_input_region(
+                        block.surface.wl_surface(),
+                        &self.compositor_state,
+                        &self.qh,
+                        block.expanded,
+                        &self.config.anchor,
+                        block.height,
+                    );
+                    block.surface.wl_surface().commit();
+                }
+            }
+        }
+        self.needs_redraw = true;
+        self.last_interact_time = std::time::Instant::now();
     }
 
     /// Reposition the dashed block layer surface when the dock's width changes.
@@ -425,14 +608,22 @@ impl AppState {
                     db.surface.set_margin(margin, 0, 0, left_margin.max(0));
                 }
                 crate::config::DockAnchor::Left => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap;
-                    db.surface.set_margin(0, 0, bottom_margin.max(0), margin);
+                    let bottom_margin = vertical_sidecar_bottom_margin(
+                        output_size.1,
+                        surface_height,
+                        gap,
+                        config.dashed_block_height as i32,
+                    );
+                    db.surface.set_margin(0, 0, bottom_margin, margin);
                 }
                 crate::config::DockAnchor::Right => {
-                    let dock_bottom_edge = (output_size.1 / 2) + (surface_height / 2);
-                    let bottom_margin = output_size.1 - dock_bottom_edge - gap;
-                    db.surface.set_margin(0, margin, bottom_margin.max(0), 0);
+                    let bottom_margin = vertical_sidecar_bottom_margin(
+                        output_size.1,
+                        surface_height,
+                        gap,
+                        config.dashed_block_height as i32,
+                    );
+                    db.surface.set_margin(0, margin, bottom_margin, 0);
                 }
             }
             db.surface.wl_surface().commit();
@@ -468,8 +659,8 @@ impl AppState {
 
     /// Reposition the date/time block when the dock's geometry changes.
     ///
-    /// Keep the block beside the dock and align its bottom edge with the dock's
-    /// bottom edge for each configured anchor.
+    /// Horizontal docks keep the block beside the app row; vertical docks pin
+    /// it to the output's top-left or top-right corner.
     pub fn sync_date_time_block_position(&mut self) {
         let config = &self.config;
         let gap = config.date_time_block_gap_from_dock as i32;
@@ -484,41 +675,20 @@ impl AppState {
                 .info(&dock.output)
                 .and_then(|info| info.logical_size)
                 .unwrap_or((1920, 1080));
-            let output_width = output_size.0;
             let dock_width = dock.width as i32;
             let surface_height = dock.height as i32;
             let dt_width = config.date_time_block_width as i32;
-            let (dt_right_margin, dt_left_margin) = date_time_block_horizontal_margins(
-                output_width,
+            let margins = date_time_block_layer_margins(
+                output_size,
                 dock_width,
+                surface_height,
                 gap,
                 dt_width,
                 margin,
                 &config.anchor,
             );
-            let bottom_margin = date_time_block_bottom_margin(
-                output_size.1,
-                surface_height,
-                margin,
-                &config.anchor,
-            );
-
-            match config.anchor {
-                crate::config::DockAnchor::Bottom => {
-                    dt.surface.set_margin(0, dt_right_margin, bottom_margin, 0);
-                }
-                crate::config::DockAnchor::Top => {
-                    dt.surface.set_margin(0, dt_right_margin, bottom_margin, 0);
-                }
-                crate::config::DockAnchor::Left => {
-                    dt.surface
-                        .set_margin(0, 0, bottom_margin.max(0), dt_left_margin);
-                }
-                crate::config::DockAnchor::Right => {
-                    dt.surface
-                        .set_margin(0, dt_right_margin, bottom_margin.max(0), 0);
-                }
-            }
+            dt.surface
+                .set_margin(margins.0, margins.1, margins.2, margins.3);
             dt.surface.wl_surface().commit();
         }
     }
@@ -528,6 +698,8 @@ impl AppState {
         is_hidden: bool,
         container_start_x: i32,
         container_width: i32,
+        manually_hidden: bool,
+        anchor: &crate::config::DockAnchor,
         qh: &QueueHandle<AppState>,
     ) {
         // Use each layer surface's negotiated width. AppState::width is not the
@@ -536,13 +708,19 @@ impl AppState {
             let effective_width = if container_width > 0 {
                 container_width
             } else {
-                dock.width as i32
+                if crate::app::dock_layout::is_vertical(anchor) {
+                    dock.height as i32
+                } else {
+                    dock.width as i32
+                }
             };
             dock.update_input_region(
                 &self.compositor_state,
                 is_hidden,
                 container_start_x,
                 effective_width,
+                manually_hidden,
+                anchor,
                 qh,
             );
         }
@@ -553,7 +731,8 @@ impl AppState {
 mod tests {
     use super::{
         date_time_block_bottom_margin, date_time_block_horizontal_margins,
-        date_time_block_right_margin,
+        date_time_block_layer_margins, date_time_block_right_margin,
+        vertical_sidecar_bottom_margin,
     };
     use crate::config::DockAnchor;
 
@@ -628,5 +807,75 @@ mod tests {
                 date_time_block_bottom_margin(output_height, dock_height, margin, &anchor);
             assert_eq!(output_height - bottom_margin, dock_bottom_edge);
         }
+    }
+
+    #[test]
+    fn date_time_block_uses_top_corners_for_vertical_docks() {
+        let output_size = (1920, 1080);
+        let dock_size = (60, 296);
+        let gap = 8;
+        let block_width = 384;
+        let margin = 10;
+
+        assert_eq!(
+            date_time_block_layer_margins(
+                output_size,
+                dock_size.0,
+                dock_size.1,
+                gap,
+                block_width,
+                margin,
+                &DockAnchor::Left,
+            ),
+            (margin, 0, 0, margin)
+        );
+        assert_eq!(
+            date_time_block_layer_margins(
+                output_size,
+                dock_size.0,
+                dock_size.1,
+                gap,
+                block_width,
+                margin,
+                &DockAnchor::Right,
+            ),
+            (margin, margin, 0, 0)
+        );
+    }
+
+    #[test]
+    fn top_anchored_date_time_block_shares_the_dock_top_edge() {
+        let output_size = (1920, 1080);
+        let dock_size = (1000, 60);
+        let margin = 20;
+
+        let (top, right, bottom, left) = date_time_block_layer_margins(
+            output_size,
+            dock_size.0,
+            dock_size.1,
+            8,
+            384,
+            margin,
+            &DockAnchor::Top,
+        );
+
+        assert_eq!(top, margin);
+        assert!(right > 0);
+        assert_eq!(bottom, 0);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn vertical_sidecar_margin_places_its_top_below_the_dock() {
+        let output_height = 1080;
+        let dock_height = 296;
+        let gap = 8;
+        let sidecar_height = 80;
+        let bottom_margin =
+            vertical_sidecar_bottom_margin(output_height, dock_height, gap, sidecar_height);
+        let actual_top = output_height - bottom_margin - sidecar_height;
+        let dock_bottom = output_height / 2 + dock_height / 2;
+
+        assert_eq!(actual_top, dock_bottom + gap);
     }
 }

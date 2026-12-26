@@ -6,27 +6,42 @@
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use std::collections::HashMap;
 use wayland_client::backend::ObjectId;
+use wayland_client::Proxy;
 
-use crate::app::popup_layout::{
-    context_menu_rows, row_index_at_scaled_y, total_row_height, window_list_rows,
-};
+use crate::app::popup_layout::{context_menu_rows, row_index_at_scaled_y, total_row_height};
 use crate::geometry::popup::{PopupGeometry, PopupType};
 use crate::handlers::dock::{get_windows_for_app, handle_dock_press, handle_dock_release};
 use crate::handlers::popup::{execute_menu_action, open_context_menu, open_tray_context_menu};
 use crate::models::system::WindowId;
 use crate::pointer::coordinates::calculate_popup_anchor;
+use crate::services::browser_tabs::{BrowserTab, BrowserTabCommand};
 use smithay_client_toolkit::shell::WaylandSurface;
 
 use crate::AppState;
 
-const BTN_LEFT: u32 = 272;
+pub(crate) const BTN_LEFT: u32 = 272;
 const BTN_RIGHT: u32 = 273;
-const BTN_MIDDLE: u32 = 274;
+pub(crate) const BTN_MIDDLE: u32 = 274;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewFrameClickAction {
     Focus,
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserTabClickAction {
+    Activate,
+    Close,
+}
+
+fn browser_tab_click_action(button: u32, on_close_box: bool) -> Option<BrowserTabClickAction> {
+    match button {
+        BTN_LEFT if on_close_box => Some(BrowserTabClickAction::Close),
+        BTN_LEFT => Some(BrowserTabClickAction::Activate),
+        BTN_MIDDLE => Some(BrowserTabClickAction::Close),
+        _ => None,
+    }
 }
 
 fn preview_frame_click_action(
@@ -144,6 +159,75 @@ pub fn handle_click_events(
     let phys_width = (dock_width as f64 * dock_scale).round() as i32;
     let phys_dock_height = (dock_height_val as f64 * dock_scale).round() as i32;
     for event in events {
+        let is_dock_handle_surface = state.docks.iter().any(|dock| {
+            dock.dock_handle_surface
+                .as_ref()
+                .is_some_and(|handle| handle.surface == event.surface)
+        });
+        if is_dock_handle_surface {
+            if matches!(
+                event.kind,
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    ..
+                }
+            ) {
+                let handle_scale = state.docks.iter().find_map(|dock| {
+                    let handle = dock.dock_handle_surface.as_ref()?;
+                    (handle.surface == event.surface).then_some(handle.scale_factor)
+                });
+                if crate::app::dock_handle::settings_icon_contains(
+                    event.position.0,
+                    event.position.1,
+                    &state.config.anchor,
+                ) {
+                    if let Some((output_name, output_size, dock_size)) =
+                        state.docks.iter().find_map(|dock| {
+                            let handle = dock.dock_handle_surface.as_ref()?;
+                            if handle.surface != event.surface {
+                                return None;
+                            }
+                            let info = state.output_state.info(&dock.output)?;
+                            Some((
+                                info.name.clone(),
+                                info.logical_size.unwrap_or((1920, 1080)),
+                                (dock.width as i32, dock.height as i32),
+                            ))
+                        })
+                    {
+                        let position = crate::app::standalone_widgets::popup_position(
+                            crate::app::standalone_widgets::StandaloneWidget::Settings,
+                            &state.config,
+                            dock_size,
+                            (output_size.0 as i32, output_size.1 as i32),
+                        );
+                        if let Err(error) = state
+                            .standalone_widget_processes
+                            .toggle_with_keyboard_state(
+                                crate::app::standalone_widgets::StandaloneWidget::Settings,
+                                position,
+                                output_name.as_deref(),
+                                &[],
+                                None,
+                            )
+                        {
+                            tracing::error!(%error, "Failed to toggle Settings widget");
+                        }
+                    }
+                } else if handle_scale.is_some_and(|scale| {
+                    crate::app::dock_handle::handle_contains(
+                        event.position.0,
+                        event.position.1,
+                        scale,
+                        &state.config.anchor,
+                    )
+                }) {
+                    state.toggle_dock_visibility();
+                    layer_changed = true;
+                }
+            }
+            continue;
+        }
         if state.docks.iter().any(|dock| {
             dock.date_time_block_surface
                 .as_ref()
@@ -425,69 +509,256 @@ pub fn handle_click_events(
                             .as_ref()
                             .is_some_and(|popup| popup.surface == event.surface)
                     });
+                    let pointer_inside_context_popup = state.docks.iter().any(|dock| {
+                        if dock.surface.wl_surface() != &event.surface {
+                            return false;
+                        }
+                        dock.context_menu_popup.as_ref().is_some_and(|popup| {
+                            crate::app::dock_layout::pointer_in_surface_rect(
+                                state.interaction.pointer_position.x as f32,
+                                state.interaction.pointer_position.y as f32,
+                                dock.width as f32,
+                                &state.config.anchor,
+                                (
+                                    popup.position.0 as f32,
+                                    popup.position.1 as f32,
+                                    popup.width as f32,
+                                    popup.height as f32,
+                                ),
+                            )
+                        })
+                    });
 
                     // If the popup doesn't exist (rendering disabled), close the menu state
                     // and let the click fall through to normal dock handling
                     if !context_popup_exists {
                         layer_changed |= state.close_context_menu_now();
                     } else if !on_context_popup {
-                        layer_changed |= state.request_context_menu_close();
+                        if !pointer_inside_context_popup {
+                            layer_changed |= state.request_context_menu_close();
+                        }
                         continue;
                     }
                 }
 
                 // If window list popup is open, check if this press event is on a popup surface or inside its bounds
                 if state.window_list_state.is_open {
-                    let mut clicked_on_popup = false;
-
-                    for dock in &state.docks {
-                        if let Some(ref popup) = dock.window_list_popup {
-                            if event.surface == popup.surface {
-                                clicked_on_popup = true;
-                                break;
-                            }
+                    let window_popup_hit = state.docks.iter().find_map(|dock| {
+                        let popup = dock.window_list_popup.as_ref()?;
+                        let on_popup_surface = event.surface == popup.surface;
+                        if !on_popup_surface && dock.surface.wl_surface() != &event.surface {
+                            return None;
                         }
-                        if let Some(ref popup) = dock.hover_popup {
-                            if event.surface == popup.surface {
-                                clicked_on_popup = true;
-                                break;
-                            }
-                        }
-                    }
+                        let (local_x, local_y) = if on_popup_surface {
+                            event.position
+                        } else {
+                            let (surface_x, surface_y) =
+                                pointer_in_surface_space(state, dock.width as f32);
+                            (
+                                surface_x - popup.position.0 as f64,
+                                surface_y - popup.position.1 as f64,
+                            )
+                        };
+                        let inside_popup = on_popup_surface
+                            || (local_x >= 0.0
+                                && local_x < popup.width as f64
+                                && local_y >= 0.0
+                                && local_y < popup.height as f64);
+                        inside_popup.then(|| {
+                            (
+                                popup.width,
+                                popup.height,
+                                dock.output.id(),
+                                local_x,
+                                local_y,
+                            )
+                        })
+                    });
+                    let on_hover_popup = state.docks.iter().any(|dock| {
+                        dock.hover_popup
+                            .as_ref()
+                            .is_some_and(|popup| popup.surface == event.surface)
+                    });
 
-                    if !clicked_on_popup {
-                        let ptr_phys_x = (state.interaction.pointer_position.x as f32
-                            * dock_scale as f32)
-                            .round() as i32;
-                        let ptr_phys_y = (state.interaction.pointer_position.y as f32
-                            * dock_scale as f32)
-                            .round() as i32;
-
-                        if state.window_list_state.is_open {
-                            // Use the actual popup's dimensions for bounds checking.
-                            if let Some((menu_x, menu_y, menu_width, menu_height)) =
-                                state.docks.iter().find_map(|dock| {
-                                    dock.window_list_popup.as_ref().map(|popup| {
-                                        let px =
-                                            (popup.position.0 as f64 * dock_scale).round() as i32;
-                                        let py =
-                                            (popup.position.1 as f64 * dock_scale).round() as i32;
-                                        let pw = (popup.width as f64 * dock_scale).round() as i32;
-                                        let ph = (popup.height as f64 * dock_scale).round() as i32;
-                                        (px, py, pw, ph)
-                                    })
-                                })
+                    if button == BTN_LEFT {
+                        state.window_list_audio_mute_click = false;
+                        if let Some((popup_width, popup_height, output_id, local_x, local_y)) =
+                            window_popup_hit.as_ref()
+                        {
+                            let tab_rows = if let Some(app_id) =
+                                state.window_list_state.target_app_id.as_deref()
                             {
-                                if ptr_phys_x >= menu_x
-                                    && ptr_phys_x <= menu_x + menu_width
-                                    && ptr_phys_y >= menu_y
-                                    && ptr_phys_y <= menu_y + menu_height
+                                crate::app::window_list::browser_tabs_for_app(
+                                    state.browser_tabs_bridge.as_ref(),
+                                    app_id,
+                                )
+                            } else {
+                                Vec::new()
+                            };
+                            let target_app_id = state.window_list_state.target_app_id.clone();
+                            let browser_tab_mute_target = if tab_rows.is_empty() {
+                                None
+                            } else if let Some(app_id) = target_app_id.as_deref() {
+                                let titles = window_list_row_titles(
+                                    state,
+                                    running_by_app,
+                                    app_id,
+                                    output_id,
+                                );
+                                let title_refs: Vec<&str> =
+                                    titles.iter().map(String::as_str).collect();
+                                let renderer = state.gpu_context.as_mut();
+                                crate::app::window_list::browser_tab_mute_for_pointer(
+                                    &tab_rows,
+                                    &title_refs,
+                                    &state.config,
+                                    dock_scale as f32,
+                                    *popup_width as f32,
+                                    *popup_height as f32,
+                                    *local_x,
+                                    *local_y,
+                                    renderer,
+                                )
+                            } else {
+                                None
+                            };
+                            if let Some((tab, muted)) = browser_tab_mute_target {
+                                state.window_list_audio_mute_click = true;
+                                send_browser_tab_command(
+                                    state,
+                                    &tab,
+                                    BrowserTabCommand::SetTabMute {
+                                        tab_id: tab.tab_id,
+                                        muted,
+                                    },
+                                );
+                                layer_changed = true;
+                            } else {
+                                let audio_mute_target = if tab_rows.is_empty() {
+                                    if let Some(app_id) = target_app_id.as_deref() {
+                                        let titles = window_list_row_titles(
+                                            state,
+                                            running_by_app,
+                                            app_id,
+                                            output_id,
+                                        );
+                                        let title_refs: Vec<&str> =
+                                            titles.iter().map(String::as_str).collect();
+                                        let renderer = state.gpu_context.as_mut();
+                                        crate::app::window_list::audio_stream_mute_for_pointer(
+                                            &state.audio_snapshot,
+                                            app_id,
+                                            &title_refs,
+                                            &state.config,
+                                            dock_scale as f32,
+                                            *popup_width as f32,
+                                            *popup_height as f32,
+                                            *local_x,
+                                            *local_y,
+                                            renderer,
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some((stream_id, muted)) = audio_mute_target {
+                                    state.window_list_audio_mute_click = true;
+                                    state.set_audio_stream_muted(stream_id, muted);
+                                    layer_changed = true;
+                                } else {
+                                    let stream_id = if tab_rows.is_empty() {
+                                        if let Some(app_id) = target_app_id.as_deref() {
+                                            let titles = window_list_row_titles(
+                                                state,
+                                                running_by_app,
+                                                app_id,
+                                                output_id,
+                                            );
+                                            let title_refs: Vec<&str> =
+                                                titles.iter().map(String::as_str).collect();
+                                            let renderer = state.gpu_context.as_mut();
+                                            crate::app::window_list::audio_stream_slider_for_pointer(
+                                                &state.audio_snapshot,
+                                                app_id,
+                                                &title_refs,
+                                                &state.config,
+                                                dock_scale as f32,
+                                                *popup_width as f32,
+                                                *popup_height as f32,
+                                                *local_x,
+                                                *local_y,
+                                                renderer,
+                                            )
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(stream_id) = stream_id {
+                                        state.window_list_audio_drag = Some(stream_id);
+                                        let volume =
+                                            crate::app::window_list::audio_stream_slider_volume(
+                                                *local_x,
+                                                *popup_width as f32,
+                                                &state.config,
+                                            );
+                                        state.set_audio_stream_volume(stream_id, volume);
+                                        layer_changed = true;
+                                    }
+                                }
+                            }
+                            if !tab_rows.is_empty() {
+                                if let Some(app_id) =
+                                    state.window_list_state.target_app_id.as_deref()
                                 {
-                                    clicked_on_popup = true;
+                                    let titles = window_list_row_titles(
+                                        state,
+                                        running_by_app,
+                                        app_id,
+                                        output_id,
+                                    );
+                                    let title_refs: Vec<&str> =
+                                        titles.iter().map(String::as_str).collect();
+                                    let renderer = state.gpu_context.as_mut();
+                                    if let Some(tab) =
+                                        crate::app::window_list::browser_tab_slider_for_pointer(
+                                            &tab_rows,
+                                            &title_refs,
+                                            &state.config,
+                                            dock_scale as f32,
+                                            *popup_width as f32,
+                                            *popup_height as f32,
+                                            *local_x,
+                                            *local_y,
+                                            renderer,
+                                        )
+                                    {
+                                        let volume =
+                                            crate::app::window_list::browser_tab_slider_volume(
+                                                *local_x,
+                                                *popup_width as f32,
+                                                &state.config,
+                                            );
+                                        state.window_list_browser_tab_drag = Some(tab.clone());
+                                        send_browser_tab_command(
+                                            state,
+                                            &tab,
+                                            BrowserTabCommand::SetTabVolume {
+                                                tab_id: tab.tab_id,
+                                                volume,
+                                            },
+                                        );
+                                        layer_changed = true;
+                                    }
                                 }
                             }
                         }
                     }
+
+                    let clicked_on_popup = window_popup_hit.is_some() || on_hover_popup;
 
                     if clicked_on_popup {
                         layer_changed = true;
@@ -536,6 +807,66 @@ pub fn handle_click_events(
                 }
             }
             PointerEventKind::Release { button, .. } => {
+                if let Some(stream_id) = state.window_list_audio_drag.take() {
+                    if button == BTN_LEFT {
+                        if let Some((local_x, popup_width)) = state.docks.iter().find_map(|dock| {
+                            let popup = dock.window_list_popup.as_ref()?;
+                            let local_x = if event.surface == popup.surface {
+                                event.position.0
+                            } else {
+                                let (surface_x, _) =
+                                    pointer_in_surface_space(state, dock.width as f32);
+                                surface_x - popup.position.0 as f64
+                            };
+                            Some((local_x, popup.width as f32))
+                        }) {
+                            let volume = crate::app::window_list::audio_stream_slider_volume(
+                                local_x,
+                                popup_width,
+                                &state.config,
+                            );
+                            state.set_audio_stream_volume(stream_id, volume);
+                        }
+                    }
+                    layer_changed = true;
+                    continue;
+                }
+                if std::mem::take(&mut state.window_list_audio_mute_click) {
+                    layer_changed = true;
+                    continue;
+                }
+                if let Some(tab) = state.window_list_browser_tab_drag.take() {
+                    if button == BTN_LEFT {
+                        if let Some((local_x, popup_width)) = state.docks.iter().find_map(|dock| {
+                            let popup = dock.window_list_popup.as_ref()?;
+                            let local_x = if event.surface == popup.surface {
+                                event.position.0
+                            } else {
+                                let (surface_x, _) =
+                                    pointer_in_surface_space(state, dock.width as f32);
+                                surface_x - popup.position.0 as f64
+                            };
+                            Some((local_x, popup.width as f32))
+                        }) {
+                            let volume = crate::app::window_list::browser_tab_slider_volume(
+                                local_x,
+                                popup_width,
+                                &state.config,
+                            );
+                            send_browser_tab_command(
+                                state,
+                                &tab,
+                                BrowserTabCommand::SetTabVolume {
+                                    tab_id: tab.tab_id,
+                                    volume,
+                                },
+                            );
+                        }
+                    }
+                    layer_changed = true;
+                    continue;
+                }
+
                 let on_rclone_popup = state.docks.iter().any(|dock| {
                     dock.rclone_popup
                         .as_ref()
@@ -822,16 +1153,23 @@ pub fn handle_click_events(
                                 .target_app_id
                                 .as_deref()
                                 .unwrap_or_default();
-                            let anchor_x = calculate_popup_anchor(
+                            let anchor_axis = calculate_popup_anchor(
                                 state,
                                 target_app,
                                 apps_in_dock,
-                                phys_width,
+                                if crate::app::dock_layout::is_vertical(&state.config.anchor) {
+                                    phys_dock_height
+                                } else {
+                                    phys_width
+                                },
                                 scale_factor as f64,
                                 layout,
                             );
-                            let anchor_y = 0;
-                            (anchor_x, anchor_y)
+                            if crate::app::dock_layout::is_vertical(&state.config.anchor) {
+                                (0, anchor_axis)
+                            } else {
+                                (anchor_axis, 0)
+                            }
                         };
                     let labels: Vec<&str> = state
                         .menu_state
@@ -841,7 +1179,7 @@ pub fn handle_click_events(
                         .collect();
                     let rows = context_menu_rows(&labels, &state.config);
                     let rows_height = total_row_height(&rows).max(1);
-                    let geom = PopupGeometry::compute_bounds(
+                    let geom = PopupGeometry::compute_bounds_for_anchor(
                         PopupType::Custom {
                             width: state.config.context_menu_width as i32,
                             height: rows_height,
@@ -852,18 +1190,16 @@ pub fn handle_click_events(
                         phys_dock_height,
                         1,
                         dock_scale as f32,
+                        &state.config.anchor,
                     );
                     let menu_x = geom.x;
                     let menu_y = geom.y;
                     let menu_width = (geom.logical_width as f64 * dock_scale).round() as i32;
                     let menu_height = geom.phys_height;
 
-                    let mut ptr_phys_x = (state.interaction.pointer_position.x as f32
-                        * dock_scale as f32)
-                        .round() as i32;
-                    let mut ptr_phys_y = (state.interaction.pointer_position.y as f32
-                        * dock_scale as f32)
-                        .round() as i32;
+                    let (surface_x, surface_y) = pointer_in_surface_space_for_event(state, event);
+                    let mut ptr_phys_x = (surface_x as f32 * dock_scale as f32).round() as i32;
+                    let mut ptr_phys_y = (surface_y as f32 * dock_scale as f32).round() as i32;
 
                     let mut on_popup = false;
                     for dock in &state.docks {
@@ -908,6 +1244,10 @@ pub fn handle_click_events(
                 // 2. Handle Window List Click on Release
                 if state.window_list_state.is_open {
                     if let Some(ref app_id) = state.window_list_state.target_app_id {
+                        let browser_tabs = crate::app::window_list::browser_tabs_for_app(
+                            state.browser_tabs_bridge.as_ref(),
+                            app_id,
+                        );
                         let mut windows = get_windows_for_app(app_id, running_by_app);
                         // Sort by title to match the popup row order in window_list.rs.
                         // The popup sorts windows by title, so the click handler must use
@@ -931,12 +1271,39 @@ pub fn handle_click_events(
                                 .unwrap_or(&String::new())
                                 .cmp(titles.get(b).unwrap_or(&String::new()))
                         });
-                        if !windows.is_empty() {
-                            let row_titles: Vec<&str> = windows
+                        if !windows.is_empty() || !browser_tabs.is_empty() {
+                            let tab_titles: Vec<String> = browser_tabs
+                                .iter()
+                                .map(|tab| {
+                                    crate::app::window_list::browser_tab_row_title(
+                                        &tab.title, tab.active,
+                                    )
+                                })
+                                .collect();
+                            let window_row_titles: Vec<&str> = windows
                                 .iter()
                                 .map(|id| titles.get(id).map(String::as_str).unwrap_or_default())
                                 .collect();
-                            let popup_rows = window_list_rows(&row_titles, &state.config);
+                            let row_titles: Vec<&str> = if browser_tabs.is_empty() {
+                                window_row_titles
+                            } else {
+                                tab_titles.iter().map(String::as_str).collect()
+                            };
+                            let audio_control_count = if browser_tabs.is_empty() {
+                                crate::app::window_list::audio_stream_count_for_application(
+                                    &state.audio_snapshot,
+                                    app_id,
+                                )
+                            } else {
+                                1
+                            };
+                            let popup_rows = crate::app::window_list::window_list_rows_for_display(
+                                &row_titles,
+                                &state.config,
+                                dock_scale as f32,
+                                audio_control_count,
+                                state.gpu_context.as_mut(),
+                            );
                             let rows_logical_height = total_row_height(&popup_rows);
                             let rows_physical_height =
                                 (rows_logical_height as f32 * dock_scale as f32).round() as i32;
@@ -959,38 +1326,53 @@ pub fn handle_click_events(
                                     })
                                 })
                                 .unwrap_or_else(|| {
-                                    let anchor_x = calculate_popup_anchor(
+                                    let anchor_axis = calculate_popup_anchor(
                                         state,
                                         app_id,
                                         apps_in_dock,
-                                        phys_width,
+                                        if crate::app::dock_layout::is_vertical(
+                                            &state.config.anchor,
+                                        ) {
+                                            phys_dock_height
+                                        } else {
+                                            phys_width
+                                        },
                                         scale_factor as f64,
                                         layout,
                                     );
-                                    let geom = PopupGeometry::compute_bounds(
+                                    let (anchor_x, anchor_y) =
+                                        if crate::app::dock_layout::is_vertical(
+                                            &state.config.anchor,
+                                        ) {
+                                            (0, anchor_axis)
+                                        } else {
+                                            (anchor_axis, 0)
+                                        };
+                                    let geom = PopupGeometry::compute_bounds_for_anchor(
                                         PopupType::Custom {
                                             width: state.config.popup_width as i32,
                                             height: rows_logical_height
                                                 + PopupGeometry::WINDOW_LIST_FRAME_HEIGHT,
                                         },
                                         anchor_x,
-                                        0,
+                                        anchor_y,
                                         phys_width,
                                         phys_dock_height,
                                         1,
                                         dock_scale as f32,
+                                        &state.config.anchor,
                                     );
                                     let mw =
                                         (geom.logical_width as f64 * dock_scale).round() as i32;
                                     (geom.x, geom.y, mw, geom.phys_height)
                                 });
 
-                            let mut ptr_phys_x = (state.interaction.pointer_position.x as f32
-                                * dock_scale as f32)
-                                .round() as i32;
-                            let mut ptr_phys_y = (state.interaction.pointer_position.y as f32
-                                * dock_scale as f32)
-                                .round() as i32;
+                            let (surface_x, surface_y) =
+                                pointer_in_surface_space_for_event(state, event);
+                            let mut ptr_phys_x =
+                                (surface_x as f32 * dock_scale as f32).round() as i32;
+                            let mut ptr_phys_y =
+                                (surface_y as f32 * dock_scale as f32).round() as i32;
 
                             let mut on_popup = false;
                             for dock in &state.docks {
@@ -1035,7 +1417,49 @@ pub fn handle_click_events(
                                     );
                                     let mut should_close_window_list = true;
 
-                                    if let Some(handle_id) =
+                                    if let Some(tab) =
+                                        clicked_idx.and_then(|index| browser_tabs.get(index))
+                                    {
+                                        let close_btn_size = (state.config.popup_close_button_size
+                                            as f32
+                                            * dock_scale as f32)
+                                            .round()
+                                            as i32;
+                                        let close_btn_right_padding =
+                                            (state.config.popup_close_button_margin as f32
+                                                * dock_scale as f32)
+                                                .round()
+                                                as i32;
+                                        let close_box_x_start = menu_x + menu_width
+                                            - close_btn_right_padding
+                                            - close_btn_size;
+                                        let is_on_close_box = ptr_phys_x >= close_box_x_start;
+
+                                        match browser_tab_click_action(button, is_on_close_box) {
+                                            Some(BrowserTabClickAction::Close) => {
+                                                if send_browser_tab_command(
+                                                    state,
+                                                    tab,
+                                                    BrowserTabCommand::CloseTab {
+                                                        tab_id: tab.tab_id,
+                                                    },
+                                                ) {
+                                                    should_close_window_list = false;
+                                                }
+                                            }
+                                            Some(BrowserTabClickAction::Activate) => {
+                                                send_browser_tab_command(
+                                                    state,
+                                                    tab,
+                                                    BrowserTabCommand::ActivateTab {
+                                                        tab_id: tab.tab_id,
+                                                        window_id: tab.window_id,
+                                                    },
+                                                );
+                                            }
+                                            None => {}
+                                        }
+                                    } else if let Some(handle_id) =
                                         clicked_idx.and_then(|index| windows.get(index))
                                     {
                                         let close_btn_size = (state.config.popup_close_button_size
@@ -1229,9 +1653,94 @@ pub fn handle_click_events(
     layer_changed
 }
 
+fn window_list_row_titles(
+    state: &AppState,
+    running_by_app: &HashMap<String, Vec<ObjectId>>,
+    app_id: &str,
+    output_id: &ObjectId,
+) -> Vec<String> {
+    let browser_tabs =
+        crate::app::window_list::browser_tabs_for_app(state.browser_tabs_bridge.as_ref(), app_id);
+    if !browser_tabs.is_empty() {
+        return browser_tabs
+            .iter()
+            .map(|tab| crate::app::window_list::browser_tab_row_title(&tab.title, tab.active))
+            .collect();
+    }
+    let mut titles: Vec<String> = running_by_app
+        .get(app_id)
+        .into_iter()
+        .flatten()
+        .filter_map(|id| state.windows.get(&WindowId(id.clone())))
+        .filter(|window| {
+            window.output_ids.is_empty()
+                || window
+                    .output_ids
+                    .iter()
+                    .any(|output| &output.0 == output_id)
+        })
+        .map(|window| window.title.clone())
+        .collect();
+    titles.sort();
+    if titles.is_empty() {
+        titles.push(
+            app_id
+                .split('-')
+                .map(|part| {
+                    let mut chars = part.chars();
+                    match chars.next() {
+                        None => String::new(),
+                        Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    titles
+}
+
+fn send_browser_tab_command(
+    state: &mut AppState,
+    tab: &BrowserTab,
+    command: BrowserTabCommand,
+) -> bool {
+    state.send_browser_tab_command(tab, command)
+}
+
+fn pointer_in_surface_space(state: &AppState, surface_width: f32) -> (f64, f64) {
+    let (x, y) = crate::app::dock_layout::pointer_to_surface(
+        state.interaction.pointer_position.x as f32,
+        state.interaction.pointer_position.y as f32,
+        surface_width,
+        &state.config.anchor,
+    );
+    (x as f64, y as f64)
+}
+
+fn pointer_in_surface_space_for_event(state: &AppState, event: &PointerEvent) -> (f64, f64) {
+    let surface_width = state
+        .docks
+        .iter()
+        .find(|dock| dock.surface.wl_surface() == &event.surface)
+        .map_or_else(
+            || {
+                state
+                    .docks
+                    .first()
+                    .map_or(state.width as f32, |dock| dock.width as f32)
+            },
+            |dock| dock.width as f32,
+        );
+    pointer_in_surface_space(state, surface_width)
+}
+
 #[cfg(test)]
 mod preview_frame_click_tests {
-    use super::{preview_frame_click_action, PreviewFrameClickAction, BTN_LEFT, BTN_MIDDLE};
+    use super::{
+        browser_tab_click_action, preview_frame_click_action, BrowserTabClickAction,
+        PreviewFrameClickAction, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT,
+    };
 
     #[test]
     fn preview_click_focuses_frame_and_top_right_control_closes_it() {
@@ -1253,5 +1762,22 @@ mod preview_frame_click_tests {
             preview_frame_click_action(BTN_MIDDLE, 100.0, 80.0, 180, close_button),
             None
         );
+    }
+
+    #[test]
+    fn browser_tab_row_routes_activation_and_close_buttons() {
+        assert_eq!(
+            browser_tab_click_action(BTN_LEFT, false),
+            Some(BrowserTabClickAction::Activate)
+        );
+        assert_eq!(
+            browser_tab_click_action(BTN_LEFT, true),
+            Some(BrowserTabClickAction::Close)
+        );
+        assert_eq!(
+            browser_tab_click_action(BTN_MIDDLE, false),
+            Some(BrowserTabClickAction::Close)
+        );
+        assert_eq!(browser_tab_click_action(BTN_RIGHT, true), None);
     }
 }

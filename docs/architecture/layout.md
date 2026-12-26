@@ -69,6 +69,34 @@ flowchart TD
 - **All layout operates in logical pixel coordinates.**
 - Layout positions are relative to the dock's origin.
 
+## Application Dock Surface Orientation
+
+`src/app/dock_layout.rs` provides the application layer's anchor-aware row
+geometry. Top and bottom docks keep a horizontal surface; left and right docks
+use a tall surface whose logical app row is transformed into the physical
+surface during drawing. Pointer coordinates are mapped back through the same
+axis conversion before hit testing. Popup placement remains in surface space;
+pointer state is transformed from the virtual row back to that space for popup
+bounds checks, hover feedback, and click selection. Input regions follow the
+app row rather than an assumed horizontal strip. Popup surfaces open away from
+their parent dock edge, so a top-anchored dock places its window list and
+context menus below the dock. Running indicators stay below icons in horizontal
+docks; for a left-anchored vertical dock they render on the right side of each
+icon.
+
+The visibility grip and Settings icon remain flush with the screen edge for
+every anchor: top/bottom docks use the matching horizontal edge, and vertical
+docks use their own left or right edge with the gear beneath the grip. For
+top-anchored docks, the date/time surface is aligned to the screen top and the
+clock baseline starts at the top of the block; its date and weekday rows are
+also laid out from the top. Vertical docks pin the date/time surface to the
+corresponding top corner. The dashed status block starts below a vertical dock's
+lower end, and its background-app tray starts below that block and stretches to
+the output's bottom edge. The original app icons retain their coordinates when
+the tray expands; additional slots extend down the vertical surface, with a
+matching full-height input region. Initial placement and geometry
+resynchronization use the same calculations.
+
 ## Invariants
 
 1. **Layout determines target positions; physics animates to them.** Layout does not directly set visual transforms.

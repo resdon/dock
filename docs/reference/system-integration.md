@@ -166,6 +166,30 @@ These are essential references for understanding D-Bus protocol, Linux system in
 - Exposing Dock's own interface for external control
 - Understanding the D-Bus message protocol is essential for debugging zbus communication issues.
 
+### GIO Desktop Application Launching
+
+| Resource | URL |
+|----------|-----|
+| GIO API Reference | https://docs.gtk.org/gio/ |
+| `GAppInfo` | https://docs.gtk.org/gio/iface.AppInfo.html |
+| `GDesktopAppInfo` | https://docs.gtk.org/gio/class.DesktopAppInfo.html |
+| `GAppLaunchContext` | https://docs.gtk.org/gio/class.AppLaunchContext.html |
+
+**Relevance to Dock:** `src/launch/linux.rs` uses GIO to parse and launch desktop
+entries, delegate `DBusActivatable` behavior to the desktop integration, pass
+launch context, and dispatch registered URI handlers. GIO owns desktop `Exec`
+field-code and quoting semantics; Dock must not reconstruct argv by splitting
+the `Exec` string. A narrow, documented WezTerm exception uses the explicit
+shell-free `wezterm` argv matching the user's Labwc binding for ordinary icon
+launches; file opens and desktop actions still use GIO. D-Bus activation may not
+inherit per-process environment overrides and reports the scale-policy
+limitation.
+
+The Rust `gio` 0.21 bindings link against GLib/GIO. Arch builds use `pkgconf`,
+and the package already declares `glib2` for runtime support. Keep the GIO
+adapter Linux-only; the standalone `launch-core` crate remains independent of
+GLib and Wayland.
+
 ### D-Bus Tutorial
 
 | Resource | URL |
@@ -245,6 +269,7 @@ Logging facade. Used in wgpu-api for debug output.
 | Library | Version | Notes |
 |---------|---------|-------|
 | zbus | `6` | D-Bus client/server (tokio) |
+| gio | `0.21` | Linux desktop-entry, application, and URI activation |
 | zvariant | merged | D-Bus serialization (merged into zbus as `zbus::wire`) |
 | sysinfo | `0.40` | System monitoring |
 | libc | `0.2` | Low-level FFI |

@@ -20,6 +20,7 @@ use crate::registry::SystemRegistry;
 use crate::state::AppState;
 use crate::types::*;
 
+use smithay_client_toolkit::activation::ActivationState;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer, LayerShell};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shm::slot::SlotPool;
@@ -181,6 +182,10 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
     let layer_shell = LayerShell::bind(&globals, &qh).expect("wlr_layer_shell required");
     let shm_state = Shm::bind(&globals, &qh).expect("wl_shm required");
     let seat_state = SeatState::new(&globals, &qh);
+    let xdg_activation = ActivationState::bind(&globals, &qh).ok();
+    if xdg_activation.is_none() {
+        tracing::debug!("Compositor does not advertise xdg-activation-v1; launches continue without activation tokens");
+    }
 
     let subcompositor = registry_state
         .bind_one::<WlSubcompositor, _, _>(&qh, 1..=1, ())
@@ -188,7 +193,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
     let pool = SlotPool::new(1024 * 1024 * 16, &shm_state).expect("Failed to create memory pool");
 
-    let pinned_vector = persistence::load_pinned_apps();
+    let pin_document = persistence::load_pin_document();
+    let pinned_vector = pin_document.app_id_projection();
     let mut permanent_icon_cache = HashMap::new();
     for app_id in &pinned_vector {
         if let Some((rgba, size)) = crate::cache::load_cached_icon(app_id) {
@@ -204,6 +210,14 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
     let (icon_tx, icon_rx) = std::sync::mpsc::channel();
     let icon_loader = crate::app::icon_load::IconLoader::new(icon_tx.clone());
     let desktop_file_grid = crate::app::desktop_files::DesktopFileGrid::start();
+    let browser_tabs_bridge =
+        match crate::services::browser_tabs::BrowserTabsBridge::bind_for_current_user() {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                tracing::warn!(%error, "Browser tab integration is unavailable");
+                None
+            }
+        };
 
     let mut state = AppState {
         qh: qh.clone(),
@@ -223,6 +237,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         wl_seat: None,
         wl_pointer: None,
         wl_keyboard: None,
+        xdg_activation,
+        launch_pointer_input: None,
         keyboard_layout_names: Vec::new(),
         keyboard_layout_from_wayland: false,
         keyboard_layout_changed: false,
@@ -232,6 +248,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         dnd_offers: HashMap::new(),
         pending_events: std::collections::VecDeque::new(),
         pinned_apps: pinned_vector,
+        pin_document,
+        launch_manager: crate::launch::LaunchManager::new(),
         icon_cache: permanent_icon_cache,
         pending_icon_searches: std::collections::HashSet::new(),
         steam_icon_requests: std::collections::HashSet::new(),
@@ -328,6 +346,10 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         audio_action_tx,
         audio_panel_open: false,
         audio_slider_drag: None,
+        window_list_audio_drag: None,
+        window_list_audio_mute_click: false,
+        window_list_browser_tab_drag: None,
+        browser_tabs_bridge,
         bluetooth_snapshot: crate::models::BluetoothSnapshot::default(),
         bluetooth_action_tx,
         bluetooth_panel_open: false,
@@ -347,6 +369,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         icon_load: icon_loader,
         animations: HashMap::new(),
         hide_state: AutoHideState::new(),
+        dock_manually_hidden: false,
         interaction: InteractionState::new(),
         focus_action_performed: true,
         focus_action_time: Some(Instant::now()),
@@ -408,14 +431,16 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         // four utility widgets are independent sidecar subsurfaces, while the
         // network/keyboard/clock strip is attached below the app row.
         let app_count = state.get_apps_in_dock().len();
-        let dock_width = {
-            let app_count = app_count.max(1) as i32;
-            let app_row_width = app_count * (48 + 8) - 8;
-            (app_row_width + 24).max(72) as u32
+        let (surface_width, surface_height) = crate::app::dock_layout::surface_size(
+            app_count,
+            state.config.dock_height,
+            &state.config.anchor,
+        );
+        let dock_width = if crate::app::dock_layout::is_vertical(&state.config.anchor) {
+            surface_height
+        } else {
+            surface_width
         };
-        let dock_height = state.config.dock_height;
-        // Side bars are disabled; surface height equals dock height only.
-        let surface_height = dock_height;
         let _scale_factor = 1.0;
 
         layer_surface.set_keyboard_interactivity(
@@ -423,7 +448,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         );
         // Layer-shell size is in logical coordinates. Buffer dimensions are
         // calculated separately from the negotiated scale during rendering.
-        layer_surface.set_size(dock_width, surface_height);
+        layer_surface.set_size(surface_width, surface_height);
         // Overlay mode: keep the dock above normal windows without reserving
         // any work area. Do not change this on show/hide transitions.
         layer_surface.set_exclusive_zone(0);
@@ -471,6 +496,36 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         let gap = state.config.dashed_block_gap_from_dock as i32;
         let margin = state.config.margin;
 
+        let handle_raw_surface = state.compositor_state.create_surface(&qh);
+        crate::app::dock_handle::set_input_region(
+            &handle_raw_surface,
+            &state.compositor_state,
+            &qh,
+            &state.config.anchor,
+        );
+        let handle_subsurface = state
+            .subcompositor
+            .as_ref()
+            .expect("subcompositor is required for the dock handle")
+            .get_subsurface(&handle_raw_surface, layer_surface.wl_surface(), &qh, ());
+        handle_subsurface.set_desync();
+        let handle_position = crate::app::dock_handle::subsurface_position(
+            output_size,
+            surface_width as i32,
+            surface_height as i32,
+            margin,
+            &state.config.anchor,
+        );
+        handle_subsurface.set_position(handle_position.0, handle_position.1);
+        handle_raw_surface.commit();
+        let dock_handle_surface = crate::types::DockHandleSurface {
+            surface: handle_raw_surface,
+            subsurface: handle_subsurface,
+            current_buffer: None,
+            position: handle_position,
+            scale_factor: 0.0,
+        };
+
         // Anchor to the LEFT of the dock (BOTTOM|LEFT for bottom dock)
         let block_anchor = match state.config.anchor {
             crate::config::DockAnchor::Bottom => Anchor::BOTTOM | Anchor::LEFT,
@@ -511,22 +566,41 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
                 db_layer.set_margin(margin, 0, 0, left_margin.max(0));
             }
             crate::config::DockAnchor::Left => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin = output_size.1 as i32 - dock_bottom_edge - gap;
-                db_layer.set_margin(0, 0, bottom_margin.max(0), margin);
+                let bottom_margin = crate::state::dock::vertical_sidecar_bottom_margin(
+                    output_size.1 as i32,
+                    surface_height as i32,
+                    gap,
+                    db_height as i32,
+                );
+                db_layer.set_margin(0, 0, bottom_margin, margin);
             }
             crate::config::DockAnchor::Right => {
-                let dock_bottom_edge = (output_size.1 as i32 / 2) + ((surface_height as i32) / 2);
-                let bottom_margin = output_size.1 as i32 - dock_bottom_edge - gap;
-                db_layer.set_margin(0, margin, bottom_margin.max(0), 0);
+                let bottom_margin = crate::state::dock::vertical_sidecar_bottom_margin(
+                    output_size.1 as i32,
+                    surface_height as i32,
+                    gap,
+                    db_height as i32,
+                );
+                db_layer.set_margin(0, margin, bottom_margin, 0);
             }
         }
         db_layer.wl_surface().commit();
 
         // A transparent 2×2 grid shows running app icons and expands left to 4×2.
-        // Its maximum-size layer surface stays fixed to avoid configure churn.
+        // Vertical layouts stretch the tray from below the status block to the
+        // output's bottom edge; horizontal layouts retain the compact surface.
         let running_apps_width = crate::app::running_apps_block::SURFACE_WIDTH;
-        let running_apps_height = crate::app::running_apps_block::BLOCK_HEIGHT;
+        let is_vertical = crate::app::dock_layout::is_vertical(&state.config.anchor);
+        let running_apps_height = if is_vertical {
+            crate::app::running_apps_block::vertical_grid_surface_height(
+                surface_width as i32,
+                surface_height as i32,
+                (output_size.0 as i32, output_size.1 as i32),
+                &state.config,
+            )
+        } else {
+            crate::app::running_apps_block::BLOCK_HEIGHT
+        };
         let running_apps_raw = state.compositor_state.create_surface(&qh);
         let running_apps_layer = state.layer_shell.create_layer_surface(
             &qh,
@@ -538,9 +612,18 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         running_apps_layer.set_keyboard_interactivity(
             smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
         );
-        running_apps_layer.set_size(running_apps_width, running_apps_height);
+        running_apps_layer.set_size(
+            running_apps_width,
+            if is_vertical { 0 } else { running_apps_height },
+        );
         running_apps_layer.set_exclusive_zone(0);
-        running_apps_layer.set_anchor(block_anchor);
+        let running_apps_anchor = match state.config.anchor {
+            crate::config::DockAnchor::Bottom => block_anchor,
+            crate::config::DockAnchor::Top => block_anchor,
+            crate::config::DockAnchor::Left => Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT,
+            crate::config::DockAnchor::Right => Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
+        };
+        running_apps_layer.set_anchor(running_apps_anchor);
         let (top, right, bottom, left) = crate::app::running_apps_block::grid_surface_margins(
             dock_width as i32,
             surface_height as i32,
@@ -553,6 +636,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             &state.compositor_state,
             &qh,
             false,
+            &state.config.anchor,
+            running_apps_height,
         );
         running_apps_layer.wl_surface().commit();
 
@@ -593,24 +678,27 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             cached_revision: 0,
         };
 
-        // Create the date/time block to the right of the dock.
-        // The block displays time, weekday, and date/year.
+        // Create the date/time block beside horizontal docks or in the top
+        // corner for vertical docks.
         let dt_gap = state.config.date_time_block_gap_from_dock as i32;
         let dt_anchor = match state.config.anchor {
             crate::config::DockAnchor::Bottom => Anchor::BOTTOM | Anchor::RIGHT,
-            crate::config::DockAnchor::Top => Anchor::BOTTOM | Anchor::RIGHT,
-            crate::config::DockAnchor::Left => Anchor::LEFT | Anchor::BOTTOM,
-            crate::config::DockAnchor::Right => Anchor::RIGHT | Anchor::BOTTOM,
+            crate::config::DockAnchor::Top => Anchor::TOP | Anchor::RIGHT,
+            crate::config::DockAnchor::Left => Anchor::TOP | Anchor::LEFT,
+            crate::config::DockAnchor::Right => Anchor::TOP | Anchor::RIGHT,
         };
-        let dt_bottom_margin = crate::state::dock::date_time_block_bottom_margin(
-            output_size.1 as i32,
+        let dt_width = state.config.date_time_block_width;
+        let dt_height = state.config.date_time_block_height;
+        let dt_margins = crate::state::dock::date_time_block_layer_margins(
+            (output_size.0 as i32, output_size.1 as i32),
+            surface_width as i32,
             surface_height as i32,
+            dt_gap,
+            dt_width as i32,
             margin,
             &state.config.anchor,
         );
 
-        let dt_width = state.config.date_time_block_width;
-        let dt_height = state.config.date_time_block_height;
         let dt_raw = state.compositor_state.create_surface(&qh);
         let dt_layer = state.layer_shell.create_layer_surface(
             &qh,
@@ -637,30 +725,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             .set_input_region(Some(&dt_input_region));
         dt_input_region.destroy();
 
-        // Position the block beside the dock, shifted 14 logical pixels left.
-        let (dt_right_margin, dt_left_margin) =
-            crate::state::dock::date_time_block_horizontal_margins(
-                output_width,
-                dock_width as i32,
-                dt_gap,
-                dt_width as i32,
-                margin,
-                &state.config.anchor,
-            );
-        match state.config.anchor {
-            crate::config::DockAnchor::Bottom => {
-                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
-            }
-            crate::config::DockAnchor::Top => {
-                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
-            }
-            crate::config::DockAnchor::Left => {
-                dt_layer.set_margin(0, 0, dt_bottom_margin, dt_left_margin);
-            }
-            crate::config::DockAnchor::Right => {
-                dt_layer.set_margin(0, dt_right_margin, dt_bottom_margin, 0);
-            }
-        }
+        dt_layer.set_margin(dt_margins.0, dt_margins.1, dt_margins.2, dt_margins.3);
         dt_layer.wl_surface().commit();
 
         let dashed_block_surface = crate::types::DashedBlockSurface {
@@ -675,6 +740,8 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
         let running_apps_block_surface = crate::types::RunningAppsBlockSurface {
             surface: running_apps_layer,
+            width: running_apps_width,
+            height: running_apps_height,
             item_slots: std::array::from_fn(|_| None),
             expanded: false,
             expand_pressed: false,
@@ -683,8 +750,10 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             last_icon_dimensions: [None; crate::types::RUNNING_APP_GRID_CAPACITY],
             last_drag_visual: None,
             last_expanded: false,
+            last_surface_size: (0, 0),
             last_alpha: 0.0,
             mapped: false,
+            surface_state: crate::types::RunningAppsSurfaceState::default(),
         };
 
         let date_time_block_surface = crate::types::DateTimeBlockSurface {
@@ -699,8 +768,9 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
         state.docks.push(DockInstance {
             surface: layer_surface,
+            dock_handle_surface: Some(dock_handle_surface),
             output,
-            width: dock_width,
+            width: surface_width,
             requested_width: dock_width,
             height: surface_height,
             current_buffer: None,

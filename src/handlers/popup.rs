@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use wayland_client::backend::ObjectId;
 
-use super::dock::{get_windows_for_app, launch_app, normalize_app_id};
+use super::dock::{get_windows_for_app, normalize_app_id};
 use crate::cache;
 use crate::types::{ContextMenuItem, MenuItemType};
 use crate::AppState;
@@ -23,45 +23,18 @@ pub fn open_context_menu(
     ptr_log_x: i32,
     apps_in_dock: &[String],
     running_by_app: &HashMap<String, Vec<ObjectId>>,
-    scale_factor: f32,
+    _scale_factor: f32,
     _layout: (i32, i32, i32, i32),
 ) -> bool {
-    let dock_scale = state
-        .docks
-        .first()
-        .map(|d| d.scale_factor)
-        .unwrap_or(scale_factor as f64);
-    let dock_width = state
-        .docks
-        .first()
-        .map(|d| d.width as i32)
-        .unwrap_or(state.width);
-    let phys_width = (dock_width as f64 * dock_scale).round() as i32;
-    let ptr_phys_x = (ptr_log_x as f64 * dock_scale).round() as i32;
-
-    let total_apps = apps_in_dock.len();
-    if total_apps == 0 {
+    let Some(app_id) =
+        state.get_app_id_at_location(ptr_log_x as f64, state.interaction.pointer_position.y)
+    else {
+        return false;
+    };
+    if !apps_in_dock.iter().any(|app| app == &app_id) {
         return false;
     }
-
-    let box_size = 48;
-    let spacing = 8;
-    let icon_base_size = (box_size as f64 * dock_scale).round() as i32;
-    let icon_spacing = (spacing as f64 * dock_scale).round() as i32;
-    let total_icons_width =
-        total_apps as i32 * icon_base_size + (total_apps as i32 - 1).max(0) * icon_spacing;
-    let start_x_offset = (phys_width - total_icons_width) / 2;
-
-    for (index, app_id) in apps_in_dock.iter().enumerate() {
-        let start_x = start_x_offset + index as i32 * (icon_base_size + icon_spacing);
-        let hit_start_x = start_x - icon_spacing / 2;
-        let hit_end_x = start_x + icon_base_size + icon_spacing / 2;
-
-        if ptr_phys_x >= hit_start_x && ptr_phys_x < hit_end_x {
-            return open_context_menu_for_app(state, app_id, None, running_by_app);
-        }
-    }
-    false
+    open_context_menu_for_app(state, &app_id, None, running_by_app)
 }
 
 /// Opens the standard application context menu for a known app ID.
@@ -310,8 +283,17 @@ pub fn check_and_consume_menu_press(
     let menu_log_w = (menu_width as f32 / scale_factor).round() as i32;
     let menu_log_h = (total_menu_h as f32 / scale_factor).round() as i32;
 
-    let ptr_log_x = state.interaction.pointer_position.x as i32;
-    let ptr_log_y = state.interaction.pointer_position.y as i32;
+    let (ptr_x, ptr_y) = crate::app::dock_layout::pointer_to_surface(
+        state.interaction.pointer_position.x as f32,
+        state.interaction.pointer_position.y as f32,
+        state
+            .docks
+            .first()
+            .map_or(state.width as f32, |dock| dock.width as f32),
+        &state.config.anchor,
+    );
+    let ptr_log_x = ptr_x as i32;
+    let ptr_log_y = ptr_y as i32;
 
     let inside_menu = ptr_log_x >= menu_log_x
         && ptr_log_x <= (menu_log_x + menu_log_w)
@@ -348,8 +330,17 @@ pub fn handle_menu_release(
     let menu_log_w = (menu_width as f32 / scale_factor).round() as i32;
     let menu_log_h = (total_menu_h as f32 / scale_factor).round() as i32;
 
-    let ptr_log_x = state.interaction.pointer_position.x as i32;
-    let ptr_log_y = state.interaction.pointer_position.y as i32;
+    let (ptr_x, ptr_y) = crate::app::dock_layout::pointer_to_surface(
+        state.interaction.pointer_position.x as f32,
+        state.interaction.pointer_position.y as f32,
+        state
+            .docks
+            .first()
+            .map_or(state.width as f32, |dock| dock.width as f32),
+        &state.config.anchor,
+    );
+    let ptr_log_x = ptr_x as i32;
+    let ptr_log_y = ptr_y as i32;
 
     if ptr_log_x >= menu_log_x
         && ptr_log_x <= (menu_log_x + menu_log_w)
@@ -407,15 +398,16 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
             }
         }
         MenuItemType::LaunchNew => {
-            if let Some(app_id) = &state.menu_state.target_app_id {
+            if let Some(app_id) = state.menu_state.target_app_id.clone() {
                 let launch_id = state
                     .menu_state
                     .target_window
                     .as_ref()
                     .and_then(|window_id| state.steam_launch_target_for_window(window_id))
-                    .unwrap_or(app_id);
-                launch_app(launch_id);
-                state.bounce_app_id = Some(app_id.clone());
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| app_id.clone());
+                state.launch_application(&launch_id, &[]);
+                state.bounce_app_id = Some(app_id);
             }
         }
         MenuItemType::Minimize => {
@@ -431,10 +423,9 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
             }
         }
         MenuItemType::Action(action) => {
-            let _ = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&action.exec)
-                .spawn();
+            if let Some(app_id) = state.menu_state.target_app_id.clone() {
+                state.launch_desktop_action(&app_id, &action.id);
+            }
         }
         MenuItemType::TogglePin => {
             if let Some(app_id) = &state.menu_state.target_app_id {
@@ -446,7 +437,7 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
                     .and_then(|window_id| state.steam_launch_target_for_window(window_id))
                     .map(str::to_owned)
                     .unwrap_or_else(|| app_id.clone());
-                let mut pinned = cache::persistence::load_pinned_apps();
+                let mut pinned = state.pinned_apps.clone();
                 let existing_pin = if pinned.contains(&pin_id) {
                     Some(pin_id.clone())
                 } else if pinned.contains(&app_id) {
@@ -466,10 +457,10 @@ pub fn execute_menu_action(state: &mut AppState, item_type: &MenuItemType) {
                         cache::save_cached_icon(&pin_id, *size, *size, rgba);
                     }
                 }
-                if let Err(err) = cache::persistence::save_pinned_apps(&pinned) {
-                    eprintln!("failed to save pinned apps: {err}");
-                }
                 state.pinned_apps = pinned;
+                if let Err(err) = state.persist_pin_document() {
+                    tracing::warn!(%err, "Failed to save pinned applications");
+                }
                 state.invalidate_dock_app_cache();
             }
         }

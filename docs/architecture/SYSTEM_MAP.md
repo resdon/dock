@@ -8,6 +8,11 @@ For dependency-specific documentation (official docs, API references, integratio
 
 For application-level standalone network, keyboard, audio, and Bluetooth panels, see [Standalone Status and Media Widgets](network-widget.md).
 
+For the optional browser-tab/native-messaging bridge used by the window list, see [Browser Tab Integration](browser-tabs.md).
+
+For application identity, native launch dispatch, pin migration, and lifecycle
+tracking, see [Application Launch Manager](launch-manager.md).
+
 ---
 
 ## Table of Contents
@@ -42,6 +47,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 28. [Math Utilities](#28-math-utilities)
 29. [Monitor](#29-monitor)
 30. [Performance](#30-performance)
+31. [Application Launch Manager](#application-launch-manager)
 
 ---
 
@@ -844,7 +850,7 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 
 ## 29. Monitor
 
-**Responsibilities:** Resource monitoring for GPU and CPU memory usage, cache statistics, and system health.
+**Responsibilities:** Caller-driven bookkeeping for GPU/CPU memory estimates, cache counters, and frame statistics. It does not query wgpu allocations or physical VRAM; Linux process CPU/RAM/GPU telemetry is provided separately by `src/services/resource_monitor.rs`.
 
 **Public Interface:**
 - `MemorySize`
@@ -858,16 +864,14 @@ For application-level standalone network, keyboard, audio, and Bluetooth panels,
 - `ResourceMonitor`
 
 **Owned Resources:**
-- Resource history (time-series of memory usage)
-- Current resource snapshot
+- When explicitly instantiated, bounded resource-history entries and the current caller-reported snapshot.
 
 **Dependencies:**
-- `gpu/` (GPU memory queries)
-- `perf/` (frame stats)
+- `geometry/` value types; callers supply memory and frame measurements.
 
 **Invariants:**
-- Resource monitoring is read-only; it does not modify GPU state.
-- Snapshots are taken at frame boundaries.
+- The monitor does not create, query, or modify GPU resources.
+- Values remain caller-supplied estimates; snapshots are only updated when callers report values or take them.
 
 **Implementation:** `wgpu-api/src/monitor.rs`
 **Tests:** Unit tests in module
@@ -1065,6 +1069,32 @@ graph LR
 | 8. CI Pipeline | `.github/workflows/ci.yml` | GitHub Actions automated checks |
 
 **Quick Start:** `./scripts/check.sh` runs all static analysis checks.
+
+## Application Launch Manager
+
+**Responsibilities:** Separates stable pin identity, typed launch intent, native
+platform dispatch, process metadata, application observation, and window
+correlation. Windows/macOS/BSD launch adapters are future work; the current Dock
+application remains Linux/Wayland-oriented.
+
+**Public Interfaces:** `launch-core` request/target/capability/result/lifecycle
+contracts; `LaunchManager`, Linux GIO adapter, `XdgDesktopResolver`, and
+confidence-ranked `WindowLaunchMatch`.
+
+**Invariants:** GIO handles desktop-entry and URI semantics; argv is not
+shell-parsed; a missing window never causes a retry; process IDs are optional;
+unsupported required capabilities are diagnosed before dispatch.
+
+**Implementation:** `launch-core/`, `src/launch/`, `src/cache/persistence.rs`,
+`src/launch/activation.rs`, and `src/state/event_compat.rs`.
+
+**Testing:** `cargo test -p launch-core --locked` and focused root launch,
+resolver, and persistence tests.
+
+**Architecture:** `docs/architecture/launch-manager.md`
+**Decision:** `docs/decisions/007-native-application-launch-manager.md`
+
+---
 
 ## Error Handling Subsystem
 

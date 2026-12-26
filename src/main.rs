@@ -97,25 +97,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::sync::Arc::new(library::services::pipewire_capture::PipewireCaptureService::new());
     pipewire_service.set_scale_factor(state.config.pipewire_scale_factor);
     let max_windows = 20;
-    let (connection, desktop) = rt.block_on(async {
-        use zbus::Proxy;
-        let connection = match zbus::Connection::session().await {
-            Ok(c) => c,
-            Err(_e) => return (None, None),
-        };
-        let desktop = match Proxy::new(
-            &connection,
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.ScreenCast",
-        )
-        .await
-        {
-            Ok(d) => d,
-            Err(_e) => return (None, None),
-        };
-        (Some(connection), Some(desktop))
-    });
+    let capture_disabled = window_capture_disabled_from_setting(
+        std::env::var("DOCK_DISABLE_WINDOW_CAPTURE").ok().as_deref(),
+    );
+    if capture_disabled {
+        tracing::warn!("PipeWire window capture is disabled by DOCK_DISABLE_WINDOW_CAPTURE=1");
+    }
+    let (connection, desktop) = if capture_disabled {
+        (None, None)
+    } else {
+        rt.block_on(async {
+            use zbus::Proxy;
+            let connection = match zbus::Connection::session().await {
+                Ok(c) => c,
+                Err(_e) => return (None, None),
+            };
+            let desktop = match Proxy::new(
+                &connection,
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.ScreenCast",
+            )
+            .await
+            {
+                Ok(d) => d,
+                Err(_e) => return (None, None),
+            };
+            (Some(connection), Some(desktop))
+        })
+    };
     // Store the service in AppState so the render thread can access frames.
     state.pipewire_capture = Some(pipewire_service.clone());
 
@@ -137,9 +147,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             })
             .collect();
-        window_ids.sort_by(|(a_title, a_id), (b_title, b_id)| {
-            a_title.cmp(b_title).then(a_id.cmp(b_id))
-        });
+        window_ids
+            .sort_by(|(a_title, a_id), (b_title, b_id)| a_title.cmp(b_title).then(a_id.cmp(b_id)));
         pw.update_window_ids(&window_ids);
     }
 
@@ -171,16 +180,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Keep the legacy resource monitor available only when explicitly requested.
-    let resource_monitor_enabled = std::env::var_os("DOCK_RESOURCE_DEBUG").is_some();
-    if resource_monitor_enabled {
-        library::services::resource_monitor::start_resource_monitor();
-    }
+    // Sample this process off-thread by default; the interval can be tuned or
+    // telemetry disabled with the documented DOCK_RESOURCE_* environment vars.
+    library::services::resource_monitor::start_resource_monitor();
     library::services::cpu_profiler::start();
 
     // FIX (v1.5.5): Frame scheduler enforces 75 FPS animation limit and eliminates
     // unnecessary redraws by tracking whether visual content actually changed.
     let mut frame_scheduler = library::frame_scheduler::FrameScheduler::new();
+    let mut control_socket =
+        match library::dock_control::DockControlSocket::bind_for_current_process() {
+            Ok(socket) => Some(socket),
+            Err(error) => {
+                tracing::warn!(%error, "Dock settings restart control is unavailable");
+                None
+            }
+        };
 
     // --- MAIN EVENT LOOP ---
     loop {
@@ -195,6 +210,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Err(_e) = event_queue.dispatch_pending(&mut state) {
                 break;
             }
+        }
+        if state.launch_manager.poll() {
+            state.needs_redraw = true;
+            frame_scheduler.mark_content_changed();
         }
         if state
             .pipewire_capture
@@ -312,6 +331,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if state.audio_panel_open && !state.hide_state.is_fully_hidden() {
                     state_changed = true;
                 }
+                if state.window_list_state.is_open && !state.hide_state.is_fully_hidden() {
+                    state_changed = true;
+                }
             }
         }
 
@@ -394,9 +416,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if anim.update() {
                 if let Some(frame) = anim.current_frame() {
                     // Store animated icon frames as shared bytes for GPU uploads.
-                    state
-                        .icon_cache
-                        .insert(app_id.clone(), (Arc::from(frame.rgba.as_slice()), frame.width));
+                    state.icon_cache.insert(
+                        app_id.clone(),
+                        (Arc::from(frame.rgba.as_slice()), frame.width),
+                    );
                     animated_apps_changed = true;
                 }
             }
@@ -434,10 +457,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Interaction for click handling — re-enabled
         let scale_factor = state.scale_factor as f32;
+        let vertical_dock = library::app::dock_layout::is_vertical(&state.config.anchor);
         let screen_width = state
             .docks
             .first()
-            .map(|dock| dock.width as i32)
+            .map(|dock| {
+                if vertical_dock {
+                    dock.height as i32
+                } else {
+                    dock.width as i32
+                }
+            })
             .unwrap_or(state.width);
 
         let dock_height = state.config.dock_height as i32;
@@ -467,7 +497,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The compositor sends pointer events continuously, and interaction::update()
             // may return true for timer/fade ticks even during idle. Without this guard,
             // the render loop spins at ~800 FPS.
-            let hover_changed = state.interaction.hovered_icon != state.interaction.last_hovered_icon;
+            let hover_changed =
+                state.interaction.hovered_icon != state.interaction.last_hovered_icon;
             if hover_changed {
                 state.interaction.last_hovered_icon = state.interaction.hovered_icon;
                 state.needs_redraw = true;
@@ -489,7 +520,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let pointer_moved = state.interaction.pointer_position.x
                 != state.interaction.last_pointer_position.x
                 || state.interaction.pointer_position.y
-                != state.interaction.last_pointer_position.y;
+                    != state.interaction.last_pointer_position.y;
             if state.window_list_state.is_open
                 && (state.window_list_state.cursor_moved || pointer_moved)
             {
@@ -507,9 +538,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // radar animation needs continuous redraws even though the snapshot hasn't
         // changed. Without this, the radar animation freezes because the frame
         // scheduler skips renders when no content change is detected.
-        let bluetooth_scanning_active = state
-            .bluetooth_panel_open
-            && state.bluetooth_snapshot.discovering;
+        let bluetooth_scanning_active =
+            state.bluetooth_panel_open && state.bluetooth_snapshot.discovering;
         if bluetooth_scanning_active {
             state.needs_redraw = true;
             status_sidebars_only = false;
@@ -537,10 +567,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // first_gpu_buffer_committed (DMABUF path) to determine if the
         // initial frame has been rendered. Without this, the GPU path never
         // sets current_buffer, so initial_dock_frame_due stays true forever.
-        let initial_dock_frame_due = state
-            .docks
-            .iter()
-            .any(|dock| dock.configured && dock.current_buffer.is_none() && !dock.first_gpu_buffer_committed);
+        let initial_dock_frame_due = state.docks.iter().any(|dock| {
+            dock.configured && dock.current_buffer.is_none() && !dock.first_gpu_buffer_committed
+        });
 
         // FIX (v1.5.5): Use frame scheduler to decide whether to render.
         // Content changes trigger immediate render; animation-driven redraws
@@ -579,9 +608,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // the render loop from spinning at ~9,440 FPS. The flag was only
             // ever set to true, never cleared, so once set it stayed true forever.
             state.needs_redraw = false;
-            if resource_monitor_enabled {
-                library::services::resource_monitor::increment_frame_counter();
-            }
+            library::services::resource_monitor::increment_frame_counter();
             let _ = state.connection.flush();
         }
 
@@ -589,9 +616,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // animation frame.  When idle, sleep longer to reduce CPU usage.
         // FIX (v1.5.5): Use frame scheduler to compute the optimal poll timeout.
         // This replaces the fixed 8ms timeout that allowed ~125 FPS spinning.
-        let _poll_cpu = library::services::cpu_profiler::scope(
-            library::services::cpu_profiler::Phase::Poll,
-        );
+        let _poll_cpu =
+            library::services::cpu_profiler::scope(library::services::cpu_profiler::Phase::Poll);
         #[cfg(feature = "tracy")]
         let _zone_poll = tracy_client::span!("Poll");
         let waiting_for_layer_configure =
@@ -606,6 +632,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // - Idle: 1 second sleep
             frame_scheduler.poll_timeout(needs_any_redraw, animations_active)
         };
+        if let Some(launch_timeout) = state.launch_manager.next_timeout() {
+            timeout_ms = timeout_ms.min(launch_timeout.as_millis().min(i32::MAX as u128) as i32);
+        }
 
         // Keep wakeups responsive while popup fades are in progress.
         if menu_fade_animating || window_list_fade_animating {
@@ -616,6 +645,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .pipewire_capture
             .as_ref()
             .and_then(|service| service.frame_ready_fd());
+        let control_fd = control_socket
+            .as_ref()
+            .map(library::dock_control::DockControlSocket::raw_fd);
+        let browser_tabs_fd = state
+            .browser_tabs_bridge
+            .as_ref()
+            .map(library::services::browser_tabs::BrowserTabsBridge::raw_fd);
+        let launch_fd = state.launch_manager.wake_fd();
+        if launch_fd.is_none() {
+            timeout_ms = timeout_ms.min(100);
+        }
         if frame_ready_fd.is_none()
             && state.pipewire_capture.as_ref().is_some_and(|service| {
                 service
@@ -651,8 +691,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     events: libc::POLLIN,
                     revents: 0,
                 },
+                libc::pollfd {
+                    fd: control_fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: browser_tabs_fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: launch_fd.unwrap_or(-1),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
             ];
-            let poll_fd_count = if frame_ready_fd.is_some() { 2 } else { 1 };
+            let poll_fd_count = if launch_fd.is_some() {
+                5
+            } else if browser_tabs_fd.is_some() {
+                4
+            } else if control_fd.is_some() {
+                3
+            } else if frame_ready_fd.is_some() {
+                2
+            } else {
+                1
+            };
 
             // Safe wrapper around libc::poll with proper EINTR handling.
             // Retries on EINTR to avoid missing Wayland events.
@@ -673,7 +738,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 break;
             }
+            if pfds[2].revents & libc::POLLIN != 0 {
+                let requested = control_socket
+                    .as_ref()
+                    .and_then(|socket| socket.take_reconfigure_request().ok())
+                    .unwrap_or(false);
+                if requested {
+                    drop(control_socket.take());
+                    match spawn_reconfigured_dock() {
+                        Ok(()) => return Ok(()),
+                        Err(error) => {
+                            tracing::error!(%error, "Failed to restart Dock after applying settings");
+                            control_socket = library::dock_control::DockControlSocket::bind_for_current_process()
+                                .map(Some)
+                                .unwrap_or_else(|error| {
+                                    tracing::error!(%error, "Failed to restore Dock settings control socket");
+                                    None
+                                });
+                        }
+                    }
+                }
+            }
+            if pfds[3].revents & libc::POLLIN != 0 {
+                if state
+                    .browser_tabs_bridge
+                    .as_mut()
+                    .is_some_and(|bridge| bridge.drain_updates())
+                {
+                    state.needs_redraw = true;
+                    frame_scheduler.mark_content_changed();
+                }
+            }
+            if pfds[4].revents & libc::POLLIN != 0 {
+                state.launch_manager.drain_wakeup();
+            }
         }
     }
     Ok(())
+}
+
+fn spawn_reconfigured_dock() -> std::io::Result<()> {
+    let executable = std::env::current_exe()?;
+    std::process::Command::new(executable)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .map(|_| ())
+}
+
+fn window_capture_disabled_from_setting(setting: Option<&str>) -> bool {
+    setting == Some("1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_capture_disabled_from_setting;
+
+    #[test]
+    fn window_capture_is_disabled_only_by_explicit_one() {
+        assert!(window_capture_disabled_from_setting(Some("1")));
+        assert!(!window_capture_disabled_from_setting(None));
+        assert!(!window_capture_disabled_from_setting(Some("0")));
+        assert!(!window_capture_disabled_from_setting(Some("true")));
+    }
 }

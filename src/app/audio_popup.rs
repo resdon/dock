@@ -863,12 +863,14 @@ mod tests {
                 AudioStream {
                     id: 77,
                     name: "Browser".into(),
+                    application_id: None,
                     volume: 0.5,
                     muted: false,
                 },
                 AudioStream {
                     id: 88,
                     name: "Player".into(),
+                    application_id: None,
                     volume: 0.5,
                     muted: false,
                 },

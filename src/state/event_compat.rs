@@ -13,7 +13,32 @@ use crate::events::{
 use crate::resolvers::ResolverSnapshot;
 use crate::state::AppState;
 use smithay_client_toolkit::shell::WaylandSurface;
+use std::collections::HashSet;
 use wayland_client::Proxy;
+
+fn configured_dock_dimensions(
+    current: (u32, u32),
+    configured: (u32, u32),
+    dock_height: u32,
+    anchor: &crate::config::DockAnchor,
+) -> (u32, u32) {
+    let width = if configured.0 > 0 {
+        configured.0
+    } else {
+        current.0
+    };
+    let height = match anchor {
+        crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => {
+            if configured.1 > 0 {
+                configured.1
+            } else {
+                current.1
+            }
+        }
+        crate::config::DockAnchor::Bottom | crate::config::DockAnchor::Top => dock_height,
+    };
+    (width, height)
+}
 
 impl AppState {
     /// Queues a domain event for processing.
@@ -35,6 +60,16 @@ impl AppState {
         if events.is_empty() {
             return false;
         }
+        let launch_candidate_windows: HashSet<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::Window(
+                    WindowEvent::Created { window_id }
+                    | WindowEvent::AppIdChanged { window_id, .. },
+                ) => Some(window_id.clone()),
+                _ => None,
+            })
+            .collect();
 
         let icon_refresh_windows: Vec<_> = events
             .iter()
@@ -92,6 +127,22 @@ impl AppState {
         }
         for window_id in icon_refresh_windows {
             self.request_steam_icon_for_window(&window_id);
+        }
+        for window_id in launch_candidate_windows {
+            let Some(window) = self.windows.get(&window_id) else {
+                continue;
+            };
+            let Some(app_id) = window.app_id.as_ref() else {
+                continue;
+            };
+            let observation = crate::launch::WindowObservation {
+                app_id: app_id.0.clone(),
+                wm_class: None,
+                process_id: window.process_id.map(|process_id| process_id.0),
+                executable: None,
+                resolution: window.resolution_trace.clone(),
+            };
+            self.launch_manager.observe_window(window_id, &observation);
         }
         if redraw || registry_changed {
             self.needs_redraw = true;
@@ -247,6 +298,9 @@ impl AppState {
         resolver_snapshot: Option<&ResolverSnapshot>,
     ) -> (bool, bool) {
         let was_closed = matches!(&event, WindowEvent::Closed { .. });
+        if let WindowEvent::Closed { window_id } = &event {
+            self.launch_manager.forget_window(window_id);
+        }
         let closed_app_id = if was_closed {
             match &event {
                 WindowEvent::Closed { window_id } => self
@@ -412,23 +466,50 @@ impl AppState {
             SystemEvent::LayerConfigured {
                 surface_id,
                 width,
-                height: _height,
+                height,
             } => {
                 let surface_id = surface_id.0.clone();
                 let mut found = false;
+                let mut running_apps_configure = None;
                 for dock in &mut self.docks {
                     if dock.surface.wl_surface().id() == surface_id.clone() {
-                        // A zero dimension means the compositor accepted the
-                        // client-requested dimension. Preserve that requested
-                        // size instead of overwriting it with zero.
-                        if width > 0 {
-                            dock.width = width;
-                        }
-                        // Use config dock height, ignoring compositor-reported height
-                        dock.height = self.config.dock_height;
+                        (dock.width, dock.height) = configured_dock_dimensions(
+                            (dock.width, dock.height),
+                            (width, height),
+                            self.config.dock_height,
+                            &self.config.anchor,
+                        );
                         dock.configured = true;
                         found = true;
                     }
+                    if let Some(block) = dock.running_apps_block_surface.as_mut() {
+                        if block.surface.wl_surface().id() == surface_id {
+                            if width > 0 {
+                                block.width = width;
+                            }
+                            if height > 0 {
+                                block.height = height;
+                            }
+                            block.surface_state.on_configure();
+                            running_apps_configure = Some((
+                                block.surface.wl_surface().clone(),
+                                block.expanded,
+                                block.height,
+                            ));
+                            found = true;
+                        }
+                    }
+                }
+                if let Some((surface, expanded, surface_height)) = running_apps_configure {
+                    crate::app::running_apps_block::configure_grid_input_region(
+                        &surface,
+                        &self.compositor_state,
+                        &self.qh,
+                        expanded,
+                        &self.config.anchor,
+                        surface_height,
+                    );
+                    surface.commit();
                 }
                 (false, found)
             }
@@ -558,5 +639,31 @@ impl AppState {
                 (false, true)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configured_dock_dimensions;
+    use crate::config::DockAnchor;
+
+    #[test]
+    fn left_dock_keeps_its_configured_vertical_surface_height() {
+        assert_eq!(
+            configured_dock_dimensions((60, 296), (0, 296), 60, &DockAnchor::Left,),
+            (60, 296)
+        );
+        assert_eq!(
+            configured_dock_dimensions((60, 296), (0, 0), 60, &DockAnchor::Left),
+            (60, 296)
+        );
+    }
+
+    #[test]
+    fn horizontal_dock_keeps_the_configured_cross_axis_height() {
+        assert_eq!(
+            configured_dock_dimensions((296, 60), (0, 296), 60, &DockAnchor::Bottom),
+            (296, 60)
+        );
     }
 }

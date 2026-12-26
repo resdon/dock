@@ -1,8 +1,9 @@
 //! Background-application icon grid beside the keyboard-layout block.
 //!
-//! Shows process-discovered background clients in a two-row, expandable grid.
-//! StatusNotifier icons are intentionally not shown. The optional dashed outline
-//! is hidden by default.
+//! Shows process-discovered background clients in an expandable grid. Horizontal
+//! docks use two rows; vertical docks distribute expanded slots toward the
+//! output bottom. StatusNotifier icons are intentionally not shown, and the
+//! optional dashed outline is hidden by default.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
@@ -14,7 +15,7 @@ use smithay_client_toolkit::{
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Proxy, QueueHandle};
 
-use crate::config::DockConfig;
+use crate::config::{DockAnchor, DockConfig};
 use crate::models::{BackgroundApp, TrayIcon};
 use crate::state::AppState;
 use crate::types::{
@@ -132,11 +133,29 @@ fn grid_columns(expanded: bool) -> usize {
     }
 }
 
+fn grid_columns_for_anchor(expanded: bool, anchor: &DockAnchor) -> usize {
+    if expanded && crate::app::dock_layout::is_vertical(anchor) {
+        COLLAPSED_COLUMNS
+    } else {
+        grid_columns(expanded)
+    }
+}
+
 fn grid_content_offset(expanded: bool) -> f64 {
     if expanded {
         0.0
     } else {
         (SURFACE_WIDTH - BLOCK_WIDTH) as f64
+    }
+}
+
+fn grid_content_offset_for_anchor(expanded: bool, anchor: &DockAnchor) -> f64 {
+    match anchor {
+        DockAnchor::Left => 0.0,
+        DockAnchor::Right if crate::app::dock_layout::is_vertical(anchor) => {
+            (SURFACE_WIDTH - BLOCK_WIDTH) as f64
+        }
+        DockAnchor::Right | DockAnchor::Top | DockAnchor::Bottom => grid_content_offset(expanded),
     }
 }
 
@@ -165,47 +184,183 @@ fn app_slot_cell(slot: usize, expanded: bool) -> Option<(usize, usize)> {
     }
 }
 
+fn app_slot_cell_for_anchor(
+    slot: usize,
+    expanded: bool,
+    anchor: &DockAnchor,
+) -> Option<(usize, usize)> {
+    if expanded && crate::app::dock_layout::is_vertical(anchor) {
+        if slot >= GRID_CAPACITY {
+            return None;
+        }
+        if slot < COLLAPSED_APP_CAPACITY {
+            return app_slot_cell(slot, false);
+        }
+        let additional_slot = slot - COLLAPSED_APP_CAPACITY;
+        return Some(if additional_slot == 0 {
+            (1, 1)
+        } else {
+            let remaining_slot = additional_slot - 1;
+            (
+                2 + remaining_slot / COLLAPSED_COLUMNS,
+                remaining_slot % COLLAPSED_COLUMNS,
+            )
+        });
+    }
+    app_slot_cell(slot, expanded)
+}
+
+fn grid_row_count(expanded: bool, anchor: &DockAnchor) -> usize {
+    if expanded && crate::app::dock_layout::is_vertical(anchor) {
+        GRID_CAPACITY.div_ceil(COLLAPSED_COLUMNS) + 1
+    } else {
+        GRID_ROWS
+    }
+}
+
+fn grid_row_y(row: usize, expanded: bool, anchor: &DockAnchor, surface_height: u32) -> f32 {
+    if expanded && crate::app::dock_layout::is_vertical(anchor) {
+        let last_row = grid_row_count(expanded, anchor) - 1;
+        let last_y =
+            (surface_height as f32 - GRID_PADDING - GRID_CELL_SIZE as f32).max(GRID_PADDING);
+        if row < GRID_ROWS {
+            GRID_PADDING + row as f32 * GRID_CELL_SIZE as f32
+        } else {
+            let first_expanded_row_y =
+                (GRID_PADDING + GRID_ROWS as f32 * GRID_CELL_SIZE as f32).min(last_y);
+            let expanded_rows = last_row.saturating_sub(GRID_ROWS);
+            if expanded_rows == 0 {
+                first_expanded_row_y
+            } else {
+                first_expanded_row_y
+                    + (row - GRID_ROWS) as f32 * (last_y - first_expanded_row_y)
+                        / expanded_rows as f32
+            }
+        }
+    } else {
+        GRID_PADDING + row as f32 * GRID_CELL_SIZE as f32
+    }
+}
+
+#[cfg(test)]
 fn grid_target_at(x: f64, y: f64, expanded: bool) -> Option<GridTarget> {
-    let columns = grid_columns(expanded);
-    let x = x - grid_content_offset(expanded) - GRID_PADDING as f64;
+    grid_target_at_for_anchor(x, y, expanded, &DockAnchor::Bottom, BLOCK_HEIGHT)
+}
+
+fn grid_target_at_for_anchor(
+    x: f64,
+    y: f64,
+    expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
+) -> Option<GridTarget> {
+    let columns = grid_columns_for_anchor(expanded, anchor);
+    let x = x - grid_content_offset_for_anchor(expanded, anchor) - GRID_PADDING as f64;
     let y = y - GRID_PADDING as f64;
+    let rows = grid_row_count(expanded, anchor);
     if x < 0.0
         || y < 0.0
         || x >= columns as f64 * GRID_CELL_SIZE
-        || y >= GRID_ROWS as f64 * GRID_CELL_SIZE
+        || y >= surface_height as f64 - GRID_PADDING as f64
     {
         return None;
     }
     let column = (x / GRID_CELL_SIZE) as usize;
-    let row = (y / GRID_CELL_SIZE) as usize;
-    if row + 1 == GRID_ROWS && column + 1 == columns {
+    let row = if expanded && crate::app::dock_layout::is_vertical(anchor) {
+        let pointer_y = y + GRID_PADDING as f64;
+        (0..rows)
+            .min_by(|left, right| {
+                let left_distance = (pointer_y
+                    - grid_row_y(*left, expanded, anchor, surface_height) as f64
+                    - GRID_CELL_SIZE / 2.0)
+                    .abs();
+                let right_distance = (pointer_y
+                    - grid_row_y(*right, expanded, anchor, surface_height) as f64
+                    - GRID_CELL_SIZE / 2.0)
+                    .abs();
+                left_distance
+                    .partial_cmp(&right_distance)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(0)
+    } else {
+        (y / GRID_CELL_SIZE) as usize
+    };
+    if row + 1 == rows && column + 1 == columns {
         return Some(GridTarget::Expand);
     }
     (0..GRID_CAPACITY)
-        .find(|slot| app_slot_cell(*slot, expanded) == Some((row, column)))
+        .find(|slot| app_slot_cell_for_anchor(*slot, expanded, anchor) == Some((row, column)))
         .map(GridTarget::App)
 }
 
+#[cfg(test)]
 fn app_slot_position(slot: usize, expanded: bool) -> Option<(f32, f32)> {
-    let (row, column) = app_slot_cell(slot, expanded)?;
+    app_slot_position_for_anchor(slot, expanded, &DockAnchor::Bottom, BLOCK_HEIGHT)
+}
+
+fn app_slot_position_for_anchor(
+    slot: usize,
+    expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
+) -> Option<(f32, f32)> {
+    let (row, column) = app_slot_cell_for_anchor(slot, expanded, anchor)?;
     Some((
-        grid_content_offset(expanded) as f32 + GRID_PADDING + column as f32 * GRID_CELL_SIZE as f32,
-        GRID_PADDING + row as f32 * GRID_CELL_SIZE as f32,
+        grid_content_offset_for_anchor(expanded, anchor) as f32
+            + GRID_PADDING
+            + column as f32 * GRID_CELL_SIZE as f32,
+        grid_row_y(row, expanded, anchor, surface_height),
     ))
 }
 
+#[cfg(test)]
 fn app_icon_position(slot: usize, expanded: bool) -> Option<(f32, f32)> {
-    let (x, y) = app_slot_position(slot, expanded)?;
+    app_icon_position_for_anchor(slot, expanded, &DockAnchor::Bottom, BLOCK_HEIGHT)
+}
+
+fn app_icon_position_for_anchor(
+    slot: usize,
+    expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
+) -> Option<(f32, f32)> {
+    let (x, y) = app_slot_position_for_anchor(slot, expanded, anchor, surface_height)?;
     let inset = (GRID_CELL_SIZE as f32 - ICON_SIZE) / 2.0;
     Some((x + inset, y + inset))
 }
 
+#[cfg(test)]
 fn expand_control_position(expanded: bool) -> (f32, f32) {
-    let column = grid_columns(expanded) - 1;
+    expand_control_position_for_anchor(expanded, &DockAnchor::Bottom, BLOCK_HEIGHT)
+}
+
+fn expand_control_position_for_anchor(
+    expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
+) -> (f32, f32) {
+    let columns = grid_columns_for_anchor(expanded, anchor);
+    let rows = grid_row_count(expanded, anchor);
+    let column = columns - 1;
     (
-        grid_content_offset(expanded) as f32 + GRID_PADDING + column as f32 * GRID_CELL_SIZE as f32,
-        GRID_PADDING + (GRID_ROWS - 1) as f32 * GRID_CELL_SIZE as f32,
+        grid_content_offset_for_anchor(expanded, anchor) as f32
+            + GRID_PADDING
+            + column as f32 * GRID_CELL_SIZE as f32,
+        grid_row_y(rows - 1, expanded, anchor, surface_height),
     )
+}
+
+fn expand_toggle_label_for_anchor(expanded: bool, anchor: &DockAnchor) -> &'static str {
+    if crate::app::dock_layout::is_vertical(anchor) {
+        if expanded {
+            "^"
+        } else {
+            "v"
+        }
+    } else {
+        expand_toggle_label(expanded)
+    }
 }
 
 fn expand_toggle_label(expanded: bool) -> &'static str {
@@ -240,8 +395,12 @@ fn grid_surface_origin(
     let gap = config.dashed_block_gap_from_dock as i32;
     let dock_left = output_width / 2 - dock_width / 2;
     let dock_y = dock_surface_origin(dock_width, dock_height, output_size, config).1;
-    let tray_bottom = dock_y + crate::app::side_bars::tray_bottom_in_dock(dock_height);
-    let grid_y = tray_bottom - grid_height;
+    let grid_y = if crate::app::dock_layout::is_vertical(&config.anchor) {
+        dock_y + dock_height + gap + config.dashed_block_height as i32 + gap
+    } else {
+        let tray_bottom = dock_y + crate::app::side_bars::tray_bottom_in_dock(dock_height);
+        tray_bottom - grid_height
+    };
 
     match config.anchor {
         crate::config::DockAnchor::Bottom => (
@@ -257,6 +416,16 @@ fn grid_surface_origin(
     }
 }
 
+pub(crate) fn vertical_grid_surface_height(
+    dock_width: i32,
+    dock_height: i32,
+    output_size: (i32, i32),
+    config: &DockConfig,
+) -> u32 {
+    let (_, top) = grid_surface_origin(dock_width, dock_height, output_size, config);
+    (output_size.1 - top).max(BLOCK_HEIGHT as i32) as u32
+}
+
 pub(crate) fn grid_surface_margins(
     dock_width: i32,
     dock_height: i32,
@@ -264,14 +433,13 @@ pub(crate) fn grid_surface_margins(
     config: &DockConfig,
 ) -> (i32, i32, i32, i32) {
     let (x, y) = grid_surface_origin(dock_width, dock_height, output_size, config);
-    let right = (output_size.0 - x - SURFACE_WIDTH as i32).max(0);
     let bottom = (output_size.1 - y - BLOCK_HEIGHT as i32).max(0);
 
     match config.anchor {
         crate::config::DockAnchor::Bottom => (0, 0, bottom, x.max(0)),
         crate::config::DockAnchor::Top => (y.max(0), 0, 0, x.max(0)),
-        crate::config::DockAnchor::Left => (0, 0, bottom, x.max(0)),
-        crate::config::DockAnchor::Right => (0, right, bottom, 0),
+        crate::config::DockAnchor::Left => (y.max(0), 0, 0, config.margin),
+        crate::config::DockAnchor::Right => (y.max(0), config.margin, 0, 0),
     }
 }
 
@@ -341,27 +509,42 @@ pub fn configure_grid_input_region(
     compositor_state: &CompositorState,
     qh: &QueueHandle<AppState>,
     expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
 ) {
     let region = compositor_state.wl_compositor().create_region(qh, ());
-    let (x, width) = if expanded {
+    let vertical = crate::app::dock_layout::is_vertical(anchor);
+    let (x, width) = if expanded && !vertical {
         (0, SURFACE_WIDTH as i32)
     } else {
-        ((SURFACE_WIDTH - BLOCK_WIDTH) as i32, BLOCK_WIDTH as i32)
+        (
+            grid_content_offset_for_anchor(expanded, anchor) as i32,
+            BLOCK_WIDTH as i32,
+        )
     };
-    region.add(x, 0, width, BLOCK_HEIGHT as i32);
+    let height = if expanded && vertical {
+        surface_height as i32
+    } else {
+        BLOCK_HEIGHT as i32
+    };
+    region.add(x, 0, width, height);
     surface.set_input_region(Some(&region));
     region.destroy();
 }
 
 fn update_grid_input_region(state: &AppState, dock_index: usize, expanded: bool) {
-    let Some(surface) = state.docks[dock_index]
-        .running_apps_block_surface
-        .as_ref()
-        .map(|block| block.surface.wl_surface().clone())
-    else {
+    let Some(block) = state.docks[dock_index].running_apps_block_surface.as_ref() else {
         return;
     };
-    configure_grid_input_region(&surface, &state.compositor_state, &state.qh, expanded);
+    let surface = block.surface.wl_surface().clone();
+    configure_grid_input_region(
+        &surface,
+        &state.compositor_state,
+        &state.qh,
+        expanded,
+        &state.config.anchor,
+        block.height,
+    );
     surface.commit();
 }
 
@@ -376,7 +559,7 @@ fn activate_grid_item(state: &mut AppState, item_key: &str) {
     };
     state.close_context_menu_now();
     state.close_window_list_now();
-    crate::handlers::dock::launch_app(&app_id);
+    state.launch_application(&app_id, &[]);
     state.needs_redraw = true;
 }
 
@@ -406,6 +589,10 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
     const BTN_RIGHT: u32 = 273;
     let mut changed = false;
 
+    if state.dock_manually_hidden {
+        return false;
+    }
+
     for event in events {
         let Some(dock_index) = state.docks.iter().position(|dock| {
             dock.running_apps_block_surface
@@ -420,7 +607,12 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
             .running_apps_block_surface
             .as_ref()
             .is_some_and(|block| block.expanded);
-        let target_at_pointer = grid_target_at(x, y, expanded);
+        let surface_height = state.docks[dock_index]
+            .running_apps_block_surface
+            .as_ref()
+            .map_or(BLOCK_HEIGHT, |block| block.height);
+        let target_at_pointer =
+            grid_target_at_for_anchor(x, y, expanded, &state.config.anchor, surface_height);
         let slot_at_pointer = match target_at_pointer {
             Some(GridTarget::App(slot)) => Some(slot),
             _ => None,
@@ -616,6 +808,7 @@ fn append_grid_border(
     commands: &mut Vec<wgpu_api::DrawCommand>,
     origin_x: f32,
     width: f32,
+    height: f32,
     color: wgpu_api::Color,
     config: &DockConfig,
 ) {
@@ -624,7 +817,7 @@ fn append_grid_border(
             commands,
             origin_x,
             width,
-            BLOCK_HEIGHT as f32,
+            height,
             config.running_apps_block_border_thickness as f32,
             config.running_apps_block_dash_length as f32,
             config.running_apps_block_gap_length as f32,
@@ -636,11 +829,13 @@ fn append_grid_border(
 fn append_expand_toggle(
     commands: &mut Vec<wgpu_api::DrawCommand>,
     expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
     color: wgpu_api::Color,
 ) {
-    let (x, y) = expand_control_position(expanded);
+    let (x, y) = expand_control_position_for_anchor(expanded, anchor, surface_height);
     commands.push(wgpu_api::DrawCommand::Text {
-        content: expand_toggle_label(expanded).to_owned(),
+        content: expand_toggle_label_for_anchor(expanded, anchor).to_owned(),
         position: wgpu_api::Point::new(x + GRID_CELL_SIZE as f32 / 2.0, y + 16.0),
         font_size: 16.0,
         color,
@@ -653,6 +848,7 @@ fn unmap_block(block: &mut RunningAppsBlockSurface) {
         block.surface.wl_surface().attach(None, 0, 0);
         block.surface.wl_surface().commit();
         block.mapped = false;
+        block.surface_state.on_unmap();
     }
 }
 
@@ -667,10 +863,12 @@ fn append_grid_item_icon(
     item_key: &str,
     slot: usize,
     expanded: bool,
+    anchor: &DockAnchor,
+    surface_height: u32,
     alpha: f32,
     refresh_cache: bool,
 ) {
-    let Some((x, y)) = app_icon_position(slot, expanded) else {
+    let Some((x, y)) = app_icon_position_for_anchor(slot, expanded, anchor, surface_height) else {
         return;
     };
     let Some(icon) = grid_item_icon(item_key, background_apps) else {
@@ -735,13 +933,14 @@ pub fn draw_running_apps_block(
     let alpha = alpha.clamp(0.0, 1.0);
     let item_count = block.item_slots.iter().flatten().count();
     let expanded = block.expanded;
+    let surface_size = (block.width, block.height);
     let drag_visual = block
         .pressed_icon
         .as_ref()
         .filter(|press| press.dragging)
         .map(|press| (press.source_slot, press.target_slot));
     let icon_dimensions = std::array::from_fn(|index| {
-        app_slot_cell(index, expanded)?;
+        app_slot_cell_for_anchor(index, expanded, &config.anchor)?;
         block.item_slots[index]
             .as_ref()
             .and_then(|key| grid_item_icon(key, background_apps))
@@ -785,11 +984,22 @@ pub fn draw_running_apps_block(
         GridDisplayState::Populated => {}
     }
 
+    if !block.surface_state.is_configured() {
+        if block.surface_state.request_remap() {
+            // A null-buffer commit unmaps a layer surface. Request a fresh
+            // configure before attaching a replacement buffer, as required by
+            // zwlr_layer_surface_v1's remap lifecycle.
+            block.surface.wl_surface().commit();
+        }
+        return;
+    }
+
     if block.mapped
         && block.last_item_keys == block.item_slots
         && block.last_icon_dimensions == icon_dimensions
         && block.last_drag_visual == drag_visual
         && block.last_expanded == expanded
+        && block.last_surface_size == surface_size
         && block.last_alpha == alpha
     {
         return;
@@ -802,14 +1012,20 @@ pub fn draw_running_apps_block(
         return;
     };
     let scale = dock.scale_factor.max(0.25);
-    let physical_width = (SURFACE_WIDTH as f64 * scale).round().max(1.0) as u32;
-    let physical_height = (BLOCK_HEIGHT as f64 * scale).round().max(1.0) as u32;
-    let block_width = if expanded {
+    let physical_width = (block.width as f64 * scale).round().max(1.0) as u32;
+    let physical_height = (block.height as f64 * scale).round().max(1.0) as u32;
+    let vertical = crate::app::dock_layout::is_vertical(&config.anchor);
+    let block_width = if expanded && !vertical {
         SURFACE_WIDTH as f32
     } else {
         BLOCK_WIDTH as f32
     };
-    let origin_x = SURFACE_WIDTH as f32 - block_width;
+    let block_height = if expanded && vertical {
+        block.height as f32
+    } else {
+        BLOCK_HEIGHT as f32
+    };
+    let origin_x = grid_content_offset_for_anchor(expanded, &config.anchor) as f32;
     let mut commands = Vec::with_capacity(48);
     let border = DockConfig::parse_hex_color(&config.running_apps_block_border_color);
     let border_color = wgpu_api::Color::rgba(
@@ -818,8 +1034,21 @@ pub fn draw_running_apps_block(
         border.2 as f32 / 255.0,
         alpha,
     );
-    append_grid_border(&mut commands, origin_x, block_width, border_color, config);
-    append_expand_toggle(&mut commands, expanded, border_color);
+    append_grid_border(
+        &mut commands,
+        origin_x,
+        block_width,
+        block_height,
+        border_color,
+        config,
+    );
+    append_expand_toggle(
+        &mut commands,
+        expanded,
+        &config.anchor,
+        block.height,
+        border_color,
+    );
 
     for (slot, item_key) in block.item_slots.iter().enumerate() {
         if drag_visual.is_some_and(|(source, target)| slot == source || target == Some(slot)) {
@@ -833,6 +1062,8 @@ pub fn draw_running_apps_block(
                 item_key,
                 slot,
                 expanded,
+                &config.anchor,
+                block.height,
                 alpha,
                 refresh_icon_cache,
             );
@@ -840,7 +1071,9 @@ pub fn draw_running_apps_block(
     }
     if let Some((source, target)) = drag_visual {
         let target = target.unwrap_or(source);
-        if let Some((x, y)) = app_icon_position(target, expanded) {
+        if let Some((x, y)) =
+            app_icon_position_for_anchor(target, expanded, &config.anchor, block.height)
+        {
             commands.push(wgpu_api::DrawCommand::Rectangle {
                 rect: wgpu_api::Rect::new(x - 2.0, y - 2.0, ICON_SIZE + 4.0, ICON_SIZE + 4.0),
                 color: wgpu_api::Color::rgba(0.35, 0.75, 0.45, alpha * 0.45),
@@ -856,6 +1089,8 @@ pub fn draw_running_apps_block(
                     item_key,
                     target,
                     expanded,
+                    &config.anchor,
+                    block.height,
                     alpha * 0.8,
                     refresh_icon_cache,
                 );
@@ -933,6 +1168,7 @@ pub fn draw_running_apps_block(
     block.last_icon_dimensions = icon_dimensions;
     block.last_drag_visual = drag_visual;
     block.last_expanded = expanded;
+    block.last_surface_size = surface_size;
     block.last_alpha = alpha;
     block.mapped = true;
     debug_grid_state(GRID_DEBUG_MAPPED, || {
@@ -945,15 +1181,19 @@ pub fn draw_running_apps_block(
 #[cfg(test)]
 mod tests {
     use super::{
-        app_icon_position, app_slot_position, append_grid_border, background_grid_item_keys,
-        dock_surface_origin, expand_control_position, expand_toggle_label, grid_columns,
-        grid_display_state, grid_surface_margins, grid_surface_origin, grid_target_at,
-        move_grid_item, reconcile_grid_slots, GridDisplayState, GridTarget, BLOCK_HEIGHT,
-        BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY, GRID_CELL_SIZE,
-        GRID_PADDING, ICON_SIZE, SURFACE_WIDTH,
+        app_icon_position, app_icon_position_for_anchor, app_slot_position,
+        app_slot_position_for_anchor, append_grid_border, background_grid_item_keys,
+        dock_surface_origin, expand_control_position, expand_control_position_for_anchor,
+        expand_toggle_label, expand_toggle_label_for_anchor, grid_columns,
+        grid_content_offset_for_anchor, grid_display_state, grid_surface_margins,
+        grid_surface_origin, grid_target_at, grid_target_at_for_anchor, move_grid_item,
+        reconcile_grid_slots, vertical_grid_surface_height, GridDisplayState, GridTarget,
+        BLOCK_HEIGHT, BLOCK_WIDTH, COLLAPSED_APP_CAPACITY, EXPANDED_COLUMNS, GRID_CAPACITY,
+        GRID_CELL_SIZE, GRID_PADDING, ICON_SIZE, SURFACE_WIDTH,
     };
     use crate::config::{DockAnchor, DockConfig};
     use crate::models::BackgroundApp;
+    use crate::types::RunningAppsSurfaceState;
 
     fn empty_slots() -> [Option<String>; GRID_CAPACITY] {
         std::array::from_fn(|_| None)
@@ -988,6 +1228,24 @@ mod tests {
     }
 
     #[test]
+    fn unmapped_grid_waits_for_configure_before_attaching_a_buffer_again() {
+        let mut state = RunningAppsSurfaceState::default();
+        assert!(!state.is_configured());
+
+        state.on_configure();
+        assert!(state.is_configured());
+
+        state.on_unmap();
+        assert!(!state.is_configured());
+        assert!(state.request_remap());
+        assert!(!state.request_remap());
+        assert!(!state.is_configured());
+
+        state.on_configure();
+        assert!(state.is_configured());
+    }
+
+    #[test]
     fn grid_slots_hide_tray_icons_but_keep_detected_background_apps() {
         let background_apps = [background_app("process:qbittorrent", "org.qbittorrent")];
         let keys = background_grid_item_keys(&background_apps).collect::<Vec<_>>();
@@ -1008,14 +1266,28 @@ mod tests {
         let mut commands = Vec::new();
         let config = DockConfig::default();
         let color = wgpu_api::Color::WHITE;
-        append_grid_border(&mut commands, 0.0, BLOCK_WIDTH as f32, color, &config);
+        append_grid_border(
+            &mut commands,
+            0.0,
+            BLOCK_WIDTH as f32,
+            BLOCK_HEIGHT as f32,
+            color,
+            &config,
+        );
         assert!(commands.is_empty());
 
         let config = DockConfig {
             running_apps_block_border_enabled: true,
             ..config
         };
-        append_grid_border(&mut commands, 0.0, BLOCK_WIDTH as f32, color, &config);
+        append_grid_border(
+            &mut commands,
+            0.0,
+            BLOCK_WIDTH as f32,
+            BLOCK_HEIGHT as f32,
+            color,
+            &config,
+        );
         assert!(!commands.is_empty());
         assert!(commands
             .iter()
@@ -1107,6 +1379,106 @@ mod tests {
     }
 
     #[test]
+    fn existing_app_icons_keep_their_positions_when_the_grid_expands() {
+        for anchor in [
+            DockAnchor::Bottom,
+            DockAnchor::Top,
+            DockAnchor::Left,
+            DockAnchor::Right,
+        ] {
+            let surface_height = if crate::app::dock_layout::is_vertical(&anchor) {
+                360
+            } else {
+                BLOCK_HEIGHT
+            };
+            for slot in 0..COLLAPSED_APP_CAPACITY {
+                assert_eq!(
+                    app_icon_position_for_anchor(slot, true, &anchor, surface_height),
+                    app_icon_position_for_anchor(slot, false, &anchor, surface_height),
+                    "slot {slot} moved for {anchor:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn left_vertical_grid_aligns_its_content_and_hit_targets_with_the_dock() {
+        let left = DockAnchor::Left;
+        let right = DockAnchor::Right;
+
+        assert_eq!(grid_content_offset_for_anchor(false, &left), 0.0);
+        assert_eq!(grid_content_offset_for_anchor(false, &right), 56.0);
+        assert_eq!(
+            app_slot_position_for_anchor(0, false, &left, BLOCK_HEIGHT),
+            Some((32.0, 4.0))
+        );
+        assert_eq!(
+            app_icon_position_for_anchor(0, false, &left, BLOCK_HEIGHT),
+            Some((36.0, 8.0))
+        );
+        assert_eq!(
+            grid_target_at_for_anchor(33.0, 5.0, false, &left, BLOCK_HEIGHT),
+            Some(GridTarget::App(0))
+        );
+        assert_eq!(
+            grid_target_at_for_anchor(89.0, 5.0, false, &left, BLOCK_HEIGHT),
+            None
+        );
+
+        let config = DockConfig {
+            margin: 10,
+            anchor: left,
+            ..DockConfig::default()
+        };
+        assert_eq!(grid_surface_origin(60, 296, (1920, 1080), &config).0, 10);
+    }
+
+    #[test]
+    fn expanded_vertical_grid_distributes_apps_and_toggle_down_to_the_bottom() {
+        let surface_height = 360;
+        let anchor = DockAnchor::Left;
+        assert_eq!(super::grid_columns_for_anchor(true, &anchor), 2);
+        assert_eq!(expand_toggle_label_for_anchor(false, &anchor), "v");
+        assert_eq!(expand_toggle_label_for_anchor(true, &anchor), "^");
+
+        let first = app_slot_position_for_anchor(0, true, &anchor, surface_height).unwrap();
+        let last =
+            app_slot_position_for_anchor(GRID_CAPACITY - 1, true, &anchor, surface_height).unwrap();
+        let (toggle_x, toggle_y) =
+            expand_control_position_for_anchor(true, &anchor, surface_height);
+        assert_eq!(first.1, GRID_PADDING);
+        assert!(last.1 > first.1);
+        assert_eq!(
+            toggle_y,
+            surface_height as f32 - GRID_PADDING - GRID_CELL_SIZE as f32
+        );
+
+        for slot in 0..GRID_CAPACITY {
+            let (x, y) = app_slot_position_for_anchor(slot, true, &anchor, surface_height).unwrap();
+            assert_eq!(
+                grid_target_at_for_anchor(
+                    x as f64 + 1.0,
+                    y as f64 + 1.0,
+                    true,
+                    &anchor,
+                    surface_height
+                ),
+                Some(GridTarget::App(slot))
+            );
+        }
+        assert_eq!(
+            grid_target_at_for_anchor(
+                toggle_x as f64 + 1.0,
+                toggle_y as f64 + 1.0,
+                true,
+                &anchor,
+                surface_height,
+            ),
+            Some(GridTarget::Expand)
+        );
+    }
+
+    #[test]
     fn background_icons_are_visually_smaller_than_system_tray_icons() {
         assert_eq!(ICON_SIZE, 20.0);
         assert!(ICON_SIZE < crate::app::side_bars::TRAY_ICON_SIZE as f32);
@@ -1137,17 +1509,12 @@ mod tests {
     }
 
     #[test]
-    fn background_grid_bottom_aligns_with_system_tray_for_each_dock_anchor() {
+    fn background_grid_tracks_the_dock_and_sits_below_vertical_sidecars() {
         let mut config = DockConfig {
             margin: 10,
             ..DockConfig::default()
         };
         let output_size = (1920, 1080);
-        let dock_width = 420;
-        let dock_height = 60;
-        let tray_bottom_in_dock = crate::app::side_bars::tray_bottom_in_dock(dock_height);
-        assert_eq!(tray_bottom_in_dock, 66);
-
         for anchor in [
             DockAnchor::Bottom,
             DockAnchor::Top,
@@ -1155,6 +1522,11 @@ mod tests {
             DockAnchor::Right,
         ] {
             config.anchor = anchor.clone();
+            let (dock_width, dock_height) = if crate::app::dock_layout::is_vertical(&anchor) {
+                (60, 296)
+            } else {
+                (420, 60)
+            };
             let (top, right, bottom, left) =
                 grid_surface_margins(dock_width, dock_height, output_size, &config);
             let (expected_x, expected_y) =
@@ -1162,25 +1534,43 @@ mod tests {
             let (positioned_x, positioned_y) = match anchor {
                 DockAnchor::Bottom => (left, output_size.1 - bottom - BLOCK_HEIGHT as i32),
                 DockAnchor::Top => (left, top),
-                DockAnchor::Left => (left, output_size.1 - bottom - BLOCK_HEIGHT as i32),
-                DockAnchor::Right => (
-                    output_size.0 - right - SURFACE_WIDTH as i32,
-                    output_size.1 - bottom - BLOCK_HEIGHT as i32,
-                ),
+                DockAnchor::Left => (left, top),
+                DockAnchor::Right => (output_size.0 - right - SURFACE_WIDTH as i32, top),
             };
             let (_, dock_y) = dock_surface_origin(dock_width, dock_height, output_size, &config);
-            let tray_bottom = dock_y + tray_bottom_in_dock;
 
             assert_eq!(
                 (positioned_x, positioned_y),
                 (expected_x, expected_y),
                 "{anchor:?}"
             );
-            assert_eq!(
-                positioned_y + BLOCK_HEIGHT as i32,
-                tray_bottom,
-                "{anchor:?}"
-            );
+            if crate::app::dock_layout::is_vertical(&anchor) {
+                let dock_bottom = dock_y + dock_height;
+                let expected_top = dock_bottom
+                    + config.dashed_block_gap_from_dock as i32
+                    + config.dashed_block_height as i32
+                    + config.dashed_block_gap_from_dock as i32;
+                assert!(positioned_y >= dock_bottom, "{anchor:?}");
+                assert_eq!(positioned_y, expected_top, "{anchor:?}");
+                assert_eq!(
+                    positioned_y
+                        + vertical_grid_surface_height(
+                            dock_width,
+                            dock_height,
+                            output_size,
+                            &config,
+                        ) as i32,
+                    output_size.1,
+                    "{anchor:?}"
+                );
+            } else {
+                let tray_bottom = dock_y + crate::app::side_bars::tray_bottom_in_dock(dock_height);
+                assert_eq!(
+                    positioned_y + BLOCK_HEIGHT as i32,
+                    tray_bottom,
+                    "{anchor:?}"
+                );
+            }
         }
     }
 

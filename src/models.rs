@@ -167,13 +167,15 @@ pub const MAX_STREAM_VOLUME: f32 = 2.0;
 pub struct AudioStream {
     pub id: u32,
     pub name: String,
+    /// PipeWire application ID or process binary used for matching a stream to a window.
+    pub application_id: Option<String>,
     pub volume: f32,
     pub muted: bool,
 }
 
 /// Complete snapshot of the audio state from PipeWire/WirePlumber.
 ///
-/// Contains output/input devices, active streams, default device info,
+/// Contains output/input devices, all active application streams, default device info,
 /// and MPRIS media player metadata. Sent from the audio monitor thread
 /// to the main loop only when the state changes.
 #[derive(Debug, Clone, Default, PartialEq)]

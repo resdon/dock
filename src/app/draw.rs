@@ -23,6 +23,8 @@ pub struct DrawFrameData<'a> {
     pub apps_in_dock: &'a [String],
     pub running_by_app: &'a HashMap<String, Vec<ObjectId>>,
     pub windows: &'a HashMap<WindowId, WindowState>,
+    pub audio_snapshot: &'a crate::models::AudioSnapshot,
+    pub browser_tabs: Option<&'a crate::services::browser_tabs::BrowserTabsBridge>,
     pub phys_width: u32,
     pub phys_height: u32,
     pub surface_height: u32,
@@ -57,6 +59,7 @@ impl AppState {
             self.needs_redraw = true;
             return;
         }
+        self.sync_dock_handle_position();
         // Consume this invalidation before drawing. Any state changes discovered
         // below may set it again to schedule a follow-up frame.
         self.needs_redraw = false;
@@ -75,18 +78,25 @@ impl AppState {
 
             let dock_output_id = dock_instance.output.id();
 
-            let dock_height: u32 = self.config.dock_height;
             // Width and surface height are negotiated once during initialization
             // and then remain stable. Never call LayerSurface::set_size() from
             // draw(): that schedules another configure and used to create an
             // endless configure -> redraw -> new-SHM-buffer cycle.
             let dock_width = dock_instance.width;
-            // Side bars are disabled, so surface height is just the dock height
-            let surface_height = dock_height;
-            dock_instance.height = surface_height;
+            let surface_height = dock_instance.height;
+            let dock_height: u32 = if super::dock_layout::is_vertical(&self.config.anchor) {
+                dock_width
+            } else {
+                surface_height
+            };
 
             let dock_scale = dock_instance.scale_factor.max(0.25);
             let scale_int = dock_scale.round().max(1.0) as i32;
+            let dock_alpha = if self.dock_manually_hidden {
+                0.0
+            } else {
+                self.hide_state.current_alpha
+            };
 
             let phys_width = (dock_width as f64 * dock_scale).round() as u32;
             let phys_height = (surface_height as f64 * dock_scale).round() as u32;
@@ -99,6 +109,8 @@ impl AppState {
                 apps_in_dock: &apps_in_dock,
                 running_by_app: &running_by_app,
                 windows: &self.windows,
+                audio_snapshot: &self.audio_snapshot,
+                browser_tabs: self.browser_tabs_bridge.as_ref(),
                 phys_width,
                 phys_height,
                 surface_height,
@@ -110,6 +122,10 @@ impl AppState {
                 dock_output: &dock_output_id,
                 config: &self.config,
             };
+
+            if let Some(handle) = dock_instance.dock_handle_surface.as_mut() {
+                super::dock_handle::draw(handle, &mut self.pool, dock_scale, &frame.config.anchor);
+            }
 
             // Popups
             // FIX (v1.5.5): Pass dmabuf_pool reference to all popup draw functions
@@ -175,6 +191,7 @@ impl AppState {
                     &self.compositor_state,
                     self.subcompositor.as_ref(),
                     &mut self.hide_state,
+                    self.dock_manually_hidden,
                     &self.icon_cache,
                     &self.pending_icon_searches,
                     &self.badges,
@@ -218,7 +235,7 @@ impl AppState {
                 dock_instance,
                 qh,
                 &mut self.pool,
-                self.hide_state.current_alpha,
+                dock_alpha,
                 &self.config,
                 &self.system_bar,
                 self.gpu_context.as_mut(),
@@ -231,7 +248,7 @@ impl AppState {
                 dock_instance,
                 qh,
                 &self.background_apps,
-                self.hide_state.current_alpha,
+                dock_alpha,
                 &self.config,
                 self.gpu_context.as_mut(),
                 &self.dmabuf_state,
@@ -259,7 +276,7 @@ impl AppState {
                 dock_instance,
                 qh,
                 &mut self.pool,
-                self.hide_state.current_alpha,
+                dock_alpha,
                 &self.config,
                 self.gpu_context.as_mut(),
                 &self.dmabuf_state,

@@ -433,10 +433,10 @@ pub struct DockConfig {
     /// Font family used by the weekday and date, defaulting to the bundled Final Draft font.
     #[serde(default = "default_date_time_block_date_font_family")]
     pub date_time_block_date_font_family: String,
-    /// Weekday baseline position relative to the default date baseline in the right column (legacy JSON key: date_time_block_day_month_y).
+    /// Date-row baseline offset in the right column (legacy JSON key: date_time_block_day_month_y).
     #[serde(default = "default_date_time_block_day_month_y")]
     pub date_time_block_day_month_y: u32,
-    /// Date and abbreviated-year baseline position relative to the dock-aligned clock baseline.
+    /// Weekday-row baseline offset relative to the dock-aligned clock baseline.
     #[serde(default = "default_date_time_block_year_y")]
     pub date_time_block_year_y: u32,
     /// Date/time block gap from the dock's right edge in pixels.
@@ -1011,11 +1011,11 @@ fn default_date_time_block_date_font_size() -> u32 {
 fn default_date_time_block_date_font_family() -> String {
     "Final Draft".to_owned()
 }
-/// Default: 78px — weekday baseline 24px above the dock-aligned date.
+/// Default: 78px — date baseline 24px above the dock-aligned clock.
 fn default_date_time_block_day_month_y() -> u32 {
     78
 }
-/// Default: 98px — date baseline four pixels above the dock icon row.
+/// Default: 98px — weekday baseline four pixels above the dock-aligned clock.
 fn default_date_time_block_year_y() -> u32 {
     98
 }
@@ -2254,12 +2254,16 @@ impl DockConfig {
 
     /// Save config to file
     pub fn save(&self) {
+        let _ = self.save_checked();
+    }
+
+    /// Persist the complete configuration and report filesystem failures.
+    pub fn save_checked(&self) -> std::io::Result<()> {
         let dir = get_config_dir();
         let path = get_config_path();
-        let _ = fs::create_dir_all(dir);
-        if let Ok(data) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, data);
-        }
+        fs::create_dir_all(dir)?;
+        let data = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        fs::write(path, data)
     }
 }
 

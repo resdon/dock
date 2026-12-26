@@ -11,6 +11,7 @@ pub mod bluetooth;
 pub mod bluetooth_popup;
 pub mod context_menu;
 pub mod dock;
+pub mod dock_layout;
 pub mod draw;
 pub mod icon_load;
 pub mod network;
@@ -19,10 +20,10 @@ pub mod window_list;
 
 pub use icon_load::IconLoader;
 
-pub mod process_monitor;
-pub mod process_popup;
 mod popup_font;
 pub(crate) mod popup_layout;
+pub mod process_monitor;
+pub mod process_popup;
 pub mod rclone;
 pub mod rclone_popup;
 pub mod system_bar;
@@ -30,6 +31,7 @@ pub mod system_bar;
 pub mod dashed_block;
 pub mod date_time_block;
 pub mod desktop_files;
+pub mod dock_handle;
 pub mod running_apps_block;
 pub mod screen_grid;
 pub mod side_bars;

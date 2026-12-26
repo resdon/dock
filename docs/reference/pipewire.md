@@ -223,3 +223,9 @@ Screen capture requires user authorization via the portal's selection dialog. Th
 - **DMA-BUF changes**: Verify format modifier negotiation
 - **Buffer handling**: Monitor buffer release timing
 - **Portal changes**: Test with different desktop environments
+
+For diagnosing whether Dock's background ScreenCast requests interact with another
+application, run Dock with `DOCK_DISABLE_WINDOW_CAPTURE=1`. This skips its XDG
+ScreenCast connection and capture workers; window-list live previews are
+unavailable for that run. The setting is diagnostic and does not change the
+default capture behavior.

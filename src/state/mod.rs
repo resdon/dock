@@ -41,6 +41,7 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Proxy};
 
+use smithay_client_toolkit::activation::ActivationState;
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::WpFractionalScaleV1,
@@ -129,6 +130,10 @@ pub struct AppState {
     pub wl_pointer: Option<WlPointer>,
     /// Wayland keyboard proxy that supplies keymap and active-group events.
     pub wl_keyboard: Option<WlKeyboard>,
+    /// Optional compositor activation integration; absence never blocks launch.
+    pub xdg_activation: Option<ActivationState>,
+    /// Pointer serial and source surface retained through the matching click.
+    pub launch_pointer_input: Option<LaunchPointerInput>,
     /// XKB layout names in the order advertised by the active Wayland keymap.
     pub keyboard_layout_names: Vec<String>,
     /// Whether a live Wayland keyboard group has superseded static layout detection.
@@ -151,6 +156,10 @@ pub struct AppState {
     /// reaches a stable Done boundary, never from the compositor callback itself.
     pub resolver_pipeline: ResolverPipeline,
     pub pinned_apps: Vec<String>,
+    /// Versioned pin identities/targets whose IDs are projected into `pinned_apps`.
+    pub pin_document: launch_core::PinDocument,
+    /// Asynchronous native application launch manager and observation tracker.
+    pub launch_manager: crate::launch::LaunchManager,
     pub hover_state: HoverState,
     pub last_interact_time: std::time::Instant,
     pub needs_redraw: bool,
@@ -213,6 +222,13 @@ pub struct AppState {
     pub audio_action_tx: std::sync::mpsc::Sender<crate::models::AudioAction>,
     pub audio_panel_open: bool,
     pub audio_slider_drag: Option<crate::models::AudioSliderTarget>,
+    pub window_list_audio_drag: Option<u32>,
+    /// Marks a window-list mixer mute click so its release cannot activate the row.
+    pub window_list_audio_mute_click: bool,
+    /// Browser tab whose independent media volume is currently being dragged.
+    pub window_list_browser_tab_drag: Option<crate::services::browser_tabs::BrowserTab>,
+    /// Native-messaging snapshots and actions for Firefox/Chromium tabs.
+    pub browser_tabs_bridge: Option<crate::services::browser_tabs::BrowserTabsBridge>,
     pub bluetooth_snapshot: crate::models::BluetoothSnapshot,
     pub bluetooth_action_tx: tokio::sync::mpsc::UnboundedSender<crate::models::BluetoothAction>,
     pub bluetooth_panel_open: bool,
@@ -246,6 +262,8 @@ pub struct AppState {
 
     // Autohide System State
     pub hide_state: AutoHideState,
+    /// Explicit user override that hides the dock independently of auto-hide.
+    pub dock_manually_hidden: bool,
 
     // GPU Rendering (wgpu-api)
     pub gpu_context: Option<wgpu_api::Renderer>,
@@ -285,6 +303,15 @@ pub struct AppState {
     // RGBA thumbnails for the popup grid and handles window-to-stream matching
     // via the persistent binding registry.
     pub pipewire_capture: Option<std::sync::Arc<crate::services::pipewire_capture::PipewireCaptureService>>,
+}
+
+/// Input context valid for a single pointer-driven launch request.
+#[derive(Clone, Debug)]
+pub struct LaunchPointerInput {
+    /// Compositor serial from the triggering pointer press.
+    pub serial: u32,
+    /// Wayland surface that received the triggering press.
+    pub surface: WlSurface,
 }
 
 impl AppState {
@@ -361,7 +388,8 @@ impl AppState {
     }
 
     pub fn apply_tray_snapshot(&mut self, snapshot: crate::models::TraySnapshot) -> bool {
-        let lists_differ = |current: &[crate::models::TrayItem], next: &[crate::models::TrayItem]| {
+        let lists_differ = |current: &[crate::models::TrayItem],
+                            next: &[crate::models::TrayItem]| {
             current.len() != next.len()
                 || current.iter().zip(next.iter()).any(|(a, b)| {
                     a.key != b.key
@@ -396,18 +424,14 @@ impl AppState {
                 if let Some(block) = dock.running_apps_block_surface.as_mut() {
                     // A key can retain its identity while the tray client updates its icon.
                     // Force a redraw and texture refresh from the new snapshot pixels.
-                    block.last_icon_dimensions =
-                        [None; crate::types::RUNNING_APP_GRID_CAPACITY];
+                    block.last_icon_dimensions = [None; crate::types::RUNNING_APP_GRID_CAPACITY];
                 }
             }
         }
         changed
     }
 
-    pub fn apply_background_apps(
-        &mut self,
-        apps: Vec<crate::models::BackgroundApp>,
-    ) -> bool {
+    pub fn apply_background_apps(&mut self, apps: Vec<crate::models::BackgroundApp>) -> bool {
         let changed = self.background_apps.len() != apps.len()
             || self
                 .background_apps
@@ -417,19 +441,21 @@ impl AppState {
                     current.key != next.key
                         || current.app_id != next.app_id
                         || current.name != next.name
-                        || current.icon.as_ref().map(|icon| {
-                            (icon.width, icon.height, icon.rgba.as_slice())
-                        }) != next.icon.as_ref().map(|icon| {
-                            (icon.width, icon.height, icon.rgba.as_slice())
-                        })
+                        || current
+                            .icon
+                            .as_ref()
+                            .map(|icon| (icon.width, icon.height, icon.rgba.as_slice()))
+                            != next
+                                .icon
+                                .as_ref()
+                                .map(|icon| (icon.width, icon.height, icon.rgba.as_slice()))
                 });
 
         self.background_apps = apps;
         if changed {
             for dock in &mut self.docks {
                 if let Some(block) = dock.running_apps_block_surface.as_mut() {
-                    block.last_icon_dimensions =
-                        [None; crate::types::RUNNING_APP_GRID_CAPACITY];
+                    block.last_icon_dimensions = [None; crate::types::RUNNING_APP_GRID_CAPACITY];
                 }
             }
         }
@@ -449,7 +475,9 @@ impl AppState {
         });
         let tray_height = {
             let item_count = self.tray_items.len();
-            if item_count == 0 { 72 } else {
+            if item_count == 0 {
+                72
+            } else {
                 let rows = item_count.div_ceil(2);
                 let content_height = rows as i32 * 24 + rows.saturating_sub(1) as i32 * 8;
                 (content_height + 16).max(72)
@@ -464,7 +492,9 @@ impl AppState {
             return None;
         }
         let item_count = self.tray_items.len();
-        let (width, height) = if item_count == 0 { (0, 72) } else {
+        let (width, height) = if item_count == 0 {
+            (0, 72)
+        } else {
             let rows = item_count.div_ceil(2);
             let content_height = rows as i32 * 24 + rows.saturating_sub(1) as i32 * 8;
             let h = (content_height + 16).max(72);
@@ -591,7 +621,9 @@ impl AppState {
         let button_xs = [7, 41, 7, 41];
         let button_ys = [5, 5, 39, 39];
         let button_size = 28;
-        let (Some(left), Some(top)) = (button_xs.get(index).copied(), button_ys.get(index).copied()) else {
+        let (Some(left), Some(top)) =
+            (button_xs.get(index).copied(), button_ys.get(index).copied())
+        else {
             return false;
         };
         let (x, y) = (x.round() as i32, y.round() as i32);
@@ -773,6 +805,68 @@ impl AppState {
 
     pub fn send_audio_action(&self, action: crate::models::AudioAction) -> bool {
         self.audio_action_tx.send(action).is_ok()
+    }
+
+    /// Send an app-stream volume update and optimistically refresh the local snapshot.
+    pub fn set_audio_stream_volume(&mut self, node_id: u32, volume: f32) -> bool {
+        if !volume.is_finite() {
+            return false;
+        }
+        let volume = volume.clamp(0.0, crate::models::MAX_STREAM_VOLUME);
+        if let Some(stream) = self
+            .audio_snapshot
+            .streams
+            .iter_mut()
+            .find(|stream| stream.id == node_id)
+        {
+            stream.volume = volume;
+        }
+        self.needs_redraw = true;
+        self.send_audio_action(crate::models::AudioAction::SetStreamVolume { node_id, volume })
+    }
+
+    /// Set a PipeWire application stream's mute state and redraw the window list immediately.
+    pub fn set_audio_stream_muted(&mut self, node_id: u32, muted: bool) -> bool {
+        if let Some(stream) = self
+            .audio_snapshot
+            .streams
+            .iter_mut()
+            .find(|stream| stream.id == node_id)
+        {
+            stream.muted = muted;
+        } else {
+            return false;
+        }
+        self.needs_redraw = true;
+        self.send_audio_action(crate::models::AudioAction::SetStreamMute { node_id, muted })
+    }
+
+    /// Sends a browser tab control and requests a redraw after dispatch.
+    pub(crate) fn send_browser_tab_command(
+        &mut self,
+        tab: &crate::services::browser_tabs::BrowserTab,
+        command: crate::services::browser_tabs::BrowserTabCommand,
+    ) -> bool {
+        use crate::services::browser_tabs::BrowserTabCommand;
+
+        let Some(bridge) = self.browser_tabs_bridge.as_mut() else {
+            return false;
+        };
+        let result = match command {
+            BrowserTabCommand::SetTabVolume { volume, .. } => bridge.set_tab_volume(tab, volume),
+            BrowserTabCommand::SetTabMute { muted, .. } => bridge.set_tab_muted(tab, muted),
+            command => bridge.send_command(tab, command),
+        };
+        match result {
+            Ok(()) => {
+                self.needs_redraw = true;
+                true
+            }
+            Err(error) => {
+                tracing::debug!(%error, tab_id = tab.tab_id, "Failed to send browser tab command");
+                false
+            }
+        }
     }
 
     pub fn send_bluetooth_action(&self, action: crate::models::BluetoothAction) -> bool {

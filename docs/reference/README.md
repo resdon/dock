@@ -18,7 +18,7 @@ This library enables AI coding agents to understand not just how individual libr
 | Text & Fonts | [text-fonts.md](text-fonts.md) | cosmic-text, fontdb, swash, fontdue |
 | Physics & Math | [physics.md](physics.md) | glam, bytemuck (Rapier2D removed per ADR 005) |
 | Async & Concurrency | [async-concurrency.md](async-concurrency.md) | tokio, futures-util, parking_lot, dashmap |
-| System Integration | [system-integration.md](system-integration.md) | zbus, sysinfo, libc |
+| System Integration | [system-integration.md](system-integration.md) | gio, zbus, sysinfo, libc |
 | Serialization & Utils | [serialization-utils.md](serialization-utils.md) | serde, serde_json, lru, memmap2, walkdir, dirs, log |
 | Rust Engineering | [rust-engineering.md](rust-engineering.md) | The Rust Book, std, Cargo, Clippy, API Guidelines |
 
@@ -40,6 +40,7 @@ This library enables AI coding agents to understand not just how individual libr
 | tokio | `1.54` (full) | — |
 | pipewire | `0.10.1` | — |
 | zbus | `6` | — |
+| gio | — | `0.21` (Linux-only GIO desktop activation) |
 | sysinfo | `0.40` | — |
 
 **Note:** The `wgpu-api` library crate has no wgpu dependency — it provides a pure-Rust abstraction over GPU operations. All wgpu usage is confined to the root crate. Do not introduce wgpu types into the wgpu-api public API.

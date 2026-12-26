@@ -112,12 +112,20 @@ pub fn pointer_on_popup(
             continue;
         }
 
-        let x = popup.position.0 as f64;
-        let y = popup.position.1 as f64;
+        let (x, y) = (popup.position.0 as f64, popup.position.1 as f64);
         let w = popup.width as f64;
         let h = popup.height as f64;
 
-        if px >= x && px < x + w && py >= y && py < y + h {
+        let (pointer_x, pointer_y) = if crate::app::dock_layout::is_vertical(&state.config.anchor) {
+            crate::app::dock_layout::vertical_point(px as f32, py as f32, dock.width as f32)
+        } else {
+            (px as f32, py as f32)
+        };
+        if pointer_x as f64 >= x
+            && (pointer_x as f64) < x + w
+            && pointer_y as f64 >= y
+            && (pointer_y as f64) < y + h
+        {
             return true;
         }
     }
@@ -144,41 +152,86 @@ pub fn pointer_between_icon_and_window(
         None => return false,
     };
     let dock_scale = dock.scale_factor as f32;
+    let vertical = crate::app::dock_layout::is_vertical(&state.config.anchor);
     let phys_width = (dock.width as f64 * dock.scale_factor).round() as i32;
     let phys_height = (dock.height as f64 * dock.scale_factor).round() as i32;
 
-    let anchor_x = coordinates::calculate_popup_anchor(
+    let anchor_axis = coordinates::calculate_popup_anchor(
         state,
         app_id,
         apps_in_dock,
-        phys_width,
+        if vertical { phys_height } else { phys_width },
         dock_scale as f64,
         (dock_height, 48, 8, 0),
     );
-    let geom = PopupGeometry::compute_bounds(
+    let (anchor_x, anchor_y) = if vertical {
+        (0, anchor_axis)
+    } else {
+        (anchor_axis, 0)
+    };
+    let geom = PopupGeometry::compute_bounds_for_anchor(
         PopupType::WindowList,
         anchor_x,
-        0,
+        anchor_y,
         phys_width,
         phys_height,
         windows.len() as i32,
         dock_scale,
+        &state.config.anchor,
     );
 
-    let px = (state.interaction.pointer_position.x * dock_scale as f64).round() as i32;
-    let py = (state.interaction.pointer_position.y * dock_scale as f64).round() as i32;
-
-    // Small dock-local corridor keeps the window list stable while moving
-    // vertically from the icon to the popup.
-    let gap_top = geom.y + geom.phys_height - (6.0 * dock_scale as f64).round() as i32;
-    let gap_bottom = (6.0 * dock_scale as f64).round() as i32;
-    let in_gap_y = py >= gap_top && py <= gap_bottom;
+    let (pointer_x, pointer_y) = if vertical {
+        crate::app::dock_layout::vertical_point(
+            state.interaction.pointer_position.x as f32,
+            state.interaction.pointer_position.y as f32,
+            dock.width as f32,
+        )
+    } else {
+        (
+            state.interaction.pointer_position.x as f32,
+            state.interaction.pointer_position.y as f32,
+        )
+    };
+    let px = (pointer_x as f64 * dock_scale as f64).round() as i32;
+    let py = (pointer_y as f64 * dock_scale as f64).round() as i32;
     let padding = (12.0 * dock_scale as f64).round() as i32;
-    let leeway_min_x = geom.x.min(anchor_x - padding);
-    let leeway_max_x = (geom.x + geom.phys_width).max(anchor_x + padding);
+    let thickness = (6.0 * dock_scale as f64).round() as i32;
+    let (in_corridor, along_min, along_max, pointer_along) = if vertical {
+        let cross_gap = match state.config.anchor {
+            crate::config::DockAnchor::Left => {
+                px >= phys_width - thickness && px <= geom.x + thickness
+            }
+            crate::config::DockAnchor::Right => {
+                px >= geom.x + geom.phys_width - thickness && px <= thickness
+            }
+            _ => false,
+        };
+        (
+            cross_gap,
+            geom.y - padding,
+            geom.y + geom.phys_height + padding,
+            py,
+        )
+    } else {
+        let cross_gap = match state.config.anchor {
+            crate::config::DockAnchor::Bottom => {
+                py >= geom.y + geom.phys_height - thickness && py <= phys_height + thickness
+            }
+            crate::config::DockAnchor::Top => {
+                py >= phys_height - thickness && py <= geom.y + thickness
+            }
+            _ => false,
+        };
+        (
+            cross_gap,
+            geom.x.min(anchor_x - padding),
+            (geom.x + geom.phys_width).max(anchor_x + padding),
+            px,
+        )
+    };
 
     let _ = scale_factor;
-    in_gap_y && px >= leeway_min_x && px <= leeway_max_x
+    in_corridor && pointer_along >= along_min && pointer_along <= along_max
 }
 
 pub fn pointer_on_icon(

@@ -1,6 +1,6 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.6.0
+pkgver=1.6.1
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
@@ -60,6 +60,8 @@ package() {
   install -Dm755 "target/release/keyboard-widget" "$pkgdir/usr/bin/keyboard-widget"
   install -Dm755 "target/release/audio-widget" "$pkgdir/usr/bin/audio-widget"
   install -Dm755 "target/release/bluetooth-widget" "$pkgdir/usr/bin/bluetooth-widget"
+  install -Dm755 "target/release/settings-widget" "$pkgdir/usr/bin/settings-widget"
+  install -Dm755 "target/release/dock-browser-bridge" "$pkgdir/usr/bin/dock-browser-bridge"
   install -Dm644 "volume-widget.desktop" \
     "$pkgdir/usr/share/applications/volume-widget.desktop"
   install -Dm644 "monitor-widget.desktop" \
@@ -72,14 +74,19 @@ package() {
     "$pkgdir/usr/share/applications/audio-widget.desktop"
   install -Dm644 "bluetooth-widget.desktop" \
     "$pkgdir/usr/share/applications/bluetooth-widget.desktop"
+  install -Dm644 "settings-widget.desktop" \
+    "$pkgdir/usr/share/applications/settings-widget.desktop"
 
   # Shared assets
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"
+  install -Dm755 "scripts/install-browser-tabs.sh" \
+    "$pkgdir/usr/share/dock/scripts/install-browser-tabs.sh"
   install -d "$pkgdir/usr/share/dock/fonts" "$pkgdir/usr/share/dock/svg" \
-    "$pkgdir/usr/share/dock/widgets"
+    "$pkgdir/usr/share/dock/widgets" "$pkgdir/usr/share/dock/browser-tabs"
   cp -r assets/fonts/. "$pkgdir/usr/share/dock/fonts/"
   cp -r assets/svg/. "$pkgdir/usr/share/dock/svg/"
   cp -r config/widgets/. "$pkgdir/usr/share/dock/widgets/"
+  cp -r assets/browser-tabs/. "$pkgdir/usr/share/dock/browser-tabs/"
 
   # Generate System Icon Cache Index
   chmod +x scripts/list_icons.sh

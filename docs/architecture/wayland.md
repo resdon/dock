@@ -69,13 +69,55 @@ shaped-line measurement to keep that marker on the same line as the time.
 
 ## Running Application Grid
 
-Each output has a separate layer surface for a 3×3 grid of application icons,
-positioned beside the keyboard-layout block. The grid uses the dock's canonical
-app IDs and running-window cache, so pinned apps appear only while they have at
-least one open window; duplicate windows do not consume additional cells. It
-shows at most nine apps, reuses the renderer's cached icon textures, and unmaps
-its surface when no apps are running. Window discovery remains owned by the
-foreign-toplevel listener; the grid only presents its current state.
+Each output has a separate layer surface for the expandable background-app
+grid, positioned beside the keyboard-layout block. It combines registered
+StatusNotifier items with a bounded set of supported process-discovered apps,
+keeps user-arranged slots, and reuses the renderer's cached icon textures. The
+first three app slots retain their collapsed-grid coordinates while the tray is
+expanded; newly revealed slots occupy additional rows in vertical layouts. The
+grid unmaps while the main dock is fully hidden. After unmapping, it sends a
+bufferless remap commit and waits for a new layer-shell configure before
+attaching another DMA-BUF.
+
+## Browser Tab Entries
+
+Wayland foreign-toplevel management reports application windows, not the tabs
+inside a browser. The optional browser integration is documented in
+[`browser-tabs.md`](browser-tabs.md): Firefox and Chromium-family extensions
+publish bounded tab snapshots through `dock-browser-bridge` to Dock's private
+`XDG_RUNTIME_DIR` datagram socket. The snapshot contains tab/window IDs, title,
+active/audible/mute state, and supported media volume; it intentionally omits
+URLs. Tab close and activation actions return through the same browser-specific
+native-messaging host. The extension's HTML `audio`/`video` control is
+best-effort and does not claim per-tab control over WebAudio-only or browser
+internal pages. A separate native tab-mute action covers browser audio regardless
+of whether HTML media volume is available. Native application tabs remain
+undiscoverable unless that application supplies its own integration.
+
+## Dock Visibility Handle
+
+Each output has a small, rounded shared-memory subsurface at the screen edge
+nearest its dock: top/bottom handles are horizontally centered on the main dock,
+and left/right handles sit on the corresponding side. The grip and settings
+icon are placed against that same screen edge. The handle stays visible while
+the dock is manually hidden. A left click toggles the explicit visibility
+override without changing the configured auto-hide policy; hiding also clears
+input from the main dock and the separate shortcut/background-app surfaces so
+invisible controls cannot intercept input. The handle is attached to the main
+dock surface and its position is recalculated when the dock geometry changes.
+Only pixels with nonzero rendered grip coverage toggle visibility; hit testing
+uses the same antialiased pixel coverage as the shared-memory renderer. The
+Settings gear is rendered and hit-tested at 8 logical pixels.
+
+The system-settings SVG occupies a separate hit target beside the visibility
+grip and opens the standalone `settings-widget` adjacent to the handle. The
+panel edits Dock position, auto-hide, date/time and
+status-icon visibility, and dock icon size. Apply writes the complete
+`DockConfig` through the normal config path, then sends a reconfigure datagram
+to the originating Dock process over a per-process Unix socket in
+`XDG_RUNTIME_DIR`. Dock restarts itself with its original command-line
+arguments so startup-only settings take effect; a directly launched Settings
+panel can save configuration but cannot restart Dock.
 
 ## Two Popup Concepts
 

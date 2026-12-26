@@ -10,7 +10,7 @@ A lightweight, high-performance Wayland dock written in Rust
 
 - **Auto-hide**: Remains hidden until the cursor hovers near the screen edge, sliding smoothly into view.
 - **Smart focus**: Click an application icon to switch focus, bring its window to the foreground, or background.
-- **Window list**: Hover over an icon to see a list of open windows. Use the scroll wheel to cycle through them, or click the red box on a preview to close that window.
+- **Window list**: Hover over an icon to see open windows; Firefox and Chromium can show individual browser tabs when their optional extensions are installed. Click a row to activate it or its red close box to close it.
 - **Drag&Drop**: Drag files directly onto dock icons to pass context or launch them with specific applications.
 - **Context Menu**: Right-click an icon to access app-specific actions (e.g., "Open in Incognito Mode").
 - **Pins**: Pin or unpin applications, and drag-and-drop icons to reorder them anywhere on the dock.
@@ -21,6 +21,7 @@ A lightweight, high-performance Wayland dock written in Rust
 - **D-Bus Support**: Integrates with system protocols for dynamic window management, drag-and-drop handling, and running status indicators.
 - **Mounted-drive widget**: A separate 240×240 top-right Wayland panel displays mounted-volume icons, used/total/free capacity, and usage meters.
 - **Standalone media widgets**: Separate volume-mixer and Bluetooth panels provide audio sliders/mute controls, Bluetooth scanning, and device pairing/connection actions.
+- **Dock Settings**: Click the system icon beside the bottom visibility handle to configure dock position, auto-hide, date/time and status icons, and dock icon size; Apply saves the settings and restarts Dock to apply them.
 
 ## Supported Compositors (Wayland)
 
@@ -103,6 +104,38 @@ cargo run --bin dock
 
 `cargo run --bin dock` alone builds only Dock. The status strip starts the
 standalone widget executables as sibling binaries, so they must also be built.
+
+### Browser tab rows (optional)
+
+Wayland exposes browser windows but not their internal tabs. To show individual
+Firefox or Chromium-family tabs in the window list, register Dock's native
+messaging host and load the matching unpacked extension. From a source checkout,
+build the native host and register it with:
+
+```bash
+cargo build --release --bin dock-browser-bridge
+DOCK_BROWSER_BRIDGE="$PWD/target/release/dock-browser-bridge" \
+  bash scripts/install-browser-tabs.sh
+```
+
+For an installed package, run `/usr/share/dock/scripts/install-browser-tabs.sh`;
+for `make install`, run
+`DOCK_BROWSER_BRIDGE="$HOME/.local/bin/dock-browser-bridge" bash "$HOME/.local/share/dock/scripts/install-browser-tabs.sh"`.
+The script registers the native host but does not install or enable an extension.
+Then load the matching extension folder: in Firefox open `about:debugging`,
+choose **This Firefox → Load Temporary Add-on**, and select
+`assets/browser-tabs/firefox/manifest.json`; in Chromium-family browsers open
+`chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and
+select `assets/browser-tabs/chromium/`. Restart the browser after registering
+the native host. Firefox's temporary add-on must be loaded again after a browser
+restart.
+
+When a browser has tab rows, tabs marked active in their browser window are
+listed before background tabs; each row's slider changes only that tab's
+supported HTML audio/video elements. Restricted pages and WebAudio-only playback
+display volume as unavailable. URLs are not sent to Dock; arbitrary native
+applications with private tab models are not discoverable through a universal
+Wayland API.
 
 ### 3. Launching the Dock
 
@@ -302,9 +335,12 @@ The dock uses **100% GPU rendering** via wgpu with DMA-BUF zero-copy sharing to 
 - **Lazy TextManager** — defers GPU font loading until first popup needs text rendering
 
 ### Performance
-- **~70 FPS** continuous rendering at 75 FPS cap
-- **~152 MB PSS** exclusive memory (including ~43 MB NVIDIA Vulkan driver)
-- **~6–13% CPU** usage (0.1 cores)
+
+CPU, RAM, frame rate, and driver-reported process VRAM vary with compositor,
+hardware, output configuration, and active animations. Use the periodic
+`[RESOURCE]` telemetry when enabled for measurements from the current workload
+rather than treating historical point estimates as a fixed baseline. It is off
+by default; set `DOCK_RESOURCE_PROFILE=1` to enable it.
 
 ## Tray and status strip
 
@@ -363,6 +399,11 @@ the side boxes retain their own input regions.
 
 - The left SNI tray now uses the same 76×72 rounded box footprint as the right widget panel, arranging icons in a two-column grid.
 - Additional SNI icons wrap into extra rows instead of stretching the tray horizontally.
-- Launcher script resolution is independent of the dock's current working directory. Source builds select the script from `CARGO_MANIFEST_DIR`; installed Arch builds fall back to `/usr/share/dock/launcher.sh`.
-- GTK/Qt scale override variables are stripped from launched apps, including direct-Exec handling for D-Bus-activatable desktop entries.
-- Set `DOCK_LAUNCH_DEBUG=1` to inspect which launcher script is selected and whether scale overrides are removed.
+- Application clicks, middle-click new-instance requests, file drops, and desktop actions go through `LaunchManager`. Linux desktop entries and URI targets use GIO; explicit command argv is never shell-parsed. `DBusActivatable` entries retain GIO semantics, and required environment/cwd/file/activation behavior is checked against backend capabilities. Ordinary WezTerm icon launches use Labwc's exact shell-free host command `wezterm` with Mesa's EGL vendor manifest selected; file opens and desktop actions remain GIO requests.
+- In Labwc sessions, Dock propagates the valid `QT_QPA_PLATFORMTHEME` assignment from `labwc/environment` to application launch routes so Qt apps use the same platform theme as Labwc keybind launches. Only plain `KEY=VALUE` lines are read (not shell `export` syntax); explicit per-pin environment set/remove values take precedence. D-Bus-activated services may not receive per-request environment overrides.
+- Ordered legacy pin arrays migrate to `~/.config/dock/pins.json` schema v3 with stable pin IDs and a compatibility target for unresolved app IDs. The UI continues to use an app-ID projection while the persistent target remains distinct from window/application identity.
+- The normalized GTK/Qt scale behavior is an explicit launch policy (opt out with `DOCK_PRESERVE_APP_SCALE=1`). WezTerm's bare host command keeps the Labwc-compatible scale policy and skips Dock's activation token; only its EGL vendor selection is changed, while its user configuration and other inherited launch environment remain available. The Mesa vendor override applies only to ordinary WezTerm icon activation, not file opens or desktop actions. Runtime errors and missing-window timeouts are diagnostic only and never trigger a second launch. Unsupported per-pin environment, cwd, or activation requirements are reported rather than silently discarded. GIO D-Bus activation may not inherit per-process environment overrides; Dock reports that limitation instead of silently retrying with a second process.
+- `scripts/launcher.sh` is an explicit compatibility adapter for unresolved legacy pins, not the general desktop-entry launch path. Source builds resolve it from `CARGO_MANIFEST_DIR`; installed Arch builds use `/usr/share/dock/launcher.sh`.
+- WezTerm pins retain the canonical `org.wezfurlong.wezterm.desktop` identity. Ordinary icon launches use the bare host `wezterm` command with `__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`; Dock does not force llvmpipe or override WezTerm's renderer/configuration. The previously tested container workaround is no longer part of Dock, packaging, or runtime requirements. File opens and desktop actions remain GIO desktop-entry requests.
+- Launch failures, unsupported capabilities, process exits, and no-window observation timeouts are reported through Dock's warning/error tracing. `DOCK_LAUNCH_DEBUG=1` additionally enables detailed output capture for the legacy launcher adapter; it does not change native GIO dispatch. Debug logs are written to `~/.local/state/dock/launch.log` (or `$XDG_STATE_HOME/dock/launch.log`); override the path with `DOCK_LAUNCH_DEBUG_LOG`. The file is user-only readable and may grow while debug mode is enabled, so unset the variable after reproducing an issue.
+- Dock and each GPU-backed standalone widget can print a `[RESOURCE]` process snapshot to stderr after startup and every 10 seconds: CPU, RSS/PSS, process GPU utilization, and process VRAM when the driver exposes those counters. Telemetry is disabled by default; set `DOCK_RESOURCE_PROFILE=1` to enable it, and use `DOCK_RESOURCE_INTERVAL_SECS=5` to sample every five seconds. PSS is proportional accounting, and GPU metrics show `N/A` rather than substituting device-wide values when per-process counters are unavailable.

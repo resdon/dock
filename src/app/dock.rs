@@ -84,6 +84,7 @@ pub fn draw_main_dock(
     _compositor_state: &CompositorState,
     _subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
     _hide_state: &mut AutoHideState,
+    manually_hidden: bool,
     icon_cache: &HashMap<String, (Arc<[u8]>, u32)>,
     _loading_apps: &HashSet<String>,
     badges: &HashMap<String, BadgeUpdate>,
@@ -108,10 +109,12 @@ pub fn draw_main_dock(
 ) {
     let _cpu_scope =
         crate::services::cpu_profiler::scope(crate::services::cpu_profiler::Phase::MainDockDraw);
-    let dock_height: u32 = frame.dock_height;
     let dock_scale = dock.scale_factor;
     let phys_width = frame.phys_width;
     let phys_height = frame.phys_height;
+    let vertical = super::dock_layout::is_vertical(&config.anchor);
+    let layout_width = if vertical { phys_height } else { phys_width };
+    let layout_height = if vertical { phys_width } else { phys_height };
 
     // Build PinItem list from frame data
     let pins: Vec<PinItem> = frame
@@ -124,9 +127,9 @@ pub fn draw_main_dock(
             let total_icons = frame.apps_in_dock.len();
             let total_icons_width =
                 total_icons * icon_base_size + (total_icons.saturating_sub(1)) * icon_spacing;
-            let start_x_offset = (phys_width as usize).saturating_sub(total_icons_width) / 2;
+            let start_x_offset = (layout_width as usize).saturating_sub(total_icons_width) / 2;
             let x = start_x_offset + i * (icon_base_size + icon_spacing);
-            let y = (phys_height as usize).saturating_sub(icon_base_size) / 2;
+            let y = (layout_height as usize).saturating_sub(icon_base_size) / 2;
             let mut running_count = 0;
             let mut is_activated = false;
             if let Some(window_ids) = frame.running_by_app.get(app_id) {
@@ -171,8 +174,8 @@ pub fn draw_main_dock(
         panel_rect: Rect {
             x: 0.0,
             y: 0.0,
-            width: phys_width as f64,
-            height: (dock_height as f64 * dock_scale).round(),
+            width: layout_width as f64,
+            height: layout_height as f64,
         },
         fade: crate::graphics::fade::FadeAnimation::new(1.0, 1.0, 0.0),
     };
@@ -265,8 +268,12 @@ pub fn draw_main_dock(
         let item_spacing = frame.spacing as f32 * scale;
         let icon_y = (frame.dock_height as f32 - icon_size) * 0.5 * scale;
         let padding_x = frame.spacing as f32 * 1.5 * scale;
-        let dash_y = (frame.dock_height as f32 - 2.0) * scale;
         let dash_height: f32 = 2.0 * scale;
+        let dash_y = running_indicator_virtual_y(
+            &config.anchor,
+            frame.dock_height as f32 * scale,
+            dash_height,
+        );
         let dash_span = icon_size * (2.0 / 3.0);
         let dash_base_x_offset = (icon_size - dash_span) * 0.5 * scale;
         let dash_gap = 3.0 * icon_scale * scale;
@@ -295,8 +302,8 @@ pub fn draw_main_dock(
             rect: wgpu_api::Rect {
                 x: 0.0,
                 y: 0.0,
-                width: phys_width as f32,
-                height: phys_height as f32,
+                width: layout_width as f32,
+                height: layout_height as f32,
             },
             color: wgpu_api::Color {
                 r: bg_color.0 as f32 / 255.0,
@@ -716,6 +723,13 @@ pub fn draw_main_dock(
             }
         }
 
+        if manually_hidden {
+            draw_commands.clear();
+        }
+        if vertical {
+            transform_vertical_commands(&mut draw_commands, phys_width as f32);
+        }
+
         tracing::trace!(
             "GPU render_to_dmabuf: {}x{} {} commands",
             phys_width,
@@ -814,5 +828,172 @@ pub fn draw_main_dock(
     // GPU rendering is the only path — no CPU fallback.
     if !gpu_rendered {
         tracing::warn!("GPU rendering failed for main dock");
+    }
+}
+
+fn transform_vertical_commands(commands: &mut Vec<wgpu_api::DrawCommand>, surface_width: f32) {
+    let map_rect = |rect: wgpu_api::Rect| {
+        let (x, y, width, height) = super::dock_layout::vertical_rect(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            surface_width,
+        );
+        wgpu_api::Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    };
+    let map_point = |point: wgpu_api::Point| {
+        let (x, y) = super::dock_layout::vertical_point(point.x, point.y, surface_width);
+        wgpu_api::Point { x, y }
+    };
+
+    for command in commands.iter_mut() {
+        *command = match command.clone() {
+            wgpu_api::DrawCommand::Rectangle {
+                rect,
+                color,
+                radius,
+                stroke,
+                stroke_width,
+            } => wgpu_api::DrawCommand::Rectangle {
+                rect: map_rect(rect),
+                color,
+                radius,
+                stroke,
+                stroke_width,
+            },
+            wgpu_api::DrawCommand::Circle {
+                center,
+                radius,
+                color,
+                stroke,
+                stroke_width,
+            } => wgpu_api::DrawCommand::Circle {
+                center: map_point(center),
+                radius,
+                color,
+                stroke,
+                stroke_width,
+            },
+            wgpu_api::DrawCommand::Image {
+                dest_rect,
+                texture,
+                source_uv,
+                tint,
+            } => wgpu_api::DrawCommand::Image {
+                dest_rect: map_rect(dest_rect),
+                texture,
+                source_uv,
+                tint,
+            },
+            wgpu_api::DrawCommand::Text {
+                position,
+                content,
+                font_size,
+                color,
+                align,
+            } => wgpu_api::DrawCommand::Text {
+                position: map_point(position),
+                content,
+                font_size,
+                color,
+                align,
+            },
+            wgpu_api::DrawCommand::TextWithFont {
+                position,
+                content,
+                font_size,
+                color,
+                align,
+                font_family,
+            } => wgpu_api::DrawCommand::TextWithFont {
+                position: map_point(position),
+                content,
+                font_size,
+                color,
+                align,
+                font_family,
+            },
+            wgpu_api::DrawCommand::TextWithMaxWidth {
+                position,
+                content,
+                font_size,
+                color,
+                align,
+                font_family,
+                max_width,
+            } => wgpu_api::DrawCommand::TextWithMaxWidth {
+                position: map_point(position),
+                content,
+                font_size,
+                color,
+                align,
+                font_family,
+                max_width,
+            },
+            wgpu_api::DrawCommand::PushClip { clip_rect } => wgpu_api::DrawCommand::PushClip {
+                clip_rect: map_rect(clip_rect),
+            },
+            wgpu_api::DrawCommand::PopClip => wgpu_api::DrawCommand::PopClip,
+            wgpu_api::DrawCommand::SetTransform { transform } => {
+                wgpu_api::DrawCommand::SetTransform { transform }
+            }
+            wgpu_api::DrawCommand::SetOpacity { opacity } => {
+                wgpu_api::DrawCommand::SetOpacity { opacity }
+            }
+            wgpu_api::DrawCommand::Video {
+                dest_rect,
+                texture,
+                source_uv,
+                tint,
+            } => wgpu_api::DrawCommand::Video {
+                dest_rect: map_rect(dest_rect),
+                texture,
+                source_uv,
+                tint,
+            },
+        };
+    }
+}
+
+fn running_indicator_virtual_y(
+    anchor: &crate::config::DockAnchor,
+    dock_height: f32,
+    dash_height: f32,
+) -> f32 {
+    match anchor {
+        crate::config::DockAnchor::Left => 0.0,
+        crate::config::DockAnchor::Bottom
+        | crate::config::DockAnchor::Top
+        | crate::config::DockAnchor::Right => (dock_height - dash_height).max(0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::running_indicator_virtual_y;
+    use crate::app::dock_layout::vertical_rect;
+    use crate::config::DockAnchor;
+
+    #[test]
+    fn left_dock_running_indicator_is_to_the_right_of_icons() {
+        let cross_axis = 60.0;
+        let dash_height = 2.0;
+        let dash_y = running_indicator_virtual_y(&DockAnchor::Left, cross_axis, dash_height);
+        let (indicator_x, _, indicator_width, _) =
+            vertical_rect(0.0, dash_y, 32.0, dash_height, cross_axis);
+        let (icon_x, _, icon_width, _) = vertical_rect(0.0, 6.0, 48.0, 48.0, cross_axis);
+
+        assert!(
+            indicator_x >= icon_x + icon_width,
+            "indicator at x={indicator_x} should be right of icon ending at x={}",
+            icon_x + icon_width
+        );
+        assert_eq!(indicator_width, dash_height);
     }
 }

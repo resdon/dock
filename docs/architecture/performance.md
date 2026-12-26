@@ -181,6 +181,27 @@ world.step(dt);
 
 Set `RUST_LOG=dock=trace,wgpu_api=debug` for detailed logging.
 
+## Optional Process Resource Telemetry
+
+Dock and each GPU-backed standalone widget can start a low-frequency resource
+sampler after renderer initialization. It is disabled by default; set
+`DOCK_RESOURCE_PROFILE=1` to enable it. When enabled, it writes one
+`[RESOURCE]` line to stderr after a one-second warm-up and every 10 seconds
+thereafter; sampling runs on a dedicated worker and never blocks Wayland
+dispatch or rendering. `DOCK_RESOURCE_INTERVAL_SECS` adjusts the interval
+(clamped to 2–60 seconds).
+
+`cpu` is process CPU utilization and can exceed 100% when multiple threads run
+in parallel. `ram_rss` is resident physical memory; `ram_pss` is proportional
+resident memory from `/proc/self/smaps_rollup` and is a shared-page accounting
+measure, not an exact prediction of memory reclaimed on process exit. NVIDIA
+per-process GPU utilization and framebuffer memory come from `nvidia-smi pmon`;
+other Linux DRM drivers may expose process VRAM through `/proc/self/fdinfo`.
+Unsupported or unreported GPU values are printed as `N/A`; the sampler never
+substitutes device-wide memory for process memory. Driver counters may omit
+some allocations, so use `nvtop`/vendor tools to compare total device usage and
+Heaptrack or DHAT to investigate CPU heap allocations.
+
 ## CPU Creep Monitor and Scoped Attribution
 
 Build and run with `cargo run --features cpu-profiler` to enable the optional

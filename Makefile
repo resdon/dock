@@ -63,6 +63,16 @@ install: build
 	elif [ -f bluetooth-widget ]; then \
 		install -m 755 bluetooth-widget $(FINAL_BINDIR)/bluetooth-widget; \
 	fi
+	@if [ -f target/release/settings-widget ]; then \
+		install -m 755 target/release/settings-widget $(FINAL_BINDIR)/settings-widget; \
+	elif [ -f settings-widget ]; then \
+		install -m 755 settings-widget $(FINAL_BINDIR)/settings-widget; \
+	fi
+	@if [ -f target/release/dock-browser-bridge ]; then \
+		install -m 755 target/release/dock-browser-bridge $(FINAL_BINDIR)/dock-browser-bridge; \
+	elif [ -f dock-browser-bridge ]; then \
+		install -m 755 dock-browser-bridge $(FINAL_BINDIR)/dock-browser-bridge; \
+	fi
 	@if [ -f volume-widget.desktop ]; then \
 		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
 		install -m 644 volume-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop; \
@@ -87,12 +97,19 @@ install: build
 		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
 		install -m 644 bluetooth-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop; \
 	fi
+	@if [ -f settings-widget.desktop ]; then \
+		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
+		install -m 644 settings-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/settings-widget.desktop; \
+	fi
 	
 	@echo "Installing assets to $(FINAL_DATADIR)..."
-	mkdir -p $(FINAL_DATADIR)/fonts $(FINAL_DATADIR)/svg $(FINAL_DATADIR)/widgets
+	mkdir -p $(FINAL_DATADIR)/fonts $(FINAL_DATADIR)/svg $(FINAL_DATADIR)/widgets \
+		$(FINAL_DATADIR)/browser-tabs $(FINAL_DATADIR)/scripts
 	install -m 755 scripts/launcher.sh $(FINAL_DATADIR)/launcher.sh
+	install -m 755 scripts/install-browser-tabs.sh $(FINAL_DATADIR)/scripts/install-browser-tabs.sh
 	cp -r assets/fonts/. $(FINAL_DATADIR)/fonts/
 	cp -r assets/svg/. $(FINAL_DATADIR)/svg/
+	cp -r assets/browser-tabs/. $(FINAL_DATADIR)/browser-tabs/
 	cp -r config/widgets/. $(FINAL_DATADIR)/widgets/
 
 	@echo "Indexing icon paths..."
@@ -103,8 +120,9 @@ install: build
 dist: build
 	@echo "Creating release archive..."
 	rm -rf dock-linux-amd64 dock-linux-amd64.tar.gz
-	mkdir -p dock-linux-amd64/assets/fonts dock-linux-amd64/assets/svg dock-linux-amd64/scripts dock-linux-amd64/config/widgets
+	mkdir -p dock-linux-amd64/assets/fonts dock-linux-amd64/assets/svg dock-linux-amd64/assets/browser-tabs dock-linux-amd64/scripts dock-linux-amd64/config/widgets
 	cp target/release/$(BINARY_NAME) dock-linux-amd64/
+	cp target/release/dock-browser-bridge dock-linux-amd64/
 	cp target/release/volume-widget dock-linux-amd64/
 	cp volume-widget.desktop dock-linux-amd64/
 	cp target/release/monitor-widget dock-linux-amd64/
@@ -117,11 +135,15 @@ dist: build
 	cp audio-widget.desktop dock-linux-amd64/
 	cp target/release/bluetooth-widget dock-linux-amd64/
 	cp bluetooth-widget.desktop dock-linux-amd64/
+	cp target/release/settings-widget dock-linux-amd64/
+	cp settings-widget.desktop dock-linux-amd64/
 	cp Makefile dock-linux-amd64/
 	cp -r assets/fonts/. dock-linux-amd64/assets/fonts/
 	cp -r assets/svg/. dock-linux-amd64/assets/svg/
+	cp -r assets/browser-tabs/. dock-linux-amd64/assets/browser-tabs/
 	cp -r config/widgets/. dock-linux-amd64/config/widgets/
 	cp scripts/launcher.sh dock-linux-amd64/scripts/
+	cp scripts/install-browser-tabs.sh dock-linux-amd64/scripts/
 	cp scripts/list_icons.sh dock-linux-amd64/scripts/
 	chmod +x dock-linux-amd64/scripts/*.sh
 	tar -czvf dock-linux-amd64.tar.gz dock-linux-amd64
@@ -134,17 +156,20 @@ clean:
 
 uninstall:
 	rm -f $(FINAL_BINDIR)/$(BINARY_NAME)
+	rm -f $(FINAL_BINDIR)/dock-browser-bridge
 	rm -f $(FINAL_BINDIR)/volume-widget
 	rm -f $(FINAL_BINDIR)/monitor-widget
 	rm -f $(FINAL_BINDIR)/network-widget
 	rm -f $(FINAL_BINDIR)/keyboard-widget
 	rm -f $(FINAL_BINDIR)/audio-widget
 	rm -f $(FINAL_BINDIR)/bluetooth-widget
+	rm -f $(FINAL_BINDIR)/settings-widget
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/monitor-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/network-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/keyboard-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/settings-widget.desktop
 	rm -rf $(FINAL_DATADIR)
 	@echo "Uninstallation complete."

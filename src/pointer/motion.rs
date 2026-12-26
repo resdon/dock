@@ -2,8 +2,8 @@
 //!
 //! Detects which UI element the pointer is over and updates hover state.
 
-use crate::AppState;
 use crate::pointer::coordinates::map_coordinates;
+use crate::AppState;
 use smithay_client_toolkit::seat::pointer::PointerEvent;
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -47,9 +47,17 @@ pub fn handle_motion_events(
         let mut is_running_apps_grid_surface = false;
         let mut is_dashed_block_surface = false;
         let mut is_date_time_surface = false;
+        let mut is_dock_handle_surface = false;
 
         // Single pass over docks to classify the event surface (#379).
         for dock in &state.docks {
+            if dock
+                .dock_handle_surface
+                .as_ref()
+                .is_some_and(|handle| handle.surface == event.surface)
+            {
+                is_dock_handle_surface = true;
+            }
             if dock
                 .context_menu_popup
                 .as_ref()
@@ -160,7 +168,8 @@ pub fn handle_motion_events(
             || is_widget_bar_surface
             || is_audio_player_surface
             || is_tray_bar_surface
-            || is_bottom_status_surface;
+            || is_bottom_status_surface
+            || is_dock_handle_surface;
         let is_special_surface = !is_dock_hover_surface(
             is_popup_surface,
             is_running_apps_grid_surface,
@@ -287,7 +296,75 @@ pub fn handle_motion_events(
                 state.interaction.pointer_position.x = new_x;
                 state.interaction.pointer_position.y = new_y;
 
-                if state.hide_state.is_fully_hidden() {
+                if let Some(stream_id) = state.window_list_audio_drag {
+                    let slider_x = state.docks.iter().find_map(|dock| {
+                        let popup = dock.window_list_popup.as_ref()?;
+                        if popup.surface == event.surface {
+                            return Some((event.position.0, popup.width as f32));
+                        }
+                        if dock.surface.wl_surface() != &event.surface {
+                            return None;
+                        }
+                        let (surface_x, _) = crate::app::dock_layout::pointer_to_surface(
+                            new_x as f32,
+                            new_y as f32,
+                            dock.width as f32,
+                            &state.config.anchor,
+                        );
+                        Some((
+                            surface_x as f64 - popup.position.0 as f64,
+                            popup.width as f32,
+                        ))
+                    });
+                    if let Some((local_x, popup_width)) = slider_x {
+                        let volume = crate::app::window_list::audio_stream_slider_volume(
+                            local_x,
+                            popup_width,
+                            &state.config,
+                        );
+                        state.set_audio_stream_volume(stream_id, volume);
+                        layer_changed = true;
+                    }
+                }
+
+                if let Some(tab) = state.window_list_browser_tab_drag.clone() {
+                    let slider_x = state.docks.iter().find_map(|dock| {
+                        let popup = dock.window_list_popup.as_ref()?;
+                        if popup.surface == event.surface {
+                            return Some((event.position.0, popup.width as f32));
+                        }
+                        if dock.surface.wl_surface() != &event.surface {
+                            return None;
+                        }
+                        let (surface_x, _) = crate::app::dock_layout::pointer_to_surface(
+                            new_x as f32,
+                            new_y as f32,
+                            dock.width as f32,
+                            &state.config.anchor,
+                        );
+                        Some((
+                            surface_x as f64 - popup.position.0 as f64,
+                            popup.width as f32,
+                        ))
+                    });
+                    if let Some((local_x, popup_width)) = slider_x {
+                        let volume = crate::app::window_list::browser_tab_slider_volume(
+                            local_x,
+                            popup_width,
+                            &state.config,
+                        );
+                        state.send_browser_tab_command(
+                            &tab,
+                            crate::services::browser_tabs::BrowserTabCommand::SetTabVolume {
+                                tab_id: tab.tab_id,
+                                volume,
+                            },
+                        );
+                        layer_changed = true;
+                    }
+                }
+
+                if state.dock_manually_hidden || state.hide_state.is_fully_hidden() {
                     state.hover_state.is_visible = false;
                     state.hover_state.app_id = None;
                     layer_changed = true;
@@ -330,7 +407,11 @@ pub fn handle_motion_events(
 
                     if let Some(app_id) = hovered_app {
                         // Only open the window list popup when the app has open windows.
-                        let has_windows = state.window_count_for_app(&app_id) > 0;
+                        let has_windows = state.window_count_for_app(&app_id) > 0
+                            || state
+                                .browser_tabs_bridge
+                                .as_ref()
+                                .is_some_and(|bridge| !bridge.tabs_for_app(&app_id).is_empty());
 
                         if has_windows {
                             let target_changed =

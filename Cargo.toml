@@ -1,8 +1,12 @@
 [package]
 name = "dock"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2021"
 default-run = "dock"
+
+[workspace]
+members = ["launch-core"]
+resolver = "2"
 
 [lib]
 name = "library"
@@ -40,8 +44,17 @@ path = "src/bin/audio_widget.rs"
 name = "bluetooth-widget"
 path = "src/bin/bluetooth_widget.rs"
 
+[[bin]]
+name = "settings-widget"
+path = "src/bin/settings_widget.rs"
+
+[[bin]]
+name = "dock-browser-bridge"
+path = "src/bin/dock_browser_bridge.rs"
+
 [dependencies]
 wgpu-api = { path = "wgpu-api" }
+launch-core = { path = "launch-core" }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 smithay-client-toolkit = { version = "0.20.0" }
@@ -108,6 +121,9 @@ tracing = { version = "0.1", features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Development error reporting with backtraces
 color-eyre = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.21"
 
 # Profiling toolkit — all optional, zero overhead in release builds without feature flags
 tracy-client = { version = "0.16", optional = true, default-features = false, features = ["enable"] }

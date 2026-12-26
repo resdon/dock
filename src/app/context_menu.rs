@@ -85,9 +85,15 @@ pub fn draw_context_menu_popup(
         let scale = frame.dock_scale as f32;
         let icon_base_size = (frame.box_size as f32 * scale) as i32;
         let icon_spacing = (frame.spacing as f32 * scale) as i32;
+        let is_vertical = crate::app::dock_layout::is_vertical(&frame.config.anchor);
+        let dock_axis_length = if is_vertical {
+            frame.phys_height as i32
+        } else {
+            frame.phys_width as i32
+        };
         let total_icons_width =
             total_apps as i32 * icon_base_size + (total_apps as i32 - 1).max(0) * icon_spacing;
-        let start_x_offset = (frame.phys_width as i32 - total_icons_width) / 2;
+        let start_x_offset = (dock_axis_length - total_icons_width) / 2;
 
         let (anchor_x, anchor_y) = if let Some((x, y)) = menu_state.anchor_override {
             (
@@ -95,14 +101,17 @@ pub fn draw_context_menu_popup(
                 (y as f64 * frame.dock_scale).round() as i32,
             )
         } else {
-            let anchor_x = if total_apps > 0 {
+            let anchor_axis = if total_apps > 0 {
                 let pin_x = start_x_offset + target_index as i32 * (icon_base_size + icon_spacing);
                 pin_x + icon_base_size / 2
             } else {
-                frame.phys_width as i32 / 2
+                dock_axis_length / 2
             };
-            let anchor_y = 0;
-            (anchor_x, anchor_y)
+            if is_vertical {
+                (0, anchor_axis)
+            } else {
+                (anchor_axis, 0)
+            }
         };
 
         let config = frame.config;
@@ -115,7 +124,7 @@ pub fn draw_context_menu_popup(
         let rows_height = total_row_height(&wrapped_rows).max(1);
         let phys_dock_height = (frame.dock_height as f64 * frame.dock_scale).round() as i32;
 
-        let geom = PopupGeometry::compute_bounds(
+        let geom = PopupGeometry::compute_bounds_for_anchor(
             PopupType::Custom {
                 width: config.context_menu_width as i32,
                 height: rows_height,
@@ -126,6 +135,7 @@ pub fn draw_context_menu_popup(
             phys_dock_height,
             1,
             frame.dock_scale as f32,
+            &config.anchor,
         );
 
         let scale_i32 = frame.dock_scale.round() as i32;
@@ -178,8 +188,14 @@ pub fn draw_context_menu_popup(
             // GPU rendering path: build draw commands and render via DMA-BUF
             let popup_x_logical = geom.x as f64 / frame.dock_scale;
             let popup_y_logical = geom.y as f64 / frame.dock_scale;
-            let local_ptr_x = (interaction.pointer_position.x - popup_x_logical).round() as i32;
-            let local_ptr_y = (interaction.pointer_position.y - popup_y_logical).round() as i32;
+            let (pointer_x, pointer_y) = crate::app::dock_layout::pointer_to_surface(
+                interaction.pointer_position.x as f32,
+                interaction.pointer_position.y as f32,
+                dock.width as f32,
+                &frame.config.anchor,
+            );
+            let local_ptr_x = (pointer_x as f64 - popup_x_logical).round() as i32;
+            let local_ptr_y = (pointer_y as f64 - popup_y_logical).round() as i32;
             let hovered_item = if local_ptr_x >= 0
                 && local_ptr_x < geom.logical_width
                 && local_ptr_y >= 0

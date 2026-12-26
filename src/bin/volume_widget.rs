@@ -82,6 +82,7 @@ fn main() -> Result<()> {
     let renderer = runtime
         .block_on(wgpu_api::Renderer::new())
         .map_err(|error| anyhow::anyhow!("initializing GPU renderer: {error}"))?;
+    library::services::resource_monitor::start_resource_monitor();
 
     let connection = Connection::connect_to_env().context("connecting to the Wayland display")?;
     let (globals, mut event_queue) = registry_queue_init::<VolumeWidget>(&connection)

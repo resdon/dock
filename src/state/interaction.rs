@@ -4,7 +4,8 @@
 
 use super::AppState;
 use crate::models::system::WindowId;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wayland_client::backend::ObjectId;
 use wayland_client::QueueHandle;
@@ -60,8 +61,80 @@ impl AppState {
         }
 
         if let Some(app_id) = self.get_app_id_at_location(x, y) {
-            crate::handlers::dock::launch_app_with_files(&app_id, &file_paths);
+            self.launch_application(&app_id, &file_paths);
         }
+    }
+
+    /// Builds a request from the stable pin record and queues it through the
+    /// native LaunchManager; paths that cannot be represented losslessly are
+    /// rejected rather than changed through a lossy UTF-8 conversion.
+    pub fn launch_application(&mut self, app_id: &str, file_paths: &[PathBuf]) {
+        let normalized_app_id = crate::handlers::dock::normalize_app_id(app_id);
+        let mut files = Vec::with_capacity(file_paths.len());
+        for path in file_paths {
+            let Some(path) = path.to_str() else {
+                tracing::error!(app_id = %normalized_app_id, path = %path.display(), "Cannot pass non-UTF-8 path through launch request");
+                return;
+            };
+            files.push(path.to_owned());
+        }
+        let request = crate::launch::request_for_app(&self.pin_document, &normalized_app_id, files);
+        if let Err(error) = self.submit_launch_request(request) {
+            tracing::error!(app_id = %normalized_app_id, %error, "Could not queue application launch");
+        }
+    }
+
+    /// Queues a named desktop action through GIO's desktop-action API.
+    pub fn launch_desktop_action(&mut self, app_id: &str, action_id: &str) {
+        let normalized_app_id = crate::handlers::dock::normalize_app_id(app_id);
+        let mut request =
+            crate::launch::request_for_app(&self.pin_document, &normalized_app_id, Vec::new());
+        crate::launch::prepare_desktop_action_request(&mut request, &normalized_app_id, action_id);
+        if let Err(error) = self.submit_launch_request(request) {
+            tracing::error!(app_id = %normalized_app_id, action_id, %error, "Could not queue desktop action");
+        }
+    }
+
+    /// Opens a file using the selected GIO URI handler, or directly activates a
+    /// selected `.desktop` entry through its GIO desktop application metadata.
+    pub fn launch_file_path(&mut self, path: &Path) {
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
+        {
+            let Some(path) = path.to_str() else {
+                tracing::error!(path = %path.display(), "Cannot launch a non-UTF-8 desktop entry path");
+                return;
+            };
+            let request = launch_request(
+                launch_core::PinId::new(format!("transient-desktop-file:{path}")),
+                launch_core::LaunchTarget::DesktopFile {
+                    path: path.to_owned(),
+                },
+            );
+            if let Err(error) = self.submit_launch_request(request) {
+                tracing::error!(path, %error, "Could not queue desktop-file activation");
+            }
+        } else {
+            use gio::prelude::*;
+            let uri = gio::File::for_path(path).uri().to_string();
+            let request = launch_request(
+                launch_core::PinId::new(format!("transient-uri:{uri}")),
+                launch_core::LaunchTarget::Uri { uri },
+            );
+            if let Err(error) = self.submit_launch_request(request) {
+                tracing::error!(path = %path.display(), %error, "Could not queue file URI activation");
+            }
+        }
+    }
+
+    /// Reconciles the existing UI projection with persisted pin records before
+    /// atomically saving order and identity metadata.
+    pub fn persist_pin_document(&mut self) -> io::Result<()> {
+        self.pin_document
+            .reconcile_app_id_projection(&self.pinned_apps);
+        crate::cache::persistence::save_pin_document(&self.pin_document)
     }
 
     /// Computes window-list bounds in the dock surface's physical coordinate space.
@@ -87,17 +160,22 @@ impl AppState {
             .as_deref()
             .unwrap_or_default();
         let apps = self.get_apps_in_dock();
-        let anchor_x = crate::pointer::coordinates::calculate_popup_anchor(
+        let is_vertical = crate::app::dock_layout::is_vertical(&self.config.anchor);
+        let anchor_axis = crate::pointer::coordinates::calculate_popup_anchor(
             self,
             target,
             &apps,
-            dock_width,
+            if is_vertical { dock_height } else { dock_width },
             scale as f64,
             (60, 48, 8, 0),
         );
         let item_count = self.window_count_for_app(target) as i32;
-        let anchor_y = 0;
-        let geom = PopupGeometry::compute_bounds(
+        let (anchor_x, anchor_y) = if is_vertical {
+            (0, anchor_axis)
+        } else {
+            (anchor_axis, 0)
+        };
+        let geom = PopupGeometry::compute_bounds_for_anchor(
             PopupType::WindowList,
             anchor_x,
             anchor_y,
@@ -105,6 +183,7 @@ impl AppState {
             dock_height,
             item_count,
             scale,
+            &self.config.anchor,
         );
         (geom.x, geom.y, geom.phys_width, geom.phys_height)
     }
@@ -133,19 +212,23 @@ impl AppState {
         } else {
             let target = self.menu_state.target_app_id.as_deref().unwrap_or_default();
             let apps = self.get_apps_in_dock();
-            let anchor_x = crate::pointer::coordinates::calculate_popup_anchor(
+            let is_vertical = crate::app::dock_layout::is_vertical(&self.config.anchor);
+            let anchor_axis = crate::pointer::coordinates::calculate_popup_anchor(
                 self,
                 target,
                 &apps,
-                dock_width,
+                if is_vertical { dock_height } else { dock_width },
                 scale as f64,
                 (60, 48, 8, 0),
             );
-            let anchor_y = 0;
-            (anchor_x, anchor_y)
+            if is_vertical {
+                (0, anchor_axis)
+            } else {
+                (anchor_axis, 0)
+            }
         };
         let item_count = self.menu_state.items.len() as i32;
-        let geom = PopupGeometry::compute_bounds(
+        let geom = PopupGeometry::compute_bounds_for_anchor(
             PopupType::ContextMenu,
             anchor_x,
             anchor_y,
@@ -153,6 +236,7 @@ impl AppState {
             dock_height,
             item_count,
             scale,
+            &self.config.anchor,
         );
         (geom.x, geom.y, geom.phys_width, geom.phys_height)
     }
@@ -227,7 +311,9 @@ impl AppState {
         // known so it remains launchable after the window closes.
         let source_pin = crate::handlers::dock::normalize_app_id(&app_id);
         if migrate_steam_game_pin(&mut self.pinned_apps, &source_pin, &steam_icon_id) {
-            if let Err(error) = crate::cache::persistence::save_pinned_apps(&self.pinned_apps) {
+            self.pin_document
+                .migrate_app_id_projection(&source_pin, &steam_icon_id);
+            if let Err(error) = self.persist_pin_document() {
                 tracing::warn!("failed to migrate Steam game pin: {error}");
             }
             self.invalidate_dock_app_cache();
@@ -322,15 +408,46 @@ impl AppState {
         // Synchronize Wayland input regions when transitioning between hidden and visible.
         // A zero width means each DockInstance's negotiated width is used.
         if self.hide_state.just_became_hidden {
-            self.set_dock_input_region(true, container_start_x, 0, qh);
+            self.set_dock_input_region(
+                true,
+                container_start_x,
+                0,
+                self.dock_manually_hidden,
+                &self.config.anchor,
+                qh,
+            );
             self.hide_state.just_became_hidden = false;
         } else if self.hide_state.just_became_visible {
-            self.set_dock_input_region(false, 0, 0, qh);
+            self.set_dock_input_region(
+                false,
+                0,
+                0,
+                self.dock_manually_hidden,
+                &self.config.anchor,
+                qh,
+            );
             self.hide_state.just_became_visible = false;
         }
 
         // No redraw is requested here: the caller already observes the animation
         // transition from interaction::update().
+    }
+}
+
+fn launch_request(
+    pin_id: launch_core::PinId,
+    target: launch_core::LaunchTarget,
+) -> launch_core::LaunchRequest {
+    launch_core::LaunchRequest {
+        launch_id: launch_core::LaunchId::new(String::new()),
+        pin_id,
+        target,
+        desktop_action: None,
+        match_hints: launch_core::MatchHints::default(),
+        files: Vec::new(),
+        environment: launch_core::EnvironmentPolicy::default(),
+        activation: None,
+        cwd: None,
     }
 }
 

@@ -40,6 +40,23 @@ impl PointerHandler for AppState {
         if events.is_empty() {
             return;
         }
+        for event in events {
+            if let PointerEventKind::Press { button, serial, .. } = event.kind {
+                if matches!(button, click::BTN_LEFT | click::BTN_MIDDLE) {
+                    self.launch_pointer_input = Some(crate::state::LaunchPointerInput {
+                        serial,
+                        surface: event.surface.clone(),
+                    });
+                }
+            }
+        }
+        let clear_launch_input = events.iter().any(|event| {
+            matches!(
+                event.kind,
+                PointerEventKind::Release { button, .. }
+                    if matches!(button, click::BTN_LEFT | click::BTN_MIDDLE)
+            )
+        });
         let mut layer_changed = false;
         let scale_factor = self.docks.first().map(|d| d.scale_factor).unwrap_or(1.0) as f32;
         let dock_surface_ptr = self.docks.first().map(|d| d.surface.wl_surface().clone());
@@ -85,9 +102,9 @@ impl PointerHandler for AppState {
         // The tray-app grid has its own surface-local hit testing and slot state.
         layer_changed |= crate::app::running_apps_block::handle_pointer_events(self, events);
         layer_changed |= crate::app::screen_grid::handle_pointer_events(self, events);
-        let has_screen_grid_surface_event = events.iter().any(|event| {
-            crate::app::screen_grid::is_screen_grid_surface(self, &event.surface)
-        });
+        let has_screen_grid_surface_event = events
+            .iter()
+            .any(|event| crate::app::screen_grid::is_screen_grid_surface(self, &event.surface));
 
         // Step 3: Hover & Proximity Checks
         if !has_running_apps_surface_event && !has_screen_grid_surface_event {
@@ -113,6 +130,9 @@ impl PointerHandler for AppState {
             scale_factor,
             layout,
         );
+        if clear_launch_input {
+            self.launch_pointer_input = None;
+        }
 
         // **FIX (v1.5.5)**: Only set needs_redraw for meaningful state changes,
         // not for every pointer motion event. The compositor sends motion events

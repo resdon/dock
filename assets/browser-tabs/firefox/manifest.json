@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Dock Browser Tabs",
+  "version": "1.0.0",
+  "description": "Publishes tab titles and per-tab media volume controls to Dock.",
+  "permissions": ["tabs", "nativeMessaging"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "dock-tabs@resdon",
+      "strict_min_version": "128.0"
+    }
+  }
+}

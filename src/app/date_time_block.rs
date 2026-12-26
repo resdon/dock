@@ -292,13 +292,24 @@ fn dock_icon_bottom_baseline(block_height: f32, dock_height: f32, icon_size: f32
     block_height - dock_height + dock_icon_bottom
 }
 
+fn top_dock_clock_baseline(font_size: f32) -> f32 {
+    font_size.max(4.0)
+}
+
 fn aligned_date_baselines(
     time_baseline: f32,
-    configured_weekday_y: u32,
     configured_date_y: u32,
+    configured_weekday_y: u32,
 ) -> (f32, f32) {
     let date_baseline = time_baseline + configured_date_y as f32 - DEFAULT_DATE_TIME_BASELINE;
-    let weekday_baseline = date_baseline + configured_weekday_y as f32 - DEFAULT_DATE_TIME_BASELINE;
+    let weekday_baseline = time_baseline + configured_weekday_y as f32 - DEFAULT_DATE_TIME_BASELINE;
+    (weekday_baseline, date_baseline)
+}
+
+fn vertical_date_row_baselines(date_font_size: f32) -> (f32, f32) {
+    let row_size = date_font_size.max(4.0);
+    let date_baseline = row_size * 1.2;
+    let weekday_baseline = date_baseline + row_size * 1.2;
     (weekday_baseline, date_baseline)
 }
 
@@ -361,8 +372,8 @@ fn date_year_label(date: &str, year: &str) -> String {
 /// The layer surface is pre-created during init; this function renders the
 /// dashed border pattern with the current time, weekday, and date/year,
 /// then attaches the buffer when its displayed minute changes. The time uses a
-/// 12-hour clock with an AM/PM suffix on the left; the weekday appears above
-/// the date, with the abbreviated year on the date's right.
+/// 12-hour clock with an AM/PM suffix on the left; the date appears above the
+/// weekday in the right column, with the abbreviated year beside the date.
 ///
 /// # Parameters
 ///
@@ -425,7 +436,7 @@ pub fn draw_date_time_block(
             draw_commands.push(background);
         }
 
-        // Text: time with meridiem on the left; weekday and date on the right.
+        // Text: time with meridiem on the left; date and weekday on the right.
         let text_color = DockConfig::parse_hex_color(&config.date_time_block_text_color);
         let tr = text_color.0 as f32 / 255.0;
         let tg = text_color.1 as f32 / 255.0;
@@ -450,24 +461,25 @@ pub fn draw_date_time_block(
             config.date_time_block_column_padding,
             time_font_family,
         );
-        let (_, time_text_y) = fit_time_baseline(
-            &time_str,
-            time_font_size,
-            time_column_width,
+        let aligned_time_baseline = if config.anchor == crate::config::DockAnchor::Top {
+            top_dock_clock_baseline(time_font_size)
+        } else {
             dock_icon_bottom_baseline(
                 block_height as f32,
                 dock.height as f32,
                 config.icon_size as f32,
-            ) + config.date_time_block_time_text_y as f32
+            )
+        };
+        let (_, time_text_y) = fit_time_baseline(
+            &time_str,
+            time_font_size,
+            time_column_width,
+            aligned_time_baseline
+                + config.date_time_block_time_text_y as f32
                 + config.date_time_block_time_offset_y as f32
                 - DEFAULT_ALIGNED_TIME_BASELINE,
             block_height as f32,
             config.date_time_block_column_padding,
-        );
-        let (weekday_text_y, date_text_y) = aligned_date_baselines(
-            time_text_y,
-            config.date_time_block_day_month_y,
-            config.date_time_block_year_y,
         );
         let date_label = date_year_label(&date_str, &year_str);
         let date_font_size = fit_single_line_font_size(
@@ -479,6 +491,17 @@ pub fn draw_date_time_block(
             details_font_family,
         )
         .min((block_height as f32 / 1.2).max(4.0));
+        let (weekday_text_y, date_text_y) = if config.anchor == crate::config::DockAnchor::Top
+            || crate::app::dock_layout::is_vertical(&config.anchor)
+        {
+            vertical_date_row_baselines(date_font_size)
+        } else {
+            aligned_date_baselines(
+                time_text_y,
+                config.date_time_block_day_month_y,
+                config.date_time_block_year_y,
+            )
+        };
         let date_text_y = date_text_y.clamp(
             date_font_size,
             (block_height as f32 - date_font_size * 0.2).max(date_font_size),
@@ -487,7 +510,7 @@ pub fn draw_date_time_block(
             &weekday_str,
             config.date_time_block_date_font_size as f32,
             details_column_width,
-            date_text_y - weekday_text_y,
+            weekday_text_y - date_text_y,
             config.date_time_block_column_padding,
         );
         if !time_str.is_empty() {
@@ -504,7 +527,7 @@ pub fn draw_date_time_block(
             ));
         }
 
-        // Weekday — top row in the right-hand column.
+        // Weekday — bottom row in the right-hand column.
         if !weekday_str.is_empty() {
             draw_commands.push(date_time_text_command(
                 weekday_str,
@@ -596,7 +619,8 @@ mod tests {
         date_time_single_line_text_command, date_time_text_command, date_year_label,
         dock_icon_bottom_baseline, fit_row_font_size, fit_text_font_size, fit_time_baseline,
         fit_time_font_size, format_clock_time, reduce_font_size_until_single_line,
-        DATE_TIME_FONT_FAMILY, DEFAULT_ALIGNED_TIME_BASELINE,
+        top_dock_clock_baseline, vertical_date_row_baselines, DATE_TIME_FONT_FAMILY,
+        DEFAULT_ALIGNED_TIME_BASELINE,
     };
 
     #[test]
@@ -800,16 +824,43 @@ mod tests {
     }
 
     #[test]
-    fn date_baseline_sits_above_clock_and_weekday_stays_above_date() {
+    fn date_sits_above_clock_and_weekday_follows_the_date() {
         let clock_baseline = 102.0;
         let (weekday_baseline, date_baseline) = aligned_date_baselines(clock_baseline, 78, 98);
 
-        assert_eq!(date_baseline, clock_baseline - 4.0);
-        assert_eq!(weekday_baseline, date_baseline - 24.0);
+        assert_eq!(date_baseline, clock_baseline - 24.0);
+        assert_eq!(weekday_baseline, clock_baseline - 4.0);
 
         let shifted = aligned_date_baselines(108.0, 80, 104);
-        assert_eq!(shifted.1, 110.0);
-        assert_eq!(shifted.0, 88.0);
+        assert_eq!(shifted.1, 86.0);
+        assert_eq!(shifted.0, 110.0);
+    }
+
+    #[test]
+    fn vertical_date_and_weekday_rows_are_together_at_the_top() {
+        let (weekday_baseline, date_baseline) = vertical_date_row_baselines(24.0);
+
+        assert!((date_baseline - 28.8).abs() < 0.001);
+        assert!((weekday_baseline - 57.6).abs() < 0.001);
+        assert!(weekday_baseline > date_baseline);
+        assert!(date_baseline >= 24.0);
+        assert!(weekday_baseline + 24.0 * 0.2 < 108.0);
+    }
+
+    #[test]
+    fn top_dock_clock_baseline_starts_at_the_top_edge() {
+        let time_font_size = 32.0;
+        let baseline = top_dock_clock_baseline(time_font_size);
+
+        assert_eq!(baseline, time_font_size);
+        assert_eq!(
+            baseline + 91.0 + 11.0 - DEFAULT_ALIGNED_TIME_BASELINE,
+            time_font_size
+        );
+
+        let (weekday, date) = vertical_date_row_baselines(24.0);
+        assert!((date - 28.8).abs() < 0.001);
+        assert!((weekday - 57.6).abs() < 0.001);
     }
 
     #[test]
@@ -857,8 +908,8 @@ mod tests {
             config.date_time_block_day_month_y,
             config.date_time_block_year_y,
         );
-        assert_eq!(date_baseline, expected_time_baseline - 4.0);
-        assert_eq!(weekday_baseline, date_baseline - 24.0);
+        assert_eq!(date_baseline, expected_time_baseline - 24.0);
+        assert_eq!(weekday_baseline, expected_time_baseline - 4.0);
         let rendered_date_size = fit_text_font_size(
             "23 December '26",
             config.date_time_block_date_font_size as f32,
@@ -876,10 +927,10 @@ mod tests {
             "Tuesday",
             config.date_time_block_date_font_size as f32,
             details_width,
-            date_baseline - weekday_baseline,
+            weekday_baseline - date_baseline,
             config.date_time_block_column_padding,
         );
-        assert!(weekday_size >= previous_weekday_size * 1.5);
+        assert!(weekday_size >= previous_weekday_size * 1.2);
 
         let (legacy_size, legacy_y) = fit_time_baseline("08:47 PM", 32.0, 104.0, 32.0, 43.0, 8);
         assert!(

@@ -9,14 +9,16 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-// DesktopAction struct to hold name and exec commands
+/// Named desktop action displayed in Dock's application context menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopAction {
+    /// Opaque action ID declared in the desktop file's `Actions` key.
+    pub id: String,
+    /// User-facing localized name parsed for display.
     pub name: String,
-    pub exec: String,
 }
 
-/// Strips field codes (e.g. %u, %F, %i) from Exec lines
+/// Legacy metadata helper; never use this to construct launch argument vectors.
 pub fn clean_exec_field(exec: &str) -> String {
     exec.split_whitespace()
         .filter(|arg| !arg.starts_with('%'))
@@ -34,7 +36,7 @@ pub fn parse_desktop_actions(desktop_path: &Path) -> Vec<DesktopAction> {
     let reader = BufReader::new(file);
     let mut current_section = String::new();
     let mut action_keys: Vec<String> = Vec::new();
-    let mut action_map: HashMap<String, (String, String)> = HashMap::new();
+    let mut action_map: HashMap<String, (String, bool)> = HashMap::new();
 
     for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
@@ -63,11 +65,11 @@ pub fn parse_desktop_actions(desktop_path: &Path) -> Vec<DesktopAction> {
                 let value = value.trim();
                 let entry = action_map
                     .entry(action_id)
-                    .or_insert_with(|| (String::new(), String::new()));
+                    .or_insert_with(|| (String::new(), false));
                 if key == "Name" {
                     entry.0 = value.to_string();
                 } else if key == "Exec" {
-                    entry.1 = clean_exec_field(value);
+                    entry.1 = !value.is_empty();
                 }
             }
         }
@@ -75,11 +77,11 @@ pub fn parse_desktop_actions(desktop_path: &Path) -> Vec<DesktopAction> {
 
     let mut actions = Vec::new();
     for action_id in action_keys {
-        if let Some((name, exec)) = action_map.get(&action_id) {
-            if !name.is_empty() && !exec.is_empty() {
+        if let Some((name, has_exec)) = action_map.get(&action_id) {
+            if !name.is_empty() && *has_exec {
                 actions.push(DesktopAction {
+                    id: action_id,
                     name: name.clone(),
-                    exec: exec.clone(),
                 });
             }
         }
@@ -357,4 +359,36 @@ fn parse_desktop_entry(path: &Path) -> Option<DesktopEntryMetadata> {
 
     metadata.actions = parse_desktop_actions(path);
     Some(metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_desktop_actions;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn desktop_actions_retain_ids_without_parsing_exec_as_a_shell_command() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/desktop-actions-test-{}-{}.desktop",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(
+            &path,
+            "[Desktop Entry]\nActions=NewWindow;Unsafe;\n[Desktop Action NewWindow]\nName=New Window\nExec=browser --new-window %u\n[Desktop Action Unsafe]\nName=No command\n",
+        )
+        .unwrap();
+
+        let actions = parse_desktop_actions(&path);
+
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].id, "NewWindow");
+        assert_eq!(actions[0].name, "New Window");
+        let _ = fs::remove_file(path);
+    }
 }

@@ -76,6 +76,22 @@ cat /proc/$PID/smaps_rollup
 
 `Pss` is especially useful for this dock because rendering uses Wayland DMA-BUF resources alongside shared libraries and mapped resources.
 
+Dock and its GPU-backed standalone widgets can print periodic process metrics to
+stderr when `DOCK_RESOURCE_PROFILE=1` is set. Telemetry is disabled by default.
+A line resembles:
+
+```text
+[RESOURCE] pid=1234 cpu=0.4% ram_rss=82.1MiB ram_pss=57.8MiB gpu_process=2.0% vram_process=14.0MiB
+```
+
+`ram_pss` is proportional accounting rather than a precise process-exit
+reclamation estimate. GPU values are process-attributed only when the installed
+driver exposes them (`nvidia-smi pmon` or DRM fdinfo); `N/A` means that no
+supported per-process counter was available. This sampler is a lightweight
+trend signal, not a heap profiler or a complete accounting of compositor-owned
+and shared GPU allocations. Set `DOCK_RESOURCE_INTERVAL_SECS` to adjust its
+2–60 second interval.
+
 ### Monitor continuously
 
 ```bash

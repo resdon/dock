@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+log="${DOCK_WEZTERM_SETUP_TEST_LOG:?}"
+{
+    printf 'CALL\n'
+    printf '<%s>\n' "$@"
+} >> "${log}"
+
+operation="${@:7:1}"
+case "${operation}" in
+    pull|commit|rm)
+        exit 0
+        ;;
+    run)
+        args=("$@")
+        cid_file=""
+        for ((index = 0; index < ${#args[@]}; index += 1)); do
+            if [[ "${args[index]}" == "--cidfile" ]]; then
+                cid_file="${args[index + 1]}"
+                break
+            fi
+        done
+        if [[ -z "${cid_file}" ]]; then
+            printf 'mock podman run did not receive --cidfile\n' >&2
+            exit 91
+        fi
+        printf 'mock-container-id\n' > "${cid_file}"
+        recipe="$(</dev/stdin)"
+        if [[ "${recipe}" != *'pacman -Syu --noconfirm wezterm mesa'* ]]; then
+            printf 'mock podman run did not receive the image preparation recipe\n' >&2
+            exit 92
+        fi
+        if [[ "${DOCK_WEZTERM_SETUP_TEST_FAIL_RUN:-0}" == 1 ]]; then
+            exit 23
+        fi
+        ;;
+    *)
+        printf 'unexpected mocked podman operation: %s\n' "${operation}" >&2
+        exit 90
+        ;;
+esac

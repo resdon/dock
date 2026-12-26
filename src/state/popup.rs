@@ -320,6 +320,8 @@ impl AppState {
         self.window_list_state.just_opened = false;
         self.window_list_state.waiting_for_initial_release = false;
         self.window_list_state.pointer_inside_popup = false;
+        self.window_list_audio_drag = None;
+        self.window_list_browser_tab_drag = None;
         for dock in &mut self.docks {
             dock.window_list_fade.hide();
         }
@@ -341,6 +343,8 @@ impl AppState {
         self.window_list_state.just_opened = false;
         self.window_list_state.waiting_for_initial_release = false;
         self.window_list_state.pointer_inside_popup = false;
+        self.window_list_audio_drag = None;
+        self.window_list_browser_tab_drag = None;
         for dock in &mut self.docks {
             dock.window_list_fade.current_alpha = 0.0;
             dock.window_list_fade.target_alpha = 0.0;
@@ -389,6 +393,8 @@ impl AppState {
             self.window_list_state.just_opened = false;
             self.window_list_state.waiting_for_initial_release = false;
             self.window_list_state.pointer_inside_popup = false;
+            self.window_list_audio_drag = None;
+            self.window_list_browser_tab_drag = None;
             changed = true;
         }
 

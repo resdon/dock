@@ -3,6 +3,56 @@
 
 APP_ID="$1"
 
+launch_debug_enabled() {
+    [ "${DOCK_LAUNCH_DEBUG:-0}" = "1" ]
+}
+
+if launch_debug_enabled; then
+    debug_state_home="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}"
+    DOCK_LAUNCH_DEBUG_LOG="${DOCK_LAUNCH_DEBUG_LOG:-$debug_state_home/dock/launch.log}"
+    debug_log_dir="${DOCK_LAUNCH_DEBUG_LOG%/*}"
+    [ "$debug_log_dir" != "$DOCK_LAUNCH_DEBUG_LOG" ] || debug_log_dir=.
+    if ! (umask 077 && mkdir -p "$debug_log_dir" && touch "$DOCK_LAUNCH_DEBUG_LOG"); then
+        printf '[DOCK-LAUNCH] Cannot open debug log %s; writing diagnostics to stderr only\n' \
+            "$DOCK_LAUNCH_DEBUG_LOG" >&2
+        DOCK_LAUNCH_DEBUG_LOG=""
+    else
+        chmod 600 "$DOCK_LAUNCH_DEBUG_LOG" 2>/dev/null || true
+    fi
+else
+    DOCK_LAUNCH_DEBUG_LOG=""
+fi
+
+launch_log() {
+    local line
+    line="[DOCK-LAUNCH] $(date '+%Y-%m-%dT%H:%M:%S%z') pid=$$ $*"
+    printf '%s\n' "$line" >&2
+    if [ -n "$DOCK_LAUNCH_DEBUG_LOG" ]; then
+        printf '%s\n' "$line" >> "$DOCK_LAUNCH_DEBUG_LOG" || true
+    fi
+}
+
+debug_log() {
+    launch_debug_enabled || return 0
+    launch_log "$@"
+}
+
+launch_log_command() {
+    local command_line
+    printf -v command_line '%q ' "$@"
+    launch_log "command=${command_line% }"
+}
+
+debug_log_command() {
+    launch_debug_enabled || return 0
+    launch_log_command "$@"
+}
+
+if launch_debug_enabled; then
+    debug_log "launcher started script=$0 app=$APP_ID log=${DOCK_LAUNCH_DEBUG_LOG:-stderr}"
+    debug_log "session WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} DISPLAY=${DISPLAY:-unset} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset} DBUS_SESSION_BUS_ADDRESS=$([ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && printf set || printf unset)"
+fi
+
 # The dock may itself be launched with toolkit-specific scale overrides. Those
 # are intended for the dock process only; leaking them into applications makes
 # GTK/Qt controls and text appear magnified. Let applications use the compositor
@@ -18,11 +68,10 @@ if [ "${DOCK_PRESERVE_APP_SCALE:-0}" != "1" ]; then
     export QT_SCALE_FACTOR=1 QT_AUTO_SCREEN_SCALE_FACTOR=0
 fi
 
-if [ "${DOCK_LAUNCH_DEBUG:-0}" = "1" ]; then
-    printf '[DOCK-LAUNCH] script=%s app=%s\n' "$0" "$APP_ID" >&2
+if launch_debug_enabled; then
     for name in GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR QT_SCREEN_SCALE_FACTORS QT_FONT_DPI QT_DEVICE_PIXEL_RATIO; do
         if printenv "$name" >/dev/null 2>&1; then
-            printf '[DOCK-LAUNCH] WARNING: %s remains set to %s\n' "$name" "$(printenv "$name")" >&2
+            debug_log "WARNING: $name remains set to $(printenv "$name")"
         fi
     done
 fi
@@ -37,10 +86,43 @@ shift
 
 # Helper function to execute completely detached from the current process session
 run_detached() {
+    launch_log "launching detached app=$APP_ID"
+    launch_log_command "$@"
+    if launch_debug_enabled; then
+        if command -v setsid >/dev/null 2>&1; then
+            debug_log "detachment=setsid"
+            if [ -n "$DOCK_LAUNCH_DEBUG_LOG" ]; then
+                setsid -f bash -c 'printf "[DOCK-LAUNCH] child_pid=%s\n" "$$"; exec "$@"' \
+                    dock-launch-child "$@" >> "$DOCK_LAUNCH_DEBUG_LOG" \
+                    2> >(tee -a "$DOCK_LAUNCH_DEBUG_LOG" >&2)
+            else
+                setsid -f bash -c 'printf "[DOCK-LAUNCH] child_pid=%s\n" "$$"; exec "$@"' \
+                    dock-launch-child "$@"
+            fi
+            local result=$?
+            debug_log "setsid returned status=$result app=$APP_ID"
+            return "$result"
+        fi
+
+        debug_log "detachment=nohup"
+        if [ -n "$DOCK_LAUNCH_DEBUG_LOG" ]; then
+            nohup bash -c 'printf "[DOCK-LAUNCH] child_pid=%s\n" "$$"; exec "$@"' \
+                dock-launch-child "$@" >> "$DOCK_LAUNCH_DEBUG_LOG" \
+                2> >(tee -a "$DOCK_LAUNCH_DEBUG_LOG" >&2) &
+        else
+            nohup bash -c 'printf "[DOCK-LAUNCH] child_pid=%s\n" "$$"; exec "$@"' \
+                dock-launch-child "$@" &
+        fi
+        local child_pid=$!
+        disown "$child_pid" 2>/dev/null || true
+        debug_log "background child pid=$child_pid app=$APP_ID"
+        return 0
+    fi
+
     if command -v setsid >/dev/null 2>&1; then
-        setsid -f "$@" >/dev/null 2>&1
+        setsid -f "$@" >/dev/null
     else
-        nohup "$@" >/dev/null 2>&1 &
+        nohup "$@" >/dev/null &
         disown
     fi
 }
@@ -160,15 +242,21 @@ launch_dbus_entry_without_session_activation() {
     ' "$desktop_file" > "$temp_file" || { rm -rf "$temp_root"; return 1; }
 
     data_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-    if [ "${DOCK_LAUNCH_DEBUG:-0}" = "1" ]; then
-        printf '[DOCK-LAUNCH] bypassing DBus activation for %s to keep the sanitized toolkit environment\n' "$APP_ID" >&2
-    fi
+    debug_log "bypassing DBus activation for app=$APP_ID desktop_entry=$desktop_file"
+    debug_log_command gtk-launch "$temp_id" "$@"
 
     # This launcher script itself is detached by the Rust dock. Run gtk-launch
     # synchronously here so the temporary desktop entry can be removed once it
     # has parsed and spawned the application's Exec command.
-    XDG_DATA_DIRS="$temp_root:$data_dirs" gtk-launch "$temp_id" "$@"
+    if launch_debug_enabled && [ -n "$DOCK_LAUNCH_DEBUG_LOG" ]; then
+        XDG_DATA_DIRS="$temp_root:$data_dirs" gtk-launch "$temp_id" "$@" \
+            >> "$DOCK_LAUNCH_DEBUG_LOG" \
+            2> >(tee -a "$DOCK_LAUNCH_DEBUG_LOG" >&2)
+    else
+        XDG_DATA_DIRS="$temp_root:$data_dirs" gtk-launch "$temp_id" "$@"
+    fi
     local result=$?
+    debug_log "gtk-launch returned status=$result app=$APP_ID"
     # Keep the temporary desktop file around briefly in case the application
     # reads GIO_LAUNCHED_DESKTOP_FILE after its process has started.
     ( sleep 30; rm -rf "$temp_root" ) >/dev/null 2>&1 &
@@ -195,10 +283,7 @@ desktop_file="$(find_desktop_entry "$APP_ID" 2>/dev/null || true)"
 if [ -n "$desktop_file" ]; then
     desktop_launch_id="${desktop_file##*/}"
     desktop_launch_id="${desktop_launch_id%.desktop}"
-    if [ "${DOCK_LAUNCH_DEBUG:-0}" = "1" ]; then
-        printf '[DOCK-LAUNCH] resolved desktop entry app=%s path=%s desktop_id=%s\n' \
-            "$APP_ID" "$desktop_file" "$desktop_launch_id" >&2
-    fi
+    debug_log "resolved desktop entry app=$APP_ID path=$desktop_file desktop_id=$desktop_launch_id"
 
     if command -v gtk-launch >/dev/null 2>&1; then
         if is_dbus_activatable_with_exec "$desktop_file"; then
@@ -221,6 +306,7 @@ fi
 
 # 2. Try as a direct command when no desktop entry matches.
 if command -v "$APP_ID" >/dev/null 2>&1; then
+    debug_log "no desktop entry; resolved app command app=$APP_ID executable=$(command -v "$APP_ID")"
     run_detached "$APP_ID" "$@"
     exit $?
 fi
@@ -229,10 +315,12 @@ fi
 if [[ "$APP_ID" == *.* ]]; then
     SHORT_NAME="${APP_ID##*.}"
     if command -v "$SHORT_NAME" >/dev/null 2>&1; then
+        debug_log "no exact command; resolved shortened app ID app=$APP_ID executable=$(command -v "$SHORT_NAME")"
         run_detached "$SHORT_NAME" "$@"
         exit $?
     fi
 fi
 
 echo "Failed to launch $APP_ID: no matching desktop entry or executable" >&2
+debug_log "launch failed: no desktop entry or executable for app=$APP_ID"
 exit 1

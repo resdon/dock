@@ -69,12 +69,76 @@ In the dock's window-list popup, left-clicking the PipeWire preview activates
 the window represented by that frame. Its top-right close square closes that
 same window; both controls use the popup's shared configured close-button
 geometry and the preview's first sorted window when the pointer is over the
-frame.
+frame. When active PipeWire streams can be matched to the selected app by its
+application ID or process binary, each window row includes one 0–200% volume
+slider per matching stream, with a 100% marker. Multiple controls are stacked
+below the title and numbered in snapshot order; slider presses and drags update
+only the targeted stream without activating or closing the window. A stateful
+speaker icon beside each slider toggles only that stream's mute state; its
+pointer release is consumed so it cannot activate the window row. PipeWire
+exposes application identity rather than a reliable foreign-toplevel ID for
+these streams, so matching controls repeat on every window row for that app.
+Browser tab rows keep using the extension's per-tab media sliders instead of
+app-wide PipeWire controls. Each tab row also has a speaker icon that toggles
+the browser's native mute state for that tab; its click release is consumed so
+the tab row is not activated accidentally.
 
 The date/time widget is a visual-only layer surface with an empty Wayland input
 region. Pointer input passes through its entire surface, including transparent
 space above or beside the text; click routing also ignores any date/time
 surface events defensively.
+
+For left/right docks, application hit-testing uses a horizontal virtual row even
+though the Wayland surface is vertical. Popup geometry and rendering use the
+surface coordinate space, so pointer positions are converted back to surface
+coordinates before popup bounds checks, hover highlighting, and click handling.
+This geometry fallback is needed when the compositor routes pointer events over
+a popup subsurface to the parent dock surface. Context-menu app selection uses
+the same canonical icon hit-test as hover and normal clicks.
+
+## Application launch manager
+
+All Dock-originated application actions, including new-instance clicks, file
+drops, and desktop actions, become typed `LaunchRequest`s managed by
+`LaunchManager`. Linux desktop entries are resolved by XDG precedence and
+launched with GIO, which owns `Exec` parsing and `DBusActivatable` behavior;
+registered URI handlers use GIO and explicit command targets use literal argv.
+StatusNotifier item activation and menus remain on their protocol endpoint.
+
+Legacy pin arrays migrate losslessly to schema v3 while retaining the existing
+UI app-ID projection. A migrated `LegacyAppId` first resolves as an XDG desktop
+entry; only a definitive resolution miss may enter the legacy compatibility
+script. Steam IDs map to typed `steam://rungameid/...` URIs. WezTerm pins retain
+the canonical `org.wezfurlong.wezterm.desktop` identity, while ordinary icon
+launches dispatch the exact Labwc binding command `wezterm` as shell-free argv.
+This avoids desktop-entry arguments and GIO activation context; Dock preserves
+inherited scale variables and does not request an activation token for this
+route. It removes inherited WezTerm mux variables and stale activation-token
+environment state, and defaults `WEZTERM_LOG` to `warn` only when no user value
+or pin override exists. File opens and named desktop actions remain GIO
+requests. Dock does not inject renderer/XWayland/opacity flags, so WezTerm's own
+configuration controls display behavior. After direct dispatch (or a GIO file
+or action request), Dock asynchronously scans new WezTerm logs and appended
+bytes in existing logs, forwarding `WARN` and `ERROR` lines without replaying
+pre-launch content or starting another client. Failed dispatch and absent-window
+timeouts never trigger another launch.
+
+The manager distinguishes dispatch accepted, directly spawned child,
+application identity, matching window, early exit, and observation timeout.
+It uses a click serial/surface for optional `xdg-activation-v1` tokens and
+proceeds without one after a short bounded wait; the Labwc-matched WezTerm
+command does not request a token. Exact app/desktop/process
+evidence outranks executable evidence; ambiguous weak matches remain unassigned.
+Explicit environment and cwd requirements are rejected with diagnostics when
+the selected backend cannot honor them. `DOCK_PRESERVE_APP_SCALE=1` opts out of
+the named normalized GTK/Qt scale policy; D-Bus services may not inherit these
+overrides, which is reported rather than silently retried.
+
+Launch errors and capability/observation warnings use Dock's structured
+`warn`/`error` logging. `DOCK_LAUNCH_DEBUG=1` enables detailed startup capture
+for the legacy compatibility adapter only; it does not wrap native GIO-launched
+applications. See [launch-manager.md](launch-manager.md) for request,
+capability, lifecycle, and correlation contracts.
 
 ### Layer 1: Input Normalization (`wgpu-api/src/interaction/`)
 
@@ -138,6 +202,18 @@ launch ID. It requests close through the foreign-toplevel handle and only uses
 the PID directly associated with each matched window for its existing process
 termination fallback.
 
+## Browser Tab Window-List Rows
+
+The window list uses the compositor-reported rows for ordinary applications.
+When the optional Firefox/Chromium extension reports tabs for a browser app,
+those tab rows replace that browser's window rows. Clicking a tab activates it;
+its close box or middle-click closes only that tab. A per-tab volume slider is
+shown only when the extension detects controllable HTML media and sends volume
+changes to the media elements in that tab. This is separate from the
+PipeWire-level per-application slider, which is hidden while tab rows are shown.
+The extension/native-host data flow, permissions, and coverage limitations are
+described in [`browser-tabs.md`](browser-tabs.md).
+
 ## Coordinate Space
 
 - **Input events**: Logical pixels (UI coordinates)
@@ -158,7 +234,8 @@ panel is not rendered. The tray item's own icon pixels and stable key are used
 for rendering and slot reconciliation. The grid remains independent of the
 keyboard block's enabled setting. Its dashed outline stays visible when no
 eligible tray items are registered; only the icons disappear. The surface is
-unmapped while the dock itself is fully hidden.
+unmapped while the dock itself is fully hidden. Remapping follows layer-shell's
+bufferless-commit/configure handshake before a new DMA-BUF is attached.
 The grid also discovers a bounded set of known background clients by process
 name (Steam, qBittorrent, Transmission, Deluge, Fragments, KTorrent, and
 rTorrent) on a four-second worker scan. It resolves their installed desktop

@@ -28,7 +28,9 @@
 //!
 //! - **Output devices** (sinks): volume, mute state, default marker
 //! - **Input devices** (sources): volume, mute state, default marker
-//! - **Active audio streams** (up to 3): per-stream volume and mute
+//! - **Active audio streams**: per-stream volume and mute; the first three
+//!   receive an extra per-node volume query for compatibility with older `wpctl`
+//!   output
 //! - **MPRIS media players**: status, metadata (artist, title, duration), position
 //!
 //! ## User actions supported
@@ -48,8 +50,10 @@
 //! - `pavucontrol` (optional) — advanced volume control GUI
 
 use std::collections::HashMap;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,26 +72,53 @@ use crate::models::{
 /// 2. **Action processing**: receives `AudioAction` commands from the UI (volume
 ///    slider, mute toggle) and applies them via `wpctl`. Actions are coalesced
 ///    at ~40Hz so rapid slider motion doesn't spawn a subprocess per pointer event.
+///    A full snapshot is refreshed once 120ms after the last action, rather than
+///    after every slider update.
 ///
 /// `wpctl` operates on PipeWire node IDs directly and is the authoritative
 /// control path for a WirePlumber session.
 pub fn spawn_audio_monitor(snapshot_tx: Sender<AudioSnapshot>, action_rx: Receiver<AudioAction>) {
+    spawn_audio_monitor_inner(snapshot_tx, action_rx, None);
+}
+
+/// Spawn the audio monitor and signal an eventfd whenever a snapshot is sent.
+///
+/// This lets a Wayland UI wake immediately for the first audio snapshot rather
+/// than waiting for its periodic poll timeout.
+pub fn spawn_audio_monitor_with_notify_fd(
+    snapshot_tx: Sender<AudioSnapshot>,
+    action_rx: Receiver<AudioAction>,
+    notify_fd: Arc<OwnedFd>,
+) {
+    spawn_audio_monitor_inner(snapshot_tx, action_rx, Some(notify_fd));
+}
+
+fn spawn_audio_monitor_inner(
+    snapshot_tx: Sender<AudioSnapshot>,
+    action_rx: Receiver<AudioAction>,
+    notify_fd: Option<Arc<OwnedFd>>,
+) {
     thread::Builder::new()
         .name("dock-pipewire-audio".into())
         .spawn(move || {
             let poll_interval = Duration::from_millis(1500);
             let action_interval = Duration::from_millis(24);
+            let action_snapshot_delay = Duration::from_millis(120);
             let mut last_snapshot: Option<AudioSnapshot> = None;
-            let mut stream_application_names = HashMap::new();
+            let mut stream_applications = HashMap::new();
             let mut pending_action: Option<AudioAction> = None;
             let mut action_due: Option<Instant> = None;
-            let mut next_poll = Instant::now() + Duration::from_millis(50);
+            let mut action_snapshot_due: Option<Instant> = None;
+            let mut next_poll = Instant::now();
 
             loop {
                 let now = Instant::now();
-                let wait = action_due
-                    .map(|due| due.saturating_duration_since(now))
-                    .unwrap_or_else(|| next_poll.saturating_duration_since(now));
+                let wait_until = [Some(next_poll), action_due, action_snapshot_due]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(next_poll);
+                let wait = wait_until.saturating_duration_since(now);
 
                 match action_rx.recv_timeout(wait) {
                     Ok(action) => {
@@ -95,6 +126,10 @@ pub fn spawn_audio_monitor(snapshot_tx: Sender<AudioSnapshot>, action_rx: Receiv
                             action_due = Some(Instant::now() + action_interval);
                         }
                         pending_action = Some(action);
+                        let (poll_due, snapshot_due) =
+                            defer_audio_snapshot(Instant::now(), next_poll, action_snapshot_delay);
+                        next_poll = poll_due;
+                        action_snapshot_due = Some(snapshot_due);
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -108,6 +143,10 @@ pub fn spawn_audio_monitor(snapshot_tx: Sender<AudioSnapshot>, action_rx: Receiv
                         action_due = Some(Instant::now() + action_interval);
                     }
                     pending_action = Some(action);
+                    let (poll_due, snapshot_due) =
+                        defer_audio_snapshot(Instant::now(), next_poll, action_snapshot_delay);
+                    next_poll = poll_due;
+                    action_snapshot_due = Some(snapshot_due);
                 }
 
                 let now = Instant::now();
@@ -115,31 +154,72 @@ pub fn spawn_audio_monitor(snapshot_tx: Sender<AudioSnapshot>, action_rx: Receiv
                 let poll_ready = now >= next_poll;
 
                 if poll_ready {
-                    if let Some(names) = read_pipewire_stream_application_names() {
-                        stream_application_names = names;
+                    if let Some(applications) = read_pipewire_stream_applications() {
+                        stream_applications = applications;
                     }
                 }
 
                 if action_ready {
                     if let Some(action) = pending_action.take() {
                         apply_action(action);
+                        let (poll_due, snapshot_due) =
+                            defer_audio_snapshot(Instant::now(), next_poll, action_snapshot_delay);
+                        next_poll = poll_due;
+                        action_snapshot_due = Some(snapshot_due);
                     }
                     action_due = None;
                 }
 
-                if action_ready || poll_ready {
-                    let snapshot = read_audio_snapshot(&stream_application_names);
+                let now = Instant::now();
+                if audio_snapshot_is_due(now, next_poll, action_snapshot_due) {
+                    let snapshot = read_audio_snapshot(&stream_applications);
                     if last_snapshot.as_ref() != Some(&snapshot) {
                         if snapshot_tx.send(snapshot.clone()).is_err() {
                             break;
                         }
+                        if let Some(notify_fd) = &notify_fd {
+                            signal_audio_eventfd(notify_fd);
+                        }
                         last_snapshot = Some(snapshot);
                     }
-                    next_poll = Instant::now() + poll_interval;
+                    if poll_ready {
+                        next_poll = Instant::now() + poll_interval;
+                    }
+                    action_snapshot_due = None;
                 }
             }
         })
         .ok();
+}
+
+fn audio_snapshot_is_due(
+    now: Instant,
+    next_poll: Instant,
+    action_snapshot_due: Option<Instant>,
+) -> bool {
+    now >= next_poll || action_snapshot_due.is_some_and(|due| now >= due)
+}
+
+fn defer_audio_snapshot(now: Instant, next_poll: Instant, delay: Duration) -> (Instant, Instant) {
+    let snapshot_due = now + delay;
+    (next_poll.max(snapshot_due), snapshot_due)
+}
+
+fn signal_audio_eventfd(notify_fd: &OwnedFd) {
+    let value = 1_u64;
+    let result = unsafe {
+        libc::write(
+            notify_fd.as_raw_fd(),
+            (&value as *const u64).cast(),
+            std::mem::size_of_val(&value),
+        )
+    };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::WouldBlock {
+            tracing::debug!(%error, "Could not signal audio monitor eventfd");
+        }
+    }
 }
 
 /// Run a `wpctl` subprocess and return its stdout.
@@ -340,7 +420,13 @@ fn clean_node_name(value: &str) -> String {
     }
 }
 
-fn parse_pipewire_stream_application_names(dump: &str) -> HashMap<u32, String> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PipeWireStreamApplication {
+    name: Option<String>,
+    application_id: Option<String>,
+}
+
+fn parse_pipewire_stream_applications(dump: &str) -> HashMap<u32, PipeWireStreamApplication> {
     let Ok(objects) = serde_json::from_str::<Vec<serde_json::Value>>(dump) else {
         return HashMap::new();
     };
@@ -355,7 +441,13 @@ fn parse_pipewire_stream_application_names(dump: &str) -> HashMap<u32, String> {
             let properties = object.get("info")?.get("props")?;
             let name = non_generic_application_name(properties.get("application.name"))
                 .or_else(|| process_binary_display_name(properties))?;
-            Some((id, name))
+            Some((
+                id,
+                PipeWireStreamApplication {
+                    name: Some(name),
+                    application_id: pipewire_application_id(properties),
+                },
+            ))
         })
         .collect::<HashMap<_, _>>();
 
@@ -371,16 +463,25 @@ fn parse_pipewire_stream_application_names(dump: &str) -> HashMap<u32, String> {
             if !media_class.starts_with("Stream/") || !media_class.ends_with("/Audio") {
                 return None;
             }
-            let client_name = properties
+            let client_application = properties
                 .get("client.id")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|client_id| u32::try_from(client_id).ok())
                 .and_then(|client_id| client_names.get(&client_id));
             let name = non_generic_application_name(properties.get("application.name"))
                 .or_else(|| process_binary_display_name(properties))
-                .or_else(|| client_name.cloned())
+                .or_else(|| client_application.and_then(|application| application.name.clone()))
                 .or_else(|| non_generic_application_name(properties.get("node.name")))?;
-            Some((id, name))
+            let application_id = pipewire_application_id(properties).or_else(|| {
+                client_application.and_then(|application| application.application_id.clone())
+            });
+            Some((
+                id,
+                PipeWireStreamApplication {
+                    name: Some(name),
+                    application_id,
+                },
+            ))
         })
         .collect()
 }
@@ -403,6 +504,14 @@ fn non_generic_name(value: &str) -> Option<String> {
 }
 
 fn process_binary_display_name(properties: &serde_json::Value) -> Option<String> {
+    let binary = process_binary_name(properties)?;
+    let mut chars = binary.chars();
+    let first = chars.next()?;
+    let display_name = first.to_uppercase().chain(chars).collect::<String>();
+    non_generic_name(&display_name)
+}
+
+fn process_binary_name(properties: &serde_json::Value) -> Option<String> {
     let binary = properties
         .get("application.process.binary")?
         .as_str()?
@@ -410,13 +519,18 @@ fn process_binary_display_name(properties: &serde_json::Value) -> Option<String>
         .rsplit('/')
         .next()?
         .trim();
-    let mut chars = binary.chars();
-    let first = chars.next()?;
-    let display_name = first.to_uppercase().chain(chars).collect::<String>();
-    non_generic_name(&display_name)
+    non_generic_name(binary)
 }
 
-fn read_pipewire_stream_application_names() -> Option<HashMap<u32, String>> {
+fn pipewire_application_id(properties: &serde_json::Value) -> Option<String> {
+    properties
+        .get("application.id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(non_generic_name)
+        .or_else(|| process_binary_name(properties))
+}
+
+fn read_pipewire_stream_applications() -> Option<HashMap<u32, PipeWireStreamApplication>> {
     let output = Command::new("pw-dump")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -425,7 +539,7 @@ fn read_pipewire_stream_application_names() -> Option<HashMap<u32, String>> {
     if !output.status.success() {
         return None;
     }
-    Some(parse_pipewire_stream_application_names(
+    Some(parse_pipewire_stream_applications(
         &String::from_utf8_lossy(&output.stdout),
     ))
 }
@@ -433,15 +547,16 @@ fn read_pipewire_stream_application_names() -> Option<HashMap<u32, String>> {
 fn stream_display_name(
     id: u32,
     raw_name: &str,
-    application_names: &HashMap<u32, String>,
+    applications: &HashMap<u32, PipeWireStreamApplication>,
 ) -> Option<String> {
     if is_portal_capture_stream_name(raw_name) || is_audio_channel_route_name(raw_name) {
         return None;
     }
 
-    application_names
+    applications
         .get(&id)
-        .and_then(|name| non_generic_name(name))
+        .and_then(|application| application.name.as_deref())
+        .and_then(non_generic_name)
         .or_else(|| non_generic_name(&clean_node_name(raw_name)))
         .filter(|name| !is_portal_capture_stream_name(name) && !is_audio_channel_route_name(name))
 }
@@ -466,6 +581,7 @@ fn is_audio_channel_route_name(name: &str) -> bool {
     }
 
     name.contains('>')
+        || (!channel.is_empty() && channel.chars().all(|character| character.is_ascii_digit()))
         || matches!(
             channel,
             "fl" | "fr" | "fc" | "lfe" | "rl" | "rr" | "sl" | "sr" | "bl" | "br" | "mono"
@@ -553,8 +669,11 @@ fn parse_node_volume(output: &str, limit: f32) -> (f32, bool) {
 /// 4. `playerctl` — MPRIS media player status and metadata
 ///
 /// The snapshot is sent to the main loop only when it changes, avoiding
-/// unnecessary redraws. Streams are limited to 3 entries.
-fn read_audio_snapshot(stream_application_names: &HashMap<u32, String>) -> AudioSnapshot {
+/// unnecessary redraws. All active streams are retained for per-app controls;
+/// the first three are individually queried for precise volume values.
+fn read_audio_snapshot(
+    stream_applications: &HashMap<u32, PipeWireStreamApplication>,
+) -> AudioSnapshot {
     let status = match run_wpctl(&["status".into(), "-n".into()]) {
         Ok(status) => status,
         Err(error) => {
@@ -618,13 +737,15 @@ fn read_audio_snapshot(stream_application_names: &HashMap<u32, String>) -> Audio
             // Do not require `[vol: ...]`: some wpctl versions omit it when
             // `status --name` is used, and volume is queried by node ID below.
             Section::Streams if is_top_level_status_row(line) => {
-                let Some(name) = stream_display_name(id, &raw_name, stream_application_names)
-                else {
+                let Some(name) = stream_display_name(id, &raw_name, stream_applications) else {
                     continue;
                 };
                 snapshot.streams.push(AudioStream {
                     id,
                     name,
+                    application_id: stream_applications
+                        .get(&id)
+                        .and_then(|application| application.application_id.clone()),
                     volume,
                     muted,
                 })
@@ -679,8 +800,7 @@ fn read_audio_snapshot(stream_application_names: &HashMap<u32, String>) -> Audio
         .inputs
         .sort_by_key(|d| (!d.is_default, d.name.to_lowercase()));
     snapshot.streams.sort_by_key(|s| s.name.to_lowercase());
-    snapshot.streams.truncate(3);
-    for stream in &mut snapshot.streams {
+    for stream in snapshot.streams.iter_mut().take(3) {
         (stream.volume, stream.muted) = read_stream_volume(stream.id);
     }
     if let Ok(status) = Command::new("playerctl").arg("status").output() {
@@ -781,6 +901,46 @@ mod tests {
     }
 
     #[test]
+    fn rejects_numbered_input_ports_as_application_streams() {
+        assert_eq!(stream_display_name(120, "input_1", &HashMap::new()), None);
+    }
+
+    #[test]
+    fn action_updates_defer_full_snapshot_until_the_interaction_settles() {
+        let now = Instant::now();
+        let delay = Duration::from_millis(120);
+        let stale_poll = now - Duration::from_secs(1);
+        let (next_poll, refresh_due) = defer_audio_snapshot(now, stale_poll, delay);
+        assert_eq!(next_poll, refresh_due);
+
+        assert!(!audio_snapshot_is_due(now, next_poll, Some(refresh_due)));
+        assert!(!audio_snapshot_is_due(
+            refresh_due - Duration::from_millis(1),
+            next_poll,
+            Some(refresh_due)
+        ));
+        assert!(audio_snapshot_is_due(
+            refresh_due,
+            next_poll,
+            Some(refresh_due)
+        ));
+
+        let later_action = now + Duration::from_millis(80);
+        let (next_poll, refresh_due) = defer_audio_snapshot(later_action, next_poll, delay);
+        assert_eq!(next_poll, refresh_due);
+        assert!(!audio_snapshot_is_due(
+            later_action + delay - Duration::from_millis(1),
+            next_poll,
+            Some(refresh_due)
+        ));
+        assert!(audio_snapshot_is_due(
+            refresh_due,
+            next_poll,
+            Some(refresh_due)
+        ));
+    }
+
+    #[test]
     fn reads_application_names_from_pipewire_stream_metadata() {
         let dump = r#"[
             {"id": 91, "type": "PipeWire:Interface:Node", "info": {"props": {
@@ -794,10 +954,15 @@ mod tests {
             }}}
         ]"#;
 
-        let names = parse_pipewire_stream_application_names(dump);
+        let applications = parse_pipewire_stream_applications(dump);
 
-        assert_eq!(names.get(&91).map(String::as_str), Some("Firefox"));
-        assert!(!names.contains_key(&92));
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.name.as_deref()),
+            Some("Firefox")
+        );
+        assert!(!applications.contains_key(&92));
     }
 
     #[test]
@@ -815,9 +980,20 @@ mod tests {
             }}}
         ]"#;
 
-        let names = parse_pipewire_stream_application_names(dump);
+        let applications = parse_pipewire_stream_applications(dump);
 
-        assert_eq!(names.get(&91).map(String::as_str), Some("Firefox"));
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.name.as_deref()),
+            Some("Firefox")
+        );
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.application_id.as_deref()),
+            Some("firefox")
+        );
     }
 
     #[test]
@@ -847,10 +1023,26 @@ mod tests {
             }}}
         ]"#;
 
-        let names = parse_pipewire_stream_application_names(dump);
+        let applications = parse_pipewire_stream_applications(dump);
 
-        assert_eq!(names.get(&91).map(String::as_str), Some("Firefox"));
-        assert_eq!(names.get(&92).map(String::as_str), Some("Firefox"));
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.name.as_deref()),
+            Some("Firefox")
+        );
+        assert_eq!(
+            applications
+                .get(&92)
+                .and_then(|application| application.name.as_deref()),
+            Some("Firefox")
+        );
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.application_id.as_deref()),
+            Some("firefox")
+        );
     }
 
     #[test]
@@ -864,16 +1056,27 @@ mod tests {
             }}}
         ]"#;
 
-        let names = parse_pipewire_stream_application_names(dump);
+        let applications = parse_pipewire_stream_applications(dump);
 
-        assert_eq!(names.get(&91).map(String::as_str), Some("Firefox"));
+        assert_eq!(
+            applications
+                .get(&91)
+                .and_then(|application| application.name.as_deref()),
+            Some("Firefox")
+        );
     }
 
     #[test]
     fn generic_wpctl_stream_fallback_is_not_shown_as_an_application() {
         assert_eq!(stream_display_name(91, "dock", &HashMap::new()), None);
 
-        let names = HashMap::from([(91, "Firefox".to_owned())]);
+        let names = HashMap::from([(
+            91,
+            PipeWireStreamApplication {
+                name: Some("Firefox".to_owned()),
+                application_id: Some("firefox".to_owned()),
+            },
+        )]);
         assert_eq!(
             stream_display_name(91, "dock", &names).as_deref(),
             Some("Firefox")
@@ -894,7 +1097,7 @@ mod tests {
 
     #[test]
     fn ignores_invalid_pipewire_dump_for_stream_names() {
-        assert!(parse_pipewire_stream_application_names("not json").is_empty());
+        assert!(parse_pipewire_stream_applications("not json").is_empty());
     }
 
     #[test]

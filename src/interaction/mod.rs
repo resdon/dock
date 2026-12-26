@@ -26,11 +26,7 @@ use crate::AppState;
 /// 4. Evaluate hard close timeouts for context menu and window list
 /// 5. Update fade animation targets
 /// 6. Handle dock auto-hide/show transitions
-pub fn update(
-    state: &mut AppState,
-    _scale_factor: f32,
-    _layout: (i32, i32, i32, i32),
-) -> bool {
+pub fn update(state: &mut AppState, _scale_factor: f32, _layout: (i32, i32, i32, i32)) -> bool {
     // PARAMETERS from config:
     // ----------
     let hard_timeout = Duration::from_millis(state.config.hard_timeout);
@@ -93,11 +89,13 @@ pub fn update(
                     let py = popup.position.1 as f64;
                     let pw = popup.width as f64;
                     let ph = popup.height as f64;
-                    if pointer_x >= px
-                        && pointer_x < px + pw
-                        && pointer_y >= py
-                        && pointer_y < py + ph
-                    {
+                    if crate::app::dock_layout::pointer_in_surface_rect(
+                        pointer_x as f32,
+                        pointer_y as f32,
+                        dock.width as f32,
+                        &state.config.anchor,
+                        (px as f32, py as f32, pw as f32, ph as f32),
+                    ) {
                         pointer_over_context_menu = true;
                     }
                 }
@@ -108,11 +106,13 @@ pub fn update(
                     let py = popup.position.1 as f64;
                     let pw = popup.width as f64;
                     let ph = popup.height as f64;
-                    if pointer_x >= px
-                        && pointer_x < px + pw
-                        && pointer_y >= py
-                        && pointer_y < py + ph
-                    {
+                    if crate::app::dock_layout::pointer_in_surface_rect(
+                        pointer_x as f32,
+                        pointer_y as f32,
+                        dock.width as f32,
+                        &state.config.anchor,
+                        (px as f32, py as f32, pw as f32, ph as f32),
+                    ) {
                         pointer_over_window_list = true;
                     }
                 }
@@ -130,9 +130,8 @@ pub fn update(
         .unwrap_or_default();
     let window_count = state.window_count_for_app(window_list_target);
 
-    let on_window_list = state.window_list_state.is_open
-        && window_count > 0
-        && pointer_over_window_list;
+    let on_window_list =
+        state.window_list_state.is_open && window_count > 0 && pointer_over_window_list;
 
     // Pointer on dock check
     let on_dock = pointer_inside_dock && !on_context_menu && !on_window_list;
@@ -172,10 +171,12 @@ pub fn update(
     // **FIX (v1.5.5)**: Border-based closing for window list popup.
     // Track entry using geometry-based detection so all borders work, not just
     // the bottom border (which is the only one sending Wayland Enter events).
-    if state.window_list_state.is_open && pointer_over_window_list
-        && state.window_list_state.entry_count == 0 {
-            state.window_list_state.entry_count = 1;
-        }
+    if state.window_list_state.is_open
+        && pointer_over_window_list
+        && state.window_list_state.entry_count == 0
+    {
+        state.window_list_state.entry_count = 1;
+    }
     // When the cursor leaves the popup area, close it — but only after the
     // cursor has entered at least once. The first entry keeps it open;
     // when the cursor leaves (entry_count >= 1), the popup closes immediately.
@@ -184,15 +185,17 @@ pub fn update(
         && state.window_list_state.entry_count >= 1;
 
     // Context menu timers rules
-    if state.menu_state.is_open
-        && (no_motion_timed_out || dock_timed_out || context_menu_timed_out)
+    if state.menu_state.is_open && (no_motion_timed_out || dock_timed_out || context_menu_timed_out)
     {
         layer_changed |= state.request_context_menu_close();
     }
 
     // Window list close rules: border-based close OR hard timeouts
     if state.window_list_state.is_open
-        && (window_list_border_close || no_motion_timed_out || dock_timed_out || window_list_timed_out)
+        && (window_list_border_close
+            || no_motion_timed_out
+            || dock_timed_out
+            || window_list_timed_out)
     {
         layer_changed |= state.request_window_list_close();
         // **FIX (v1.5.5)**: Reset entry count when closing so the next
@@ -238,7 +241,10 @@ pub fn update(
     // Window List Fade Target Update
     if state.window_list_state.is_open {
         // **FIX (v1.5.5)**: Border-based close is a hard close condition.
-        let hard_close = no_motion_timed_out || dock_timed_out || window_list_timed_out || window_list_border_close;
+        let hard_close = no_motion_timed_out
+            || dock_timed_out
+            || window_list_timed_out
+            || window_list_border_close;
         let close_requested = state.docks.iter().any(|dock| {
             dock.window_list_fade.target_alpha <= dock.window_list_fade.min_alpha + f32::EPSILON
         });
@@ -275,8 +281,7 @@ pub fn update(
     // list popup, regardless of whether cursor_moved was set by a Wayland event.
     let pointer_moved = state.interaction.pointer_position.x
         != state.interaction.last_pointer_position.x
-        || state.interaction.pointer_position.y
-        != state.interaction.last_pointer_position.y;
+        || state.interaction.pointer_position.y != state.interaction.last_pointer_position.y;
     if pointer_moved {
         state.interaction.last_pointer_position = state.interaction.pointer_position;
         if on_window_list {
@@ -292,7 +297,15 @@ pub fn update(
     // --- AUTO-HIDE STATE ENGINE ---
     // When auto-hide is disabled in config, keep the dock fully visible and
     // clickable at all times — skip the fade animation and input region shrink.
-    if auto_hide_enabled {
+    if state.dock_manually_hidden {
+        state.hide_state.hide_timer = None;
+        if state.hide_state.current_alpha != 0.0 || state.hide_state.target_alpha != 0.0 {
+            state.hide_state.current_alpha = 0.0;
+            state.hide_state.target_alpha = 0.0;
+            state.hide_state.mode = crate::graphics::hide::Mode::Hidden;
+            layer_changed = true;
+        }
+    } else if auto_hide_enabled {
         let pointer_near_edge = state.interaction.is_pointer_near;
         let auto_hide_timed_out = elapsed.no_motion >= dock_time_out;
 

@@ -75,15 +75,15 @@ pub fn handle_drag_release(
             }
         }
         if layer_changed {
-            if let Err(err) = crate::cache::persistence::save_pinned_apps(&state.pinned_apps) {
-                eprintln!("failed to save pinned apps: {err}");
+            if let Err(err) = state.persist_pin_document() {
+                tracing::warn!(%err, "Failed to save reordered pins");
             }
             state.invalidate_dock_app_cache();
         }
     } else if let Some(old_idx) = state.pinned_apps.iter().position(|x| x == dragged_id) {
         state.pinned_apps.remove(old_idx);
-        if let Err(err) = crate::cache::persistence::save_pinned_apps(&state.pinned_apps) {
-            eprintln!("failed to save pinned apps: {err}");
+        if let Err(err) = state.persist_pin_document() {
+            tracing::warn!(%err, "Failed to save unpinned application");
         }
         state.invalidate_dock_app_cache();
         layer_changed = true;

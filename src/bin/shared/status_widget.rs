@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use library::app::audio::spawn_audio_monitor;
+use library::app::audio::spawn_audio_monitor_with_notify_fd;
 use library::app::bluetooth::spawn_bluetooth_monitor;
 use library::app::network::{spawn_network_monitor, NetworkSnapshot};
 use library::geometry::Point;
@@ -71,13 +71,17 @@ const AUDIO_OUTPUT_HEADPHONES_ICON: &str = "audio-widget:output-headphones";
 const AUDIO_INPUT_MICROPHONE_ICON: &str = "audio-widget:input-microphone";
 const AUDIO_APPLICATION_STREAM_ICON: &str = "audio-widget:application-stream";
 const AUDIO_APPLICATION_STREAM_ICON_PREFIX: &str = "audio-widget:application-stream:";
+const AUDIO_MUTED_SPEAKER_ICON: &str = "audio-widget:muted-speaker";
+const AUDIO_MUTED_MICROPHONE_ICON: &str = "audio-widget:muted-microphone";
 const AUDIO_WIDGET_ICON_SIZE: u32 = 32;
 const AUDIO_ICON_DISPLAY_SIZE: f64 = 20.0;
-const AUDIO_WIDGET_ICON_ASSETS: [(&str, &str); 4] = [
+const AUDIO_WIDGET_ICON_ASSETS: [(&str, &str); 6] = [
     (AUDIO_OUTPUT_SPEAKERS_ICON, "audio-speaker-left-side.svg"),
     (AUDIO_OUTPUT_HEADPHONES_ICON, "audio-headphones.svg"),
     (AUDIO_INPUT_MICROPHONE_ICON, "audio-input-microphone.svg"),
     (AUDIO_APPLICATION_STREAM_ICON, "audio-card.svg"),
+    (AUDIO_MUTED_SPEAKER_ICON, "audio-speaker-muted.svg"),
+    (AUDIO_MUTED_MICROPHONE_ICON, "audio-microphone-muted.svg"),
 ];
 const EVENT_POLL_TIMEOUT_MS: i32 = 250;
 const MEDIA_POLL_TIMEOUT_MS: i32 = 1000;
@@ -446,6 +450,7 @@ pub(super) enum StatusWidgetKind {
     Keyboard,
     AudioMixer,
     Bluetooth,
+    Settings,
 }
 
 impl StatusWidgetKind {
@@ -455,6 +460,7 @@ impl StatusWidgetKind {
             Self::Keyboard => "keyboard-widget",
             Self::AudioMixer => "audio-widget",
             Self::Bluetooth => "bluetooth-widget",
+            Self::Settings => "settings-widget",
         }
     }
 
@@ -464,6 +470,7 @@ impl StatusWidgetKind {
             Self::Keyboard => (KEYBOARD_PANEL_WIDTH, KEYBOARD_PANEL_HEIGHT),
             Self::AudioMixer => (AUDIO_PANEL_WIDTH, AUDIO_PANEL_HEIGHT),
             Self::Bluetooth => (BLUETOOTH_PANEL_WIDTH, BLUETOOTH_PANEL_HEIGHT),
+            Self::Settings => (420, 420),
         };
         let configured_size = matches!(self, Self::Network);
         let width = if configured_size {
@@ -485,19 +492,27 @@ impl StatusWidgetKind {
             Self::Keyboard => "keyboard-widget",
             Self::AudioMixer => "audio-widget",
             Self::Bluetooth => "bluetooth-widget",
+            Self::Settings => "settings-widget",
         }
     }
 
     fn poll_timeout_ms(&self) -> i32 {
         match self {
             Self::AudioMixer | Self::Bluetooth => MEDIA_POLL_TIMEOUT_MS,
-            Self::Network | Self::Keyboard => -1,
+            Self::Network | Self::Keyboard | Self::Settings => -1,
         }
     }
 }
 
 pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
     let settings = load_widget_settings(kind.config_name());
+    let event_fd = Arc::new(create_eventfd()?);
+    let (audio_tx, audio_rx) = mpsc::channel();
+    let (audio_action_tx, audio_action_rx) = mpsc::channel();
+    if matches!(kind, StatusWidgetKind::AudioMixer) {
+        spawn_audio_monitor_with_notify_fd(audio_tx, audio_action_rx, Arc::clone(&event_fd));
+    }
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -505,16 +520,14 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
     let renderer = runtime
         .block_on(wgpu_api::Renderer::new())
         .map_err(|error| anyhow::anyhow!("initializing GPU renderer: {error}"))?;
+    library::services::resource_monitor::start_resource_monitor();
 
     let connection = Connection::connect_to_env().context("connecting to the Wayland display")?;
     let (globals, mut event_queue) = registry_queue_init::<StatusWidget>(&connection)
         .context("initializing the Wayland registry")?;
     let qh = event_queue.handle();
-    let event_fd = Arc::new(create_eventfd()?);
     let (network_tx, network_rx) = mpsc::sync_channel(1);
     let (keyboard_tx, keyboard_rx) = mpsc::sync_channel(1);
-    let (audio_tx, audio_rx) = mpsc::channel();
-    let (audio_action_tx, audio_action_rx) = mpsc::channel();
     let (bluetooth_tx, bluetooth_rx) = mpsc::channel();
     let (bluetooth_action_tx, bluetooth_action_rx) = tokio::sync::mpsc::unbounded_channel();
     let _network_monitor = match kind {
@@ -527,7 +540,9 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
             .context("starting the network monitor")?,
         ),
         StatusWidgetKind::Keyboard => None,
-        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth => None,
+        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth | StatusWidgetKind::Settings => {
+            None
+        }
     };
     let _keyboard_monitor = match kind {
         StatusWidgetKind::Network => None,
@@ -544,11 +559,10 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
                 .unwrap_or_else(|| vec!["-n".to_owned()]),
             std::env::var("DOCK_KEYBOARD_PARENT_UPDATES").as_deref() == Ok("1"),
         )?),
-        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth => None,
+        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth | StatusWidgetKind::Settings => {
+            None
+        }
     };
-    if matches!(kind, StatusWidgetKind::AudioMixer) {
-        spawn_audio_monitor(audio_tx, audio_action_rx);
-    }
     if matches!(kind, StatusWidgetKind::Bluetooth) {
         spawn_bluetooth_monitor(bluetooth_tx, bluetooth_action_rx);
     }
@@ -613,6 +627,7 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
             StatusWidgetKind::Keyboard => drain_keyboard_updates(&keyboard_rx, &mut widget),
             StatusWidgetKind::AudioMixer => drain_audio_updates(&audio_rx, &mut widget),
             StatusWidgetKind::Bluetooth => drain_bluetooth_updates(&bluetooth_rx, &mut widget),
+            StatusWidgetKind::Settings => {}
         }
         if widget.closed {
             break;
@@ -687,6 +702,8 @@ struct StatusWidget {
     textures: HashMap<String, wgpu_api::TextureId>,
     kind: StatusWidgetKind,
     settings: WidgetSettings,
+    dock_config: Option<library::config::DockConfig>,
+    settings_message: Option<String>,
     font_family: Option<&'static str>,
     network_snapshot: NetworkSnapshot,
     keyboard_layouts: Vec<String>,
@@ -703,6 +720,7 @@ struct StatusWidget {
     output_id: Option<ObjectId>,
     configured: bool,
     redraw_pending: bool,
+    audio_snapshot_ready: bool,
     closed: bool,
 }
 
@@ -778,6 +796,7 @@ impl StatusWidget {
                 | StatusWidgetKind::Keyboard
                 | StatusWidgetKind::AudioMixer
                 | StatusWidgetKind::Bluetooth
+                | StatusWidgetKind::Settings
         ) {
             register_widget_font(&mut renderer)
         } else {
@@ -795,6 +814,9 @@ impl StatusWidget {
             textures,
             kind,
             settings,
+            dock_config: matches!(kind, StatusWidgetKind::Settings)
+                .then(library::config::DockConfig::load),
+            settings_message: None,
             font_family,
             network_snapshot: NetworkSnapshot::default(),
             keyboard_layouts: if matches!(kind, StatusWidgetKind::Keyboard) {
@@ -821,6 +843,7 @@ impl StatusWidget {
             output_id: None,
             configured: false,
             redraw_pending: true,
+            audio_snapshot_ready: false,
             closed: false,
         })
     }
@@ -922,7 +945,10 @@ impl StatusWidget {
     }
 
     fn render_if_needed(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
-        if !self.configured || !self.redraw_pending || self.in_flight.len() >= MAX_IN_FLIGHT_BUFFERS
+        if !self.configured
+            || !self.redraw_pending
+            || self.in_flight.len() >= MAX_IN_FLIGHT_BUFFERS
+            || is_waiting_for_audio_snapshot(self.kind, self.audio_snapshot_ready)
         {
             return Ok(());
         }
@@ -945,6 +971,12 @@ impl StatusWidget {
             StatusWidgetKind::Bluetooth => {
                 bluetooth_window_with_settings(&self.bluetooth_snapshot, &self.settings)
             }
+            StatusWidgetKind::Settings => settings_window(
+                self.dock_config
+                    .as_ref()
+                    .expect("Settings widget loads Dock configuration"),
+                self.settings_message.as_deref(),
+            ),
         };
         if let Some(close_button) = window
             .sections
@@ -975,6 +1007,8 @@ impl StatusWidget {
             apply_audio_colors(&mut commands);
         } else if matches!(self.kind, StatusWidgetKind::Bluetooth) {
             apply_bluetooth_colors(&mut commands);
+        } else if matches!(self.kind, StatusWidgetKind::Settings) {
+            apply_settings_colors(&mut commands);
         }
         let dimensions = self.kind.dimensions(&self.settings);
         let width = dimensions.width as u32;
@@ -1026,7 +1060,7 @@ impl StatusWidget {
                 self.audio_dragging = (20.0..=290.0).contains(&x)
                     && audio_slider_target_at(&self.audio_snapshot, y).is_some();
                 if let Some(action) = audio_action_at(&self.audio_snapshot, x, y) {
-                    let _ = self.audio_action_tx.send(action);
+                    self.submit_audio_action(action);
                 }
             }
             StatusWidgetKind::Bluetooth => {
@@ -1034,8 +1068,75 @@ impl StatusWidget {
                     let _ = self.bluetooth_action_tx.send(action);
                 }
             }
+            StatusWidgetKind::Settings => {
+                if let Some(action) = settings_action_at(x, y) {
+                    self.apply_settings_action(action);
+                }
+            }
             StatusWidgetKind::Network => {}
         }
+    }
+
+    fn apply_settings_action(&mut self, action: SettingsAction) {
+        if action == SettingsAction::Apply {
+            self.apply_settings();
+            return;
+        }
+
+        let Some(config) = self.dock_config.as_mut() else {
+            return;
+        };
+        match action {
+            SettingsAction::SetAnchor(anchor) => config.anchor = anchor,
+            SettingsAction::ToggleAutoHide => config.auto_hide_enabled = !config.auto_hide_enabled,
+            SettingsAction::ToggleDateTime => {
+                config.date_time_block_enabled = !config.date_time_block_enabled
+            }
+            SettingsAction::ToggleStatusIcons => {
+                config.dashed_block_enabled = !config.dashed_block_enabled
+            }
+            SettingsAction::DecreaseIconSize => {
+                config.icon_size = config.icon_size.saturating_sub(4).clamp(32, 96)
+            }
+            SettingsAction::IncreaseIconSize => {
+                config.icon_size = config.icon_size.saturating_add(4).clamp(32, 96)
+            }
+            SettingsAction::Apply => unreachable!("Apply is handled before config edits"),
+        }
+        self.settings_message = None;
+        self.redraw_pending = true;
+    }
+
+    fn apply_settings(&mut self) {
+        let config = self
+            .dock_config
+            .as_ref()
+            .expect("Settings widget loads Dock configuration");
+        match config.save_checked() {
+            Err(error) => {
+                tracing::error!(%error, "Failed to save Dock settings");
+                self.settings_message = Some(format!("Could not save settings: {error}"));
+            }
+            Ok(()) => {
+                let control_path = std::env::var_os("DOCK_CONTROL_SOCKET").map(PathBuf::from);
+                if let Some(path) = control_path {
+                    match library::dock_control::request_reconfigure(&path) {
+                        Ok(()) => {
+                            self.settings_message = Some("Saved; restarting Dock".to_owned());
+                            self.closed = true;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Saved Dock settings but reconfigure request failed");
+                            self.settings_message =
+                                Some("Saved, but restart Dock to apply".to_owned());
+                        }
+                    }
+                } else {
+                    self.settings_message = Some("Saved, but restart Dock to apply".to_owned());
+                }
+            }
+        }
+        self.redraw_pending = true;
     }
 
     fn close_button_at(&self, x: f64, y: f64) -> bool {
@@ -1098,12 +1199,129 @@ impl StatusWidget {
         }
     }
 
-    fn handle_pointer_motion(&self, x: f64, y: f64) {
+    fn handle_pointer_motion(&mut self, x: f64, y: f64) {
         if self.audio_dragging {
             if let Some(action) = audio_slider_action(&self.audio_snapshot, x, y) {
-                let _ = self.audio_action_tx.send(action);
+                if self.audio_action_tx.send(action.clone()).is_ok()
+                    && apply_audio_action_to_snapshot(&mut self.audio_snapshot, &action)
+                {
+                    self.redraw_pending = true;
+                }
             }
         }
+    }
+
+    fn submit_audio_action(&mut self, action: AudioAction) {
+        if self.audio_action_tx.send(action.clone()).is_ok()
+            && apply_audio_action_to_snapshot(&mut self.audio_snapshot, &action)
+        {
+            self.redraw_pending = true;
+        }
+    }
+}
+
+fn apply_audio_action_to_snapshot(snapshot: &mut AudioSnapshot, action: &AudioAction) -> bool {
+    match action {
+        AudioAction::SetOutputVolume { node_id, volume }
+            if snapshot.default_output == Some(*node_id) =>
+        {
+            let volume = volume.clamp(0.0, MAX_OUTPUT_VOLUME);
+            let changed = snapshot.output_volume != volume
+                || snapshot
+                    .outputs
+                    .iter()
+                    .any(|device| device.id == *node_id && device.volume != volume);
+            snapshot.output_volume = volume;
+            if let Some(device) = snapshot
+                .outputs
+                .iter_mut()
+                .find(|device| device.id == *node_id)
+            {
+                device.volume = volume;
+            }
+            changed
+        }
+        AudioAction::SetInputVolume { node_id, volume }
+            if snapshot.default_input == Some(*node_id) =>
+        {
+            let volume = volume.clamp(0.0, 1.0);
+            let changed = snapshot.input_volume != volume
+                || snapshot
+                    .inputs
+                    .iter()
+                    .any(|device| device.id == *node_id && device.volume != volume);
+            snapshot.input_volume = volume;
+            if let Some(device) = snapshot
+                .inputs
+                .iter_mut()
+                .find(|device| device.id == *node_id)
+            {
+                device.volume = volume;
+            }
+            changed
+        }
+        AudioAction::SetStreamVolume { node_id, volume } => {
+            let Some(stream) = snapshot
+                .streams
+                .iter_mut()
+                .find(|stream| stream.id == *node_id)
+            else {
+                return false;
+            };
+            let volume = volume.clamp(0.0, MAX_STREAM_VOLUME);
+            let changed = stream.volume != volume;
+            stream.volume = volume;
+            changed
+        }
+        AudioAction::SetOutputMute { node_id, muted }
+            if snapshot.default_output == Some(*node_id) =>
+        {
+            let changed = snapshot.output_muted != *muted
+                || snapshot
+                    .outputs
+                    .iter()
+                    .any(|device| device.id == *node_id && device.muted != *muted);
+            snapshot.output_muted = *muted;
+            if let Some(device) = snapshot
+                .outputs
+                .iter_mut()
+                .find(|device| device.id == *node_id)
+            {
+                device.muted = *muted;
+            }
+            changed
+        }
+        AudioAction::SetInputMute { node_id, muted }
+            if snapshot.default_input == Some(*node_id) =>
+        {
+            let changed = snapshot.input_muted != *muted
+                || snapshot
+                    .inputs
+                    .iter()
+                    .any(|device| device.id == *node_id && device.muted != *muted);
+            snapshot.input_muted = *muted;
+            if let Some(device) = snapshot
+                .inputs
+                .iter_mut()
+                .find(|device| device.id == *node_id)
+            {
+                device.muted = *muted;
+            }
+            changed
+        }
+        AudioAction::SetStreamMute { node_id, muted } => {
+            let Some(stream) = snapshot
+                .streams
+                .iter_mut()
+                .find(|stream| stream.id == *node_id)
+            else {
+                return false;
+            };
+            let changed = stream.muted != *muted;
+            stream.muted = *muted;
+            changed
+        }
+        _ => false,
     }
 }
 
@@ -1148,11 +1366,17 @@ fn drain_audio_updates(receiver: &Receiver<AudioSnapshot>, widget: &mut StatusWi
         }
     }
     if let Some(snapshot) = latest {
-        if widget.audio_snapshot != snapshot {
+        let first_snapshot = !widget.audio_snapshot_ready;
+        widget.audio_snapshot_ready = true;
+        if first_snapshot || widget.audio_snapshot != snapshot {
             widget.audio_snapshot = snapshot;
             widget.redraw_pending = true;
         }
     }
+}
+
+fn is_waiting_for_audio_snapshot(kind: StatusWidgetKind, audio_snapshot_ready: bool) -> bool {
+    matches!(kind, StatusWidgetKind::AudioMixer) && !audio_snapshot_ready
 }
 
 fn drain_bluetooth_updates(receiver: &Receiver<BluetoothSnapshot>, widget: &mut StatusWidget) {
@@ -1505,6 +1729,22 @@ fn append_audio_icon(
     )));
 }
 
+fn append_audio_mute_icon(
+    section: &mut WindowSection<WindowElement<String>>,
+    id: &str,
+    alt_text: &str,
+    y: f64,
+    texture_key: &str,
+) {
+    section.elements.push(WindowElement::Image(Image::new(
+        id,
+        alt_text,
+        Point::new(320.0, y),
+        WindowDimensions::new(26.0, 26.0),
+        texture_key,
+    )));
+}
+
 #[cfg(test)]
 fn audio_window(snapshot: &AudioSnapshot) -> GuiWindow {
     audio_window_with_settings(snapshot, &WidgetSettings::default())
@@ -1622,31 +1862,35 @@ fn audio_window_with_settings(snapshot: &AudioSnapshot, settings: &WidgetSetting
         270.0,
         18.0,
     );
-    append_control_button(
+    append_audio_mute_icon(
         &mut section,
         "audio-output-mute",
         if snapshot.output_muted {
-            "Unmute"
+            "Unmute output"
         } else {
-            "Mute"
+            "Mute output"
         },
-        302.0,
         82.0,
-        60.0,
-        27.0,
+        if snapshot.output_muted {
+            AUDIO_MUTED_SPEAKER_ICON
+        } else {
+            audio_output_icon_texture_key(snapshot)
+        },
     );
-    append_control_button(
+    append_audio_mute_icon(
         &mut section,
         "audio-input-mute",
         if snapshot.input_muted {
-            "Unmute"
+            "Unmute input"
         } else {
-            "Mute"
+            "Mute input"
         },
-        302.0,
         142.0,
-        60.0,
-        27.0,
+        if snapshot.input_muted {
+            AUDIO_MUTED_MICROPHONE_ICON
+        } else {
+            AUDIO_INPUT_MICROPHONE_ICON
+        },
     );
 
     if snapshot.streams.is_empty() {
@@ -1705,14 +1949,20 @@ fn audio_window_with_settings(snapshot: &AudioSnapshot, settings: &WidgetSetting
                 normalized_volume,
                 y + 22.0,
             );
-            append_control_button(
+            append_audio_mute_icon(
                 &mut section,
                 &format!("audio-stream-mute-{index}"),
-                if stream.muted { "Unmute" } else { "Mute" },
-                302.0,
+                if stream.muted {
+                    "Unmute application stream"
+                } else {
+                    "Mute application stream"
+                },
                 y + 3.0,
-                60.0,
-                25.0,
+                if stream.muted {
+                    AUDIO_MUTED_SPEAKER_ICON
+                } else {
+                    AUDIO_OUTPUT_SPEAKERS_ICON
+                },
             );
         }
     }
@@ -2044,6 +2294,207 @@ fn append_label_at(
         12.0
     };
     section.elements.push(WindowElement::Label(label));
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum SettingsAction {
+    SetAnchor(library::config::DockAnchor),
+    ToggleAutoHide,
+    ToggleDateTime,
+    ToggleStatusIcons,
+    DecreaseIconSize,
+    IncreaseIconSize,
+    Apply,
+}
+
+fn settings_action_at(x: f64, y: f64) -> Option<SettingsAction> {
+    if (66.0..=102.0).contains(&y) {
+        return match x {
+            20.0..=110.0 => Some(SettingsAction::SetAnchor(
+                library::config::DockAnchor::Bottom,
+            )),
+            116.0..=206.0 => Some(SettingsAction::SetAnchor(library::config::DockAnchor::Top)),
+            212.0..=302.0 => Some(SettingsAction::SetAnchor(library::config::DockAnchor::Left)),
+            308.0..=398.0 => Some(SettingsAction::SetAnchor(
+                library::config::DockAnchor::Right,
+            )),
+            _ => None,
+        };
+    }
+    if (120.0..=156.0).contains(&y) && (20.0..=400.0).contains(&x) {
+        return Some(SettingsAction::ToggleAutoHide);
+    }
+    if (168.0..=204.0).contains(&y) && (20.0..=400.0).contains(&x) {
+        return Some(SettingsAction::ToggleDateTime);
+    }
+    if (216.0..=252.0).contains(&y) && (20.0..=400.0).contains(&x) {
+        return Some(SettingsAction::ToggleStatusIcons);
+    }
+    if (272.0..=320.0).contains(&y) {
+        return match x {
+            300.0..=346.0 => Some(SettingsAction::DecreaseIconSize),
+            352.0..=398.0 => Some(SettingsAction::IncreaseIconSize),
+            _ => None,
+        };
+    }
+    if (348.0..=392.0).contains(&y) && (140.0..=280.0).contains(&x) {
+        return Some(SettingsAction::Apply);
+    }
+    None
+}
+
+fn settings_window(config: &library::config::DockConfig, message: Option<&str>) -> GuiWindow {
+    use library::config::DockAnchor;
+
+    let dimensions = WindowDimensions::new(420.0, 420.0);
+    let mut window =
+        GuiWindow::new(Point::new(0.0, 0.0), dimensions).with_corner_radius(PANEL_CORNER_RADIUS);
+    window.id = Some("settings-widget".to_owned());
+    window.texture = Some(library::gui::CustomTexture::new(PANEL_BACKGROUND_TEXTURE));
+    let mut section = WindowSection::new("settings-content", Point::new(0.0, 0.0), dimensions);
+    section.border_style = WindowBorderStyle::None;
+
+    append_label_at(
+        &mut section,
+        "settings-title",
+        "Settings",
+        20.0,
+        10.0,
+        280.0,
+        32.0,
+    );
+    append_label_at(
+        &mut section,
+        "settings-anchor-title",
+        "Dock position",
+        20.0,
+        42.0,
+        260.0,
+        24.0,
+    );
+    for (anchor, id, x, name) in [
+        (DockAnchor::Bottom, "settings-anchor-bottom", 20.0, "Bottom"),
+        (DockAnchor::Top, "settings-anchor-top", 116.0, "Top"),
+        (DockAnchor::Left, "settings-anchor-left", 212.0, "Left"),
+        (DockAnchor::Right, "settings-anchor-right", 308.0, "Right"),
+    ] {
+        let label = if config.anchor == anchor {
+            format!("✓ {name}")
+        } else {
+            name.to_owned()
+        };
+        append_control_button(&mut section, id, &label, x, 68.0, 90.0, 34.0);
+    }
+    append_control_button(
+        &mut section,
+        "settings-auto-hide",
+        &format!("Auto-hide · {}", on_off(config.auto_hide_enabled)),
+        20.0,
+        120.0,
+        380.0,
+        36.0,
+    );
+    append_control_button(
+        &mut section,
+        "settings-date-time",
+        &format!("Date and time · {}", on_off(config.date_time_block_enabled)),
+        20.0,
+        168.0,
+        380.0,
+        36.0,
+    );
+    append_control_button(
+        &mut section,
+        "settings-status-icons",
+        &format!("Status icons · {}", on_off(config.dashed_block_enabled)),
+        20.0,
+        216.0,
+        380.0,
+        36.0,
+    );
+    append_label_at(
+        &mut section,
+        "settings-icon-size",
+        format!("Dock icon size · {} px", config.icon_size),
+        20.0,
+        278.0,
+        270.0,
+        36.0,
+    );
+    append_control_button(
+        &mut section,
+        "settings-icon-smaller",
+        "−",
+        300.0,
+        278.0,
+        46.0,
+        36.0,
+    );
+    append_control_button(
+        &mut section,
+        "settings-icon-larger",
+        "+",
+        354.0,
+        278.0,
+        46.0,
+        36.0,
+    );
+    append_control_button(
+        &mut section,
+        "settings-apply",
+        "Apply",
+        140.0,
+        348.0,
+        140.0,
+        42.0,
+    );
+    if let Some(message) = message {
+        append_label_at(
+            &mut section,
+            "settings-message",
+            message,
+            20.0,
+            392.0,
+            380.0,
+            20.0,
+        );
+    }
+    append_status_close_button(&mut section, 420.0);
+    window.sections.push(section);
+    window
+}
+
+fn on_off(enabled: bool) -> &'static str {
+    if enabled {
+        "On"
+    } else {
+        "Off"
+    }
+}
+
+fn apply_settings_colors(commands: &mut [wgpu_api::DrawCommand]) {
+    for command in commands {
+        let (content, color) = match command {
+            wgpu_api::DrawCommand::Text { content, color, .. }
+            | wgpu_api::DrawCommand::TextWithFont { content, color, .. } => (content, color),
+            _ => continue,
+        };
+        let replacement = match content.as_str() {
+            "Settings" | "Dock position" => Some(wgpu_api::Color::rgba(0.45, 0.75, 1.0, 1.0)),
+            "Apply" | "Saved; restarting Dock" => {
+                Some(wgpu_api::Color::rgba(0.30, 0.85, 0.48, 1.0))
+            }
+            text if text.starts_with("✓ ") => Some(wgpu_api::Color::rgba(0.30, 0.85, 0.48, 1.0)),
+            text if text.starts_with("Could not save") || text.starts_with("Saved, but") => {
+                Some(wgpu_api::Color::rgba(1.0, 0.37, 0.37, 1.0))
+            }
+            text if text.ends_with("On") => Some(wgpu_api::Color::rgba(0.30, 0.85, 0.48, 1.0)),
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            *color = replacement;
+        }
+    }
 }
 
 fn audio_slider_target_at(snapshot: &AudioSnapshot, y: f64) -> Option<AudioSliderTarget> {
@@ -2821,14 +3272,17 @@ smithay_client_toolkit::delegate_dmabuf!(StatusWidget);
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_audio_colors, apply_bluetooth_colors, apply_keyboard_colors, apply_named_font,
-        apply_network_colors, audio_action_at, audio_output_icon_texture_key, audio_slider_action,
-        audio_widget_icon_path, audio_window, bluetooth_action_at, bluetooth_window,
-        format_ping_latency, format_rate, keyboard_flag_asset_code, keyboard_flag_asset_for_layout,
+        apply_audio_action_to_snapshot, apply_audio_colors, apply_bluetooth_colors,
+        apply_keyboard_colors, apply_named_font, apply_network_colors, audio_action_at,
+        audio_output_icon_texture_key, audio_slider_action, audio_widget_icon_path, audio_window,
+        bluetooth_action_at, bluetooth_window, format_ping_latency, format_rate,
+        is_waiting_for_audio_snapshot, keyboard_flag_asset_code, keyboard_flag_asset_for_layout,
         keyboard_flag_index_at, keyboard_flag_svg_path, keyboard_group_toggle_keys,
         keyboard_group_toggle_steps, keyboard_window, network_window, normalize_layout_label,
-        parse_keyboard_layout_list, rasterize_audio_widget_icon, status_close_button_at,
-        widget_font_data, ydotool_keyboard_toggle_args, StatusWidgetKind, WidgetSettings,
+        parse_keyboard_layout_list, rasterize_audio_widget_icon, settings_action_at,
+        settings_window, status_close_button_at, widget_font_data, ydotool_keyboard_toggle_args,
+        SettingsAction, StatusWidgetKind, WidgetSettings, AUDIO_INPUT_MICROPHONE_ICON,
+        AUDIO_MUTED_MICROPHONE_ICON, AUDIO_MUTED_SPEAKER_ICON, AUDIO_OUTPUT_SPEAKERS_ICON,
         AUDIO_WIDGET_ICON_ASSETS, AUDIO_WIDGET_ICON_SIZE, MAX_OUTPUT_VOLUME,
         STATUS_CLOSE_BUTTON_ID, WIDGET_FONT_FAMILY,
     };
@@ -2838,6 +3292,90 @@ mod tests {
         AudioAction, AudioDevice, AudioSnapshot, AudioStream, BluetoothAction, BluetoothDevice,
         BluetoothSnapshot,
     };
+
+    #[test]
+    fn settings_controls_have_distinct_actions_and_panel_rows() {
+        use library::config::{DockAnchor, DockConfig};
+
+        let config = DockConfig::default();
+        let window = settings_window(&config, Some("Saved, but restart Dock to apply"));
+        assert_eq!(window.dimensions.width, 420.0);
+        assert_eq!(window.dimensions.height, 420.0);
+        let elements = &window.sections[0].elements;
+        for id in [
+            "settings-title",
+            "settings-anchor-title",
+            "settings-auto-hide",
+            "settings-date-time",
+            "settings-status-icons",
+            "settings-icon-size",
+            "settings-icon-smaller",
+            "settings-icon-larger",
+            "settings-apply",
+            "settings-message",
+            STATUS_CLOSE_BUTTON_ID,
+        ] {
+            assert!(
+                elements.iter().any(|element| match element {
+                    WindowElement::Label(label) => label.id == id,
+                    WindowElement::Button(button) => button.id == id,
+                    WindowElement::Image(image) => image.id == id,
+                    _ => false,
+                }),
+                "missing Settings control {id}"
+            );
+        }
+
+        assert_eq!(
+            settings_action_at(40.0, 80.0),
+            Some(SettingsAction::SetAnchor(DockAnchor::Bottom))
+        );
+        assert_eq!(
+            settings_action_at(150.0, 80.0),
+            Some(SettingsAction::SetAnchor(DockAnchor::Top))
+        );
+        assert_eq!(
+            settings_action_at(60.0, 130.0),
+            Some(SettingsAction::ToggleAutoHide)
+        );
+        assert_eq!(
+            settings_action_at(60.0, 180.0),
+            Some(SettingsAction::ToggleDateTime)
+        );
+        assert_eq!(
+            settings_action_at(60.0, 230.0),
+            Some(SettingsAction::ToggleStatusIcons)
+        );
+        assert_eq!(
+            settings_action_at(320.0, 290.0),
+            Some(SettingsAction::DecreaseIconSize)
+        );
+        assert_eq!(
+            settings_action_at(370.0, 290.0),
+            Some(SettingsAction::IncreaseIconSize)
+        );
+        assert_eq!(
+            settings_action_at(210.0, 360.0),
+            Some(SettingsAction::Apply)
+        );
+        assert_eq!(settings_action_at(10.0, 360.0), None);
+    }
+
+    #[test]
+    fn audio_widget_waits_for_its_first_snapshot_before_rendering() {
+        assert!(is_waiting_for_audio_snapshot(
+            StatusWidgetKind::AudioMixer,
+            false
+        ));
+        assert!(!is_waiting_for_audio_snapshot(
+            StatusWidgetKind::AudioMixer,
+            true
+        ));
+        assert!(!is_waiting_for_audio_snapshot(
+            StatusWidgetKind::Bluetooth,
+            false
+        ));
+    }
 
     #[test]
     fn status_widgets_use_bundled_final_draft_font() {
@@ -3061,6 +3599,7 @@ mod tests {
             streams: vec![AudioStream {
                 id: 99,
                 name: "Browser".to_owned(),
+                application_id: None,
                 volume: 0.75,
                 muted: false,
             }],
@@ -3215,6 +3754,10 @@ mod tests {
             (
                 StatusWidgetKind::Bluetooth,
                 bluetooth_window(&BluetoothSnapshot::default()),
+            ),
+            (
+                StatusWidgetKind::Settings,
+                settings_window(&library::config::DockConfig::default(), None),
             ),
         ];
 
@@ -3447,11 +3990,60 @@ mod tests {
     }
 
     #[test]
+    fn audio_mute_icons_reflect_output_input_and_stream_mute_states() {
+        let mut snapshot = sample_audio();
+        let icon_keys = |snapshot: &AudioSnapshot| {
+            let window = audio_window(snapshot);
+            window.sections[0]
+                .elements
+                .iter()
+                .filter_map(|element| match element {
+                    WindowElement::Image(image)
+                        if matches!(
+                            image.id.as_str(),
+                            "audio-output-mute" | "audio-input-mute" | "audio-stream-mute-0"
+                        ) =>
+                    {
+                        Some((image.id.clone(), image.texture.as_ref()?.key.clone()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let unmuted_keys = icon_keys(&snapshot);
+        assert!(unmuted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-output-mute" && key == AUDIO_OUTPUT_SPEAKERS_ICON }));
+        assert!(unmuted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-input-mute" && key == AUDIO_INPUT_MICROPHONE_ICON }));
+        assert!(unmuted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-stream-mute-0" && key == AUDIO_OUTPUT_SPEAKERS_ICON }));
+
+        snapshot.output_muted = true;
+        snapshot.input_muted = true;
+        snapshot.streams[0].muted = true;
+        let muted_keys = icon_keys(&snapshot);
+        assert!(muted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-output-mute" && key == AUDIO_MUTED_SPEAKER_ICON }));
+        assert!(muted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-input-mute" && key == AUDIO_MUTED_MICROPHONE_ICON }));
+        assert!(muted_keys
+            .iter()
+            .any(|(id, key)| { id == "audio-stream-mute-0" && key == AUDIO_MUTED_SPEAKER_ICON }));
+    }
+
+    #[test]
     fn application_stream_rows_use_distinct_app_icon_keys() {
         let mut snapshot = sample_audio();
         snapshot.streams.push(AudioStream {
             id: 100,
             name: "Chat".to_owned(),
+            application_id: None,
             volume: 0.6,
             muted: false,
         });
@@ -3719,6 +4311,91 @@ mod tests {
             audio_action_at(&snapshot, 30.0, 350.0),
             Some(AudioAction::LaunchMixer)
         ));
+    }
+
+    #[test]
+    fn audio_mixer_applies_volume_changes_to_the_local_snapshot_immediately() {
+        let mut snapshot = sample_audio();
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetOutputVolume {
+                node_id: 42,
+                volume: 1.2,
+            }
+        ));
+        assert_eq!(snapshot.output_volume, 1.2);
+        assert_eq!(snapshot.outputs[0].volume, 1.2);
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetInputVolume {
+                node_id: 7,
+                volume: 0.75,
+            }
+        ));
+        assert_eq!(snapshot.input_volume, 0.75);
+        assert_eq!(snapshot.inputs[0].volume, 0.75);
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetStreamVolume {
+                node_id: 99,
+                volume: 1.5,
+            }
+        ));
+        assert_eq!(snapshot.streams[0].volume, 1.5);
+
+        let elements = audio_window(&snapshot).sections[0].elements.clone();
+        assert!(elements.iter().any(|element| matches!(
+            element,
+            WindowElement::Label(label)
+                if label.id == "audio-output-percent" && label.text == "120%"
+        )));
+        assert!(elements.iter().any(|element| matches!(
+            element,
+            WindowElement::Label(label)
+                if label.id == "audio-input-percent" && label.text == "75%"
+        )));
+        assert!(elements.iter().any(|element| matches!(
+            element,
+            WindowElement::Label(label)
+                if label.id == "audio-stream-0" && label.text.ends_with("150%")
+        )));
+    }
+
+    #[test]
+    fn audio_mixer_applies_mute_changes_to_the_local_snapshot_immediately() {
+        let mut snapshot = sample_audio();
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetOutputMute {
+                node_id: 42,
+                muted: true,
+            }
+        ));
+        assert!(snapshot.output_muted);
+        assert!(snapshot.outputs[0].muted);
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetInputMute {
+                node_id: 7,
+                muted: true,
+            }
+        ));
+        assert!(snapshot.input_muted);
+        assert!(snapshot.inputs[0].muted);
+
+        assert!(apply_audio_action_to_snapshot(
+            &mut snapshot,
+            &AudioAction::SetStreamMute {
+                node_id: 99,
+                muted: true,
+            }
+        ));
+        assert!(snapshot.streams[0].muted);
     }
 
     #[test]

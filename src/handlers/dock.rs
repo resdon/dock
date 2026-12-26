@@ -83,7 +83,7 @@ pub fn handle_dock_release(
             match button {
                 274 => {
                     // Middle-click: launch a new instance
-                    launch_app(&app_id);
+                    state.launch_application(&app_id, &[]);
                     state.bounce_app_id = Some(app_id.clone());
                 }
                 272 => {
@@ -91,7 +91,7 @@ pub fn handle_dock_release(
                     state.click_app_id = Some(app_id.clone());
                     let mut windows = get_windows_for_app(&app_id, running_by_app);
                     if windows.is_empty() {
-                        launch_app(&app_id);
+                        state.launch_application(&app_id, &[]);
                         state.bounce_app_id = Some(app_id.clone());
                     } else {
                         // Sort by title to match the popup row order in window_list.rs.
@@ -118,7 +118,8 @@ pub fn handle_dock_release(
                         // whose stream is currently displayed (active_row). This ensures
                         // clicking the dock icon focuses the same window whose capture is shown.
                         let target_window = if let Some(service) = &state.pipewire_capture {
-                            let active_row = service.active_row
+                            let active_row = service
+                                .active_row
                                 .try_lock_for(std::time::Duration::from_millis(50))
                                 .map(|g| *g)
                                 .unwrap_or(0);
@@ -137,8 +138,14 @@ pub fn handle_dock_release(
                                                 // Secondary: fall back to title match
                                                 // Pass window_id so bound streams belonging to other
                                                 // windows are not stolen by title matching.
-                                                let app_id_str = ws.app_id.as_ref().map(|a| a.0.clone());
-                                                service.find_stream_by_title(&ws.title, &[], Some(window_id), &app_id_str)
+                                                let app_id_str =
+                                                    ws.app_id.as_ref().map(|a| a.0.clone());
+                                                service.find_stream_by_title(
+                                                    &ws.title,
+                                                    &[],
+                                                    Some(window_id),
+                                                    &app_id_str,
+                                                )
                                             })
                                         }
                                     } else {
@@ -245,64 +252,6 @@ pub fn normalize_app_id(app_id: &str) -> String {
     id
 }
 
-/// Launch an application by its app ID.
-///
-/// Delegates to `launch_app_with_files` with no file arguments.
-pub fn launch_app(app_id: &str) {
-    launch_app_with_files(app_id, &[]);
-}
-
-/// Launch an application through the dock-owned script. Clear scale overrides
-/// at the child-process boundary as a second layer of protection; launcher.sh
-/// repeats this before invoking gtk-launch or the application binary.
-pub fn launch_app_with_files(app_id: &str, files: &[std::path::PathBuf]) {
-    const SCALE_ENV: &[&str] = &[
-        "GDK_SCALE",
-        "GDK_DPI_SCALE",
-        "GTK_SCALE",
-        "GTK_DPI_SCALE",
-        "QT_SCALE_FACTOR",
-        "QT_SCREEN_SCALE_FACTORS",
-        "QT_AUTO_SCREEN_SCALE_FACTOR",
-        "QT_ENABLE_HIGHDPI_SCALING",
-        "QT_FONT_DPI",
-        "QT_DEVICE_PIXEL_RATIO",
-        "ELM_SCALE",
-        "WINIT_X11_SCALE_FACTOR",
-        "FLTK_SCALING",
-    ];
-
-    let Some(launcher_path) = crate::handlers::get_launcher_path() else {
-        tracing::error!("Launcher script not found; cannot launch app '{}'", app_id);
-        return;
-    };
-    let normalized = normalize_app_id(app_id);
-    let mut command = std::process::Command::new("bash");
-    command.arg(&launcher_path).arg(&normalized);
-    for file in files {
-        command.arg(file);
-    }
-    let preserve_scale = std::env::var("DOCK_PRESERVE_APP_SCALE")
-        .map(|value| value == "1")
-        .unwrap_or(false);
-    if !preserve_scale {
-        for &key in SCALE_ENV {
-            command.env_remove(key);
-        }
-        // Some toolkits treat absent variables as permission to inherit a
-        // desktop-wide scale setting. Start children at 1x; the compositor
-        // still applies output scaling to each app surface.
-        command.env("GDK_SCALE", "1").env("GDK_DPI_SCALE", "1");
-        command
-            .env("QT_SCALE_FACTOR", "1")
-            .env("QT_AUTO_SCREEN_SCALE_FACTOR", "0");
-    }
-
-    if let Err(_error) = command.spawn() {
-        // Failed to start launcher
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::normalize_app_id;
@@ -391,6 +340,104 @@ mod tests {
         assert_eq!(
             fs::read_to_string(log).unwrap().trim(),
             "jetbrains-rustrover-45dbd4a1"
+        );
+    }
+
+    #[test]
+    fn legacy_launcher_forwards_application_stderr_without_debug_mode() {
+        let temp = TestDirectory::new();
+        let applications = temp.0.join("data/applications");
+        let bin = temp.0.join("bin");
+        fs::create_dir_all(&applications).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        write_executable(
+            &bin.join("setsid"),
+            "#!/bin/sh\n[ \"$1\" = \"-f\" ] && shift\nexec \"$@\"\n",
+        );
+        write_executable(
+            &bin.join("test-app"),
+            "#!/bin/sh\nprintf 'APP_STDOUT_SHOULD_BE_HIDDEN\\n'\nprintf 'APP_WARNING_SHOULD_BE_VISIBLE\\n' >&2\n",
+        );
+
+        let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/launcher.sh");
+        let output = Command::new("bash")
+            .arg(launcher)
+            .arg("test-app")
+            .env("HOME", &temp.0)
+            .env("XDG_DATA_HOME", temp.0.join("data"))
+            .env("XDG_DATA_DIRS", temp.0.join("system-data"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("DOCK_LAUNCH_DEBUG")
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "launcher failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("APP_WARNING_SHOULD_BE_VISIBLE"),
+            "child warnings should reach the terminal without debug mode"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("command=test-app"),
+            "the default launch trace should report the selected command"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("APP_STDOUT_SHOULD_BE_HIDDEN"),
+            "child stdout should remain suppressed"
+        );
+    }
+
+    #[test]
+    fn launcher_debug_log_captures_route_command_and_child_errors() {
+        let temp = TestDirectory::new();
+        let applications = temp.0.join("data/applications");
+        let bin = temp.0.join("bin");
+        fs::create_dir_all(&applications).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            applications.join("org.example.failing.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Failing App\nExec=failing-app\n",
+        )
+        .unwrap();
+
+        write_executable(
+            &bin.join("setsid"),
+            "#!/bin/sh\n[ \"$1\" = \"-f\" ] && shift\nexec \"$@\"\n",
+        );
+        write_executable(
+            &bin.join("gtk-launch"),
+            "#!/bin/sh\nprintf 'MOCK_APP_STDOUT\\n'\nprintf 'MOCK_APP_STARTUP_ERROR\\n' >&2\nexit 23\n",
+        );
+
+        let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/launcher.sh");
+        let debug_log = temp.0.join("launch.log");
+        let output = Command::new("bash")
+            .arg(launcher)
+            .arg("org.example.failing")
+            .env("HOME", &temp.0)
+            .env("XDG_DATA_HOME", temp.0.join("data"))
+            .env("XDG_DATA_DIRS", temp.0.join("system-data"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("DOCK_LAUNCH_DEBUG", "1")
+            .env("DOCK_LAUNCH_DEBUG_LOG", &debug_log)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(23));
+        let log = fs::read_to_string(debug_log).unwrap();
+        assert!(log.contains("resolved desktop entry app=org.example.failing"));
+        assert!(log.contains("command=gtk-launch org.example.failing"));
+        assert!(log.contains("child_pid="));
+        assert!(log.contains("MOCK_APP_STDOUT"));
+        assert!(log.contains("MOCK_APP_STARTUP_ERROR"));
+        assert!(log.contains("setsid returned status=23"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("launcher started"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("MOCK_APP_STARTUP_ERROR"),
+            "child errors should be echoed to the terminal while retained in the debug log"
         );
     }
 }

@@ -549,7 +549,18 @@ impl DesktopApplicationCatalog {
     fn insert(&mut self, application: ApplicationIdentity, matcher: DesktopLaunchMatcher) {
         match matcher {
             DesktopLaunchMatcher::Executable(name) => {
-                self.by_executable.entry(name).or_insert(application);
+                match self.by_executable.entry(name.clone()) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(application);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        if desktop_id_matches_executable(&application.id, &name)
+                            && !desktop_id_matches_executable(&entry.get().id, &name)
+                        {
+                            entry.insert(application);
+                        }
+                    }
+                }
             }
             DesktopLaunchMatcher::FlatpakId(id) => {
                 self.by_flatpak_id.entry(id).or_insert(application);
@@ -571,6 +582,12 @@ impl DesktopApplicationCatalog {
         if let Some(application) = self.by_executable.get(&executable_name) {
             return Some(application);
         }
+        if let Some(application) = executable_name
+            .strip_suffix("-gui")
+            .and_then(|name| self.by_executable.get(name))
+        {
+            return Some(application);
+        }
 
         command.iter().find_map(|argument| {
             self.by_flatpak_id
@@ -586,6 +603,12 @@ impl DesktopApplicationCatalog {
 enum DesktopLaunchMatcher {
     Executable(String),
     FlatpakId(String),
+}
+
+fn desktop_id_matches_executable(desktop_id: &str, executable: &str) -> bool {
+    desktop_id
+        .strip_suffix(".desktop")
+        .is_some_and(|desktop_id| desktop_id.eq_ignore_ascii_case(executable))
 }
 
 fn parse_desktop_application(
@@ -1873,6 +1896,43 @@ mod tests {
             )
             .unwrap();
         assert_eq!(flatpak.id, "org.example.Flatpak.desktop");
+    }
+
+    #[test]
+    fn desktop_catalog_matches_gui_companion_executable() {
+        let catalog = DesktopApplicationCatalog::from_entries([(
+            "org.wezfurlong.wezterm.desktop".to_owned(),
+            "[Desktop Entry]\nType=Application\nName=WezTerm\nExec=wezterm start --cwd .\n"
+                .to_owned(),
+        )]);
+
+        let wezterm = catalog
+            .match_process(Some(Path::new("/usr/bin/wezterm-gui")), "wezterm-gui", &[])
+            .unwrap();
+        assert_eq!(wezterm.id, "org.wezfurlong.wezterm.desktop");
+        assert_eq!(wezterm.name, "WezTerm");
+    }
+
+    #[test]
+    fn desktop_catalog_prefers_entry_matching_executable_over_settings_launcher() {
+        let catalog = DesktopApplicationCatalog::from_entries([
+            (
+                "pcmanfm-qt-desktop-pref.desktop".to_owned(),
+                "[Desktop Entry]\nType=Application\nName=Desktop\nExec=pcmanfm-qt --desktop-pref=general\n"
+                    .to_owned(),
+            ),
+            (
+                "pcmanfm-qt.desktop".to_owned(),
+                "[Desktop Entry]\nType=Application\nName=PCManFM-Qt File Manager\nExec=pcmanfm-qt --style=kvantum %U\n"
+                    .to_owned(),
+            ),
+        ]);
+
+        let pcmanfm = catalog
+            .match_process(Some(Path::new("/usr/bin/pcmanfm-qt")), "pcmanfm-qt", &[])
+            .unwrap();
+        assert_eq!(pcmanfm.id, "pcmanfm-qt.desktop");
+        assert_eq!(pcmanfm.name, "PCManFM-Qt File Manager");
     }
 
     #[test]

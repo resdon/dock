@@ -252,6 +252,11 @@ scan errors are red. The row layout and controls are unchanged. Shared typograph
 and semantic color tokens are maintained in `src/bin/shared/widget_style.rs` for
 reuse by standalone widgets.
 
+The standalone Dock Settings panel reuses this status-widget renderer and the
+bundled Final Draft font. It provides anchor selection, auto-hide/date-time/
+status-icon switches, a bounded dock icon-size control, and an Apply action
+that saves the complete existing `DockConfig` before requesting Dock restart.
+
 The widget reads button and scan settings from `mounted_volumes_widget` in
 `~/.config/dock/config.json` unless a dedicated
 `~/.config/dock/widgets/volume-widget.json` file exists; the dedicated file takes
@@ -286,9 +291,25 @@ resolve the stream's application name through Dock's existing desktop/icon
 resolver and load the matching icon as a renderer-owned texture; the bundled
 `audio-card.svg` remains the fallback when no app icon is found. Rows reserve a
 left icon column before their labels. PipeWire channel-route nodes such as
-`output_FL > …` and portal capture nodes named
-`xdg-desktop-portal-wlr:capture_*` are plumbing rather than application playback
-streams and are omitted from the application mixer list.
+`output_FL > …`, bare numbered ports such as `input_1`, and portal capture nodes
+named `xdg-desktop-portal-wlr:capture_*` are plumbing rather than application
+playback streams and are omitted from the application mixer list. The initial
+audio sample starts while the renderer and Wayland connection are initialized;
+the panel does not draw its unavailable/zero default state and uses an eventfd
+wakeup to render as soon as the first snapshot is available. The Dock audio
+snapshot retains all active application streams for window-list matching, while
+the standalone Mixer continues to display only its configured number of rows.
+The monitor refreshes periodically and takes one debounced snapshot 120ms after
+the last user action, rather than re-running full device, stream, and media
+discovery during slider drags. Slider and mute actions update the widget's local
+snapshot immediately for responsive feedback; the audio worker still coalesces
+control commands and later refreshes the actual PipeWire state. The first three
+streams receive individual `wpctl get-volume` reads for compatibility with
+`wpctl` status output that omits volume; other streams use the values from the
+status snapshot. Output/input and application-stream mute controls use the
+bundled speaker or microphone SVG that corresponds to the current mute state;
+activating an icon toggles the matching PipeWire target and updates the panel
+immediately.
 
 ## Standalone System Monitor Widget
 
@@ -301,9 +322,13 @@ status strip on that output. Its six columns show application name, CPU, PSS,
 GPU, VRAM, and a per-row Kill button; per-app disk and network columns are
 omitted. Clicking Kill sends `SIGTERM` to the process leaders attributed to that
 application in the latest snapshot, excluding the monitor process itself. It
-lists only applications with visible installed XDG desktop entries; a process matching a
-desktop entry's executable or Flatpak ID identifies the app, and descendant
-helpers are aggregated into that app instead of displayed as separate rows.
+lists only applications with visible installed XDG desktop entries; a process
+matching a desktop entry's executable (including a `-gui` companion executable)
+or Flatpak ID identifies the app, and descendant helpers are aggregated into
+that app instead of displayed as separate rows. When multiple desktop entries
+launch the same executable, an entry whose ID exactly matches the executable
+(for example, `pcmanfm-qt.desktop`) takes precedence over settings or helper
+entries that reuse it.
 The monitor widget excludes its own process and descendants from application
 attribution so its monitoring helpers cannot inflate or invalidate an app row.
 Processes without a recognized app ancestor may also join an app when they share

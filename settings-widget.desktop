@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Dock Settings
+Comment=Configure and reconfigure Dock
+Exec=settings-widget
+Icon=applications-system-symbolic
+Terminal=false
+Type=Application
+Categories=Settings;DesktopSettings;

@@ -294,13 +294,58 @@ pub struct RunningAppGridPress {
     pub target_slot: Option<usize>,
 }
 
+/// Configure/map state for the background-app layer surface.
+///
+/// Unmapping a layer surface resets its configure state. It must receive a
+/// bufferless commit and a fresh configure before another buffer is attached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunningAppsSurfaceState {
+    /// Waiting for the compositor's initial configure after surface creation.
+    #[default]
+    AwaitingConfigure,
+    /// The compositor has configured this surface and it can accept a buffer.
+    Configured,
+    /// The surface was unmapped and needs a bufferless commit to request configure.
+    Unmapped,
+    /// A remap commit was sent and the compositor's configure is pending.
+    AwaitingRemapConfigure,
+}
+
+impl RunningAppsSurfaceState {
+    pub fn is_configured(self) -> bool {
+        self == Self::Configured
+    }
+
+    pub fn on_configure(&mut self) {
+        *self = Self::Configured;
+    }
+
+    pub fn on_unmap(&mut self) {
+        *self = Self::Unmapped;
+    }
+
+    /// Records that the bufferless remap commit was sent exactly once.
+    pub fn request_remap(&mut self) -> bool {
+        if *self == Self::Unmapped {
+            *self = Self::AwaitingRemapConfigure;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// A separate layer surface containing the expandable background tray-app grid.
 pub struct RunningAppsBlockSurface {
-    /// Dedicated maximum-size layer surface used to render the grid.
+    /// Dedicated layer surface used to render the grid.
     pub surface: LayerSurface,
+    /// Negotiated logical width of the background tray surface.
+    pub width: u32,
+    /// Negotiated logical height of the background tray surface.
+    pub height: u32,
     /// The tray item assigned to each user-arrangeable grid position.
     pub item_slots: [Option<String>; RUNNING_APP_GRID_CAPACITY],
-    /// Whether the grid currently displays its full, double-width layout.
+    /// Whether the grid currently displays all app slots in its anchor-aware layout.
     pub expanded: bool,
     /// Whether a left-button press is currently held on the expand control.
     pub expand_pressed: bool,
@@ -314,10 +359,24 @@ pub struct RunningAppsBlockSurface {
     pub last_drag_visual: Option<(usize, Option<usize>)>,
     /// Expanded state used by the last committed buffer.
     pub last_expanded: bool,
+    /// Logical surface size used by the last committed buffer.
+    pub last_surface_size: (u32, u32),
     /// Alpha used by the last committed buffer, normalized to `[0, 1]`.
     pub last_alpha: f32,
     /// Whether a non-empty grid buffer is currently attached to the surface.
     pub mapped: bool,
+    /// Compositor configure state, including the remap handshake after unmapping.
+    pub surface_state: RunningAppsSurfaceState,
+}
+
+/// Static clickable indicator attached to the dock and positioned flush with
+/// its corresponding output edge. Its shared-memory buffer is cached per scale.
+pub struct DockHandleSurface {
+    pub surface: WlSurface,
+    pub subsurface: WlSubsurface,
+    pub current_buffer: Option<Buffer>,
+    pub position: (i32, i32),
+    pub scale_factor: f64,
 }
 
 /// One dock instance per Wayland output (monitor).
@@ -326,6 +385,8 @@ pub struct RunningAppsBlockSurface {
 /// and rendering state for a single output.
 pub struct DockInstance {
     pub surface: LayerSurface,
+    /// Persistent hide/show control kept visible while the app row is hidden.
+    pub dock_handle_surface: Option<DockHandleSurface>,
     pub output: WlOutput,
     pub width: u32,
     /// Most recent logical width requested from the compositor.
@@ -366,7 +427,7 @@ pub struct DockInstance {
     pub date_time_block_surface: Option<DateTimeBlockSurface>,
     /// Dashed border block widget as a separate layer surface to the left of the dock.
     pub dashed_block_surface: Option<DashedBlockSurface>,
-    /// Background tray application icons in a separate layer beside the dashed block.
+    /// Background tray icons in a separate layer positioned by dock orientation.
     pub running_apps_block_surface: Option<RunningAppsBlockSurface>,
     /// Interactive 20×13 Desktop-file grid in the lower-left screen corner.
     pub screen_grid_surface: Option<ScreenGridSurface>,
@@ -398,37 +459,59 @@ impl DockInstance {
         is_hidden: bool,
         container_start_x: i32,
         container_width: i32,
+        manually_hidden: bool,
+        anchor: &crate::config::DockAnchor,
         qh: &wayland_client::QueueHandle<AppState>,
     ) {
         let surface = self.surface.wl_surface();
 
-        if is_hidden {
+        if manually_hidden {
+            let region = compositor_state.wl_compositor().create_region(qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        } else if is_hidden {
             let region = compositor_state.wl_compositor().create_region(qh, ());
 
             let margin = 5;
             let trigger_x = (container_start_x - margin).max(0);
             let trigger_w = container_width + (margin * 2);
 
-            // Anchor trigger region to the bottom of the dock surface
             let trigger_h = 3;
-            let surface_h = self.height as i32;
-            let trigger_y = (surface_h - trigger_h).max(0);
-
-            region.add(trigger_x, trigger_y, trigger_w, trigger_h);
+            match anchor {
+                crate::config::DockAnchor::Bottom => region.add(
+                    trigger_x,
+                    (self.height as i32 - trigger_h).max(0),
+                    trigger_w,
+                    trigger_h,
+                ),
+                crate::config::DockAnchor::Top => region.add(trigger_x, 0, trigger_w, trigger_h),
+                crate::config::DockAnchor::Left => region.add(0, trigger_x, trigger_h, trigger_w),
+                crate::config::DockAnchor::Right => region.add(
+                    (self.width as i32 - trigger_h).max(0),
+                    trigger_x,
+                    trigger_h,
+                    trigger_w,
+                ),
+            }
 
             surface.set_input_region(Some(&region));
             region.destroy();
         } else {
-            // The top-level layer surface contains the dock row and the lower
-            // status strip. Restrict its input region to the app row so the
-            // passive bottom status strip remains click-through to windows.
             let region = compositor_state.wl_compositor().create_region(qh, ());
-            region.add(
-                container_start_x.max(0),
-                0,
-                container_width.max(1),
-                crate::state::dock::DOCK_HEIGHT as i32,
-            );
+            match anchor {
+                crate::config::DockAnchor::Bottom | crate::config::DockAnchor::Top => region.add(
+                    container_start_x.max(0),
+                    0,
+                    container_width.max(1),
+                    (self.height as i32).min(crate::state::dock::DOCK_HEIGHT as i32),
+                ),
+                crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => region.add(
+                    0,
+                    container_start_x.max(0),
+                    (self.width as i32).max(1),
+                    container_width.max(1),
+                ),
+            }
             surface.set_input_region(Some(&region));
             region.destroy();
         }

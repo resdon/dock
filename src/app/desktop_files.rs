@@ -1279,30 +1279,8 @@ fn record_file_click(
     }
 }
 
-fn open_with_default_handler(path: &Path) {
-    if let Err(error) = default_open_command(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        tracing::warn!(path = %path.display(), %error, "Could not open Desktop-grid item");
-    }
-}
-
-fn default_open_command(path: &Path) -> Command {
-    let is_desktop_entry = path
-        .extension()
-        .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("desktop"));
-    let mut command = if is_desktop_entry {
-        let mut command = Command::new("gio");
-        command.arg("launch");
-        command
-    } else {
-        Command::new("xdg-open")
-    };
-    command.arg(path);
-    command
+fn open_with_default_handler(state: &mut crate::state::AppState, path: &Path) {
+    state.launch_file_path(path);
 }
 
 fn open_with_application_chooser(path: &Path) {
@@ -1906,7 +1884,7 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                 | DesktopFileMenuAction::OpenContainingFolder
                                 | DesktopFileMenuAction::OpenDesktopFolder => {
                                     if let Some(path) = path {
-                                        open_with_default_handler(&path);
+                                        open_with_default_handler(state, &path);
                                     }
                                 }
                                 DesktopFileMenuAction::NewFile
@@ -2014,7 +1992,7 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                             time,
                         ) == FileClickAction::Open
                         {
-                            open_with_default_handler(&path);
+                            open_with_default_handler(state, &path);
                         }
                         if selection_changed {
                             state.desktop_file_grid.revision =
@@ -2044,20 +2022,19 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
 mod tests {
     use super::{
         append_creation_input, append_rename_input, begin_creation, begin_rename,
-        clicked_file_path, create_empty_file, creation_destination_path, default_open_command,
-        delete_creation_character, delete_rename_character, drag_paths_for_selection,
-        load_positions, move_paths, move_slot, parse_desktop_entry_icon, positions_from_entries,
-        preserve_current_positions, record_file_click, remember_created_position,
-        rename_destination_path, rename_without_replacement, save_positions,
-        selected_paths_in_rect, slot_at, slot_at_dimensions, symlink_creation_paths,
-        trash_paths_for_selection, update_drag_position, update_selection_position, CachedPosition,
-        DesktopFile, DesktopFileContextMenu, DesktopFileCreation, DesktopFileCreationKind,
-        DesktopFileDrag, DesktopFileGrid, DesktopFileMenuAction, DesktopFileMenuTarget,
-        DesktopFileRename, DesktopFileSelection, FileClickAction, FileIconKind, GRID_CAPACITY,
-        GRID_HEIGHT, GRID_WIDTH,
+        clicked_file_path, create_empty_file, creation_destination_path, delete_creation_character,
+        delete_rename_character, drag_paths_for_selection, load_positions, move_paths, move_slot,
+        parse_desktop_entry_icon, positions_from_entries, preserve_current_positions,
+        record_file_click, remember_created_position, rename_destination_path,
+        rename_without_replacement, save_positions, selected_paths_in_rect, slot_at,
+        slot_at_dimensions, symlink_creation_paths, trash_paths_for_selection,
+        update_drag_position, update_selection_position, CachedPosition, DesktopFile,
+        DesktopFileContextMenu, DesktopFileCreation, DesktopFileCreationKind, DesktopFileDrag,
+        DesktopFileGrid, DesktopFileMenuAction, DesktopFileMenuTarget, DesktopFileRename,
+        DesktopFileSelection, FileClickAction, FileIconKind, GRID_CAPACITY, GRID_HEIGHT,
+        GRID_WIDTH,
     };
     use std::collections::{HashMap, HashSet};
-    use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2070,30 +2047,6 @@ mod tests {
             icon: None,
             fallback_color: (0, 0, 0),
         }
-    }
-
-    #[test]
-    fn desktop_entry_open_uses_gio_launcher() {
-        let path = Path::new("/home/test/Desktop/Counter-Strike 2.desktop");
-        let command = default_open_command(path);
-
-        assert_eq!(command.get_program(), OsStr::new("gio"));
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            vec![OsStr::new("launch"), path.as_os_str()]
-        );
-    }
-
-    #[test]
-    fn regular_file_open_keeps_xdg_default_handler() {
-        let path = Path::new("/home/test/Desktop/notes.txt");
-        let command = default_open_command(path);
-
-        assert_eq!(command.get_program(), OsStr::new("xdg-open"));
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            vec![path.as_os_str()]
-        );
     }
 
     #[test]

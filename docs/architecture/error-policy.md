@@ -19,6 +19,7 @@ Detect errors in every subsystem before they become crashes or data corruption.
 - **Preserve original error sources**: Use `thiserror` `#[source]` attribute to chain errors. Never swallow the original cause.
 - **Generate useful backtraces**: Enable `RUST_BACKTRACE=1` in development. Use `color-eyre` for development-mode backtraces.
 - **Never silently discard unexpected errors**: Every `Err` variant must either be handled, logged, or propagated. Silent `.unwrap()` or `.expect()` without context is prohibited.
+- **Avoid log floods**: In render loops, polling tasks, and repeated callbacks, emit warnings when a failure starts or materially changes, and reset the warning state after recovery. Expected fallbacks and harmless rounding differences are not warnings.
 
 ### Subsystem-Specific Detection
 

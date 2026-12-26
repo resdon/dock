@@ -28,6 +28,8 @@ use wayland_client::QueueHandle;
 
 use crate::config::{DockConfig, PopupBorderStyle};
 use crate::models::system::{AppId, WindowId};
+use crate::models::{AudioSnapshot, AudioStream, MAX_STREAM_VOLUME};
+use crate::services::browser_tabs::{BrowserTab, BrowserTabsBridge};
 use crate::services::pipewire_capture::PipewireCaptureService;
 use crate::state::AppState;
 
@@ -52,6 +54,14 @@ use super::popup_layout::{
     include_shaped_line_count, row_index_at_y, total_row_height, window_list_font_size,
     window_list_rows, window_list_text_width, WrappedPopupRow,
 };
+
+const WINDOW_LIST_AUDIO_CONTROL_HEIGHT: i32 = 24;
+const WINDOW_LIST_AUDIO_TRACK_HEIGHT: f32 = 4.0;
+const WINDOW_LIST_AUDIO_LABEL_WIDTH: f32 = 38.0;
+const WINDOW_LIST_AUDIO_MUTE_ICON_SIZE: f32 = 16.0;
+const WINDOW_LIST_AUDIO_MUTE_ICON_GAP: f32 = 8.0;
+const WINDOW_LIST_AUDIO_MUTE_TEXTURE: &str = "window-list-audio-unmuted";
+const WINDOW_LIST_AUDIO_MUTED_TEXTURE: &str = "window-list-audio-muted";
 
 /// Renders the window list popup for a hovered dock icon.
 ///
@@ -104,6 +114,8 @@ pub fn draw_window_list_popup(
                 })
                 .collect();
             app_windows.sort_by(|a, b| a.title.cmp(&b.title));
+            let browser_tabs = browser_tabs_for_app(frame.browser_tabs, target_app_id);
+            let has_browser_tabs = !browser_tabs.is_empty();
 
             // Match foreign_toplevel windows to PipeWire streams.
             // Each window gets a (WindowState, pipewire_stream_index) pair.
@@ -220,18 +232,28 @@ pub fn draw_window_list_popup(
                 let scale = frame.dock_scale as f32;
                 let icon_base_size = (frame.box_size as f32 * scale) as i32;
                 let icon_spacing = (frame.spacing as f32 * scale) as i32;
+                let is_vertical = crate::app::dock_layout::is_vertical(&frame.config.anchor);
+                let dock_axis_length = if is_vertical {
+                    frame.phys_height as i32
+                } else {
+                    frame.phys_width as i32
+                };
                 let total_icons_width = total_apps as i32 * icon_base_size
                     + (total_apps as i32 - 1).max(0) * icon_spacing;
-                let start_x_offset = (frame.phys_width as i32 - total_icons_width) / 2;
+                let start_x_offset = (dock_axis_length - total_icons_width) / 2;
 
-                let anchor_x = if total_apps > 0 {
+                let anchor_axis = if total_apps > 0 {
                     let pin_x =
                         start_x_offset + target_index as i32 * (icon_base_size + icon_spacing);
                     pin_x + icon_base_size / 2
                 } else {
-                    frame.phys_width as i32 / 2
+                    dock_axis_length / 2
                 };
-                let anchor_y = 0;
+                let (anchor_x, anchor_y) = if is_vertical {
+                    (0, anchor_axis)
+                } else {
+                    (anchor_axis, 0)
+                };
 
                 // Build synthetic fallback when app has no foreign_toplevel windows
                 let use_synthetic_fallback = !use_matched;
@@ -257,7 +279,13 @@ pub fn draw_window_list_popup(
 
                 // Use config values for popup dimensions
                 let popup_width = frame.config.popup_width as i32;
-                let row_titles: Vec<&str> = if use_matched {
+                let browser_tab_titles: Vec<String> = browser_tabs
+                    .iter()
+                    .map(|tab| browser_tab_row_title(&tab.title, tab.active))
+                    .collect();
+                let row_titles: Vec<&str> = if has_browser_tabs {
+                    browser_tab_titles.iter().map(String::as_str).collect()
+                } else if use_matched {
                     matched_windows
                         .iter()
                         .map(|(window, _)| window.title.as_str())
@@ -271,46 +299,59 @@ pub fn draw_window_list_popup(
                 let popup_font_family = gpu_context
                     .as_deref_mut()
                     .and_then(super::popup_font::register);
-                let mut popup_rows = window_list_rows(&row_titles, frame.config);
-                if let Some(renderer) = gpu_context.as_deref_mut() {
-                    let text_font_size = window_list_font_size(frame.config) * scale;
-                    let text_max_width = window_list_text_width(frame.config) * scale;
-                    for (row, title) in popup_rows.iter_mut().zip(&row_titles) {
-                        if let Some(shaped_line_count) = renderer.measure_text_line_count(
-                            title,
-                            text_font_size,
-                            popup_font_family,
-                            text_max_width,
-                        ) {
-                            include_shaped_line_count(
-                                row,
-                                shaped_line_count,
-                                window_list_font_size(frame.config),
-                                frame.config.popup_row_padding as f32,
-                                title,
-                                frame.config.popup_row_height as i32,
-                            );
-                        }
-                    }
-                }
+                let audio_control_count = if has_browser_tabs {
+                    1
+                } else {
+                    audio_stream_count_for_application(frame.audio_snapshot, target_app_id)
+                };
+                let (audio_unmuted_icon, audio_muted_icon) = if audio_control_count > 0 {
+                    ensure_audio_mute_textures(gpu_context.as_deref_mut())
+                } else {
+                    (None, None)
+                };
+                let popup_rows = window_list_rows_for_display(
+                    &row_titles,
+                    frame.config,
+                    scale,
+                    audio_control_count,
+                    gpu_context.as_deref_mut(),
+                );
                 let rows_logical_h = total_row_height(&popup_rows);
 
                 let total_phys_w = (popup_width as f32 * scale).round() as i32;
                 let max_x = (frame.phys_width as i32 - total_phys_w).max(0);
-                let menu_x = (anchor_x - total_phys_w / 2).clamp(0, max_x);
+                let menu_x = match frame.config.anchor {
+                    crate::config::DockAnchor::Left => frame.phys_width as i32,
+                    crate::config::DockAnchor::Right => -total_phys_w,
+                    crate::config::DockAnchor::Top | crate::config::DockAnchor::Bottom => {
+                        (anchor_x - total_phys_w / 2).clamp(0, max_x)
+                    }
+                };
                 let popup_x_logical = menu_x as f64 / frame.dock_scale;
                 let anchor_y_logical = anchor_y as f64 / frame.dock_scale;
+                let (pointer_x, pointer_y) = crate::app::dock_layout::pointer_to_surface(
+                    interaction.pointer_position.x as f32,
+                    interaction.pointer_position.y as f32,
+                    dock.width as f32,
+                    &frame.config.anchor,
+                );
                 let layout_row = hovered_row_for_popup(
-                    interaction.pointer_position.x,
-                    interaction.pointer_position.y,
+                    pointer_x as f64,
+                    pointer_y as f64,
                     popup_x_logical,
                     popup_width as f64,
                     anchor_y_logical,
                     &popup_rows,
                 );
-                let layout_stream_idx = matched_windows
-                    .get(layout_row)
-                    .and_then(|(_, stream_idx)| *stream_idx);
+                let layout_stream_idx = if has_browser_tabs {
+                    matched_windows
+                        .iter()
+                        .find_map(|(_, stream_idx)| *stream_idx)
+                } else {
+                    matched_windows
+                        .get(layout_row)
+                        .and_then(|(_, stream_idx)| *stream_idx)
+                };
                 let layout_node_id = layout_stream_idx.and_then(|stream_idx| {
                     pipewire_capture.and_then(|service| service.get_stream_node_id(stream_idx))
                 });
@@ -346,8 +387,13 @@ pub fn draw_window_list_popup(
                 let total_logical_h = frame_logical_h + rows_logical_h;
                 let total_phys_h = (total_logical_h as f32 * scale).round() as i32;
 
-                // Position the popup above the dock
-                let menu_y = anchor_y - total_phys_h;
+                let menu_y = match frame.config.anchor {
+                    crate::config::DockAnchor::Bottom => anchor_y - total_phys_h,
+                    crate::config::DockAnchor::Top => frame.phys_height as i32,
+                    crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => {
+                        anchor_y - total_phys_h / 2
+                    }
+                };
 
                 let geom = crate::geometry::popup::SurfaceGeometry {
                     x: menu_x,
@@ -362,9 +408,12 @@ pub fn draw_window_list_popup(
 
                 if dock.window_list_popup.is_none() {
                     let Some(sc) = subcompositor else {
-                        tracing::warn!("Subcompositor not available; popup rendering degraded");
+                        if should_log_window_list_warning("subcompositor-unavailable", true, 0) {
+                            tracing::warn!("Subcompositor not available; popup rendering degraded");
+                        }
                         return;
                     };
+                    should_log_window_list_warning("subcompositor-unavailable", false, 0);
                     let surf = compositor_state.create_surface(qh);
                     let sub = sc.get_subsurface(&surf, dock.surface.wl_surface(), qh, ());
                     sub.set_desync();
@@ -388,8 +437,11 @@ pub fn draw_window_list_popup(
                     });
                 }
 
+                should_log_window_list_warning("popup-not-initialized", false, 0);
                 let Some(popup) = dock.window_list_popup.as_mut() else {
-                    tracing::warn!("Window list popup not initialized");
+                    if should_log_window_list_warning("popup-not-initialized", true, 0) {
+                        tracing::warn!("Window list popup not initialized");
+                    }
                     return;
                 };
 
@@ -408,10 +460,14 @@ pub fn draw_window_list_popup(
                     // for the PipeWire capture frame, so use CPU (shm) which works correctly.
                     let popup_x_logical = geom.x as f64 / frame.dock_scale;
                     let popup_y_logical = geom.y as f64 / frame.dock_scale;
-                    let local_ptr_x =
-                        (interaction.pointer_position.x - popup_x_logical).round() as i32;
-                    let local_ptr_y =
-                        (interaction.pointer_position.y - popup_y_logical).round() as i32;
+                    let (pointer_x, pointer_y) = crate::app::dock_layout::pointer_to_surface(
+                        interaction.pointer_position.x as f32,
+                        interaction.pointer_position.y as f32,
+                        dock.width as f32,
+                        &frame.config.anchor,
+                    );
+                    let local_ptr_x = (pointer_x as f64 - popup_x_logical).round() as i32;
+                    let local_ptr_y = (pointer_y as f64 - popup_y_logical).round() as i32;
 
                     // Frame area is at the top of the popup, rows below it.
                     let item_count_usize = popup_rows.len();
@@ -481,12 +537,15 @@ pub fn draw_window_list_popup(
                     // Use the stream index from matched_windows directly — do NOT use the
                     // shared active_row, which can be changed by the monitor between setting
                     // and fetching, causing the wrong stream's frame to be returned.
-                    let hovered_stream_idx: Option<usize> =
-                        if use_matched && (hovered_item as usize) < matched_windows.len() {
-                            matched_windows[hovered_item as usize].1
-                        } else {
-                            None
-                        };
+                    let hovered_stream_idx: Option<usize> = if has_browser_tabs {
+                        matched_windows
+                            .iter()
+                            .find_map(|(_, stream_idx)| *stream_idx)
+                    } else if use_matched && (hovered_item as usize) < matched_windows.len() {
+                        matched_windows[hovered_item as usize].1
+                    } else {
+                        None
+                    };
                     if let Some(service) = pipewire_capture {
                         service.set_selected_stream(hovered_stream_idx);
                     }
@@ -528,6 +587,30 @@ pub fn draw_window_list_popup(
                     for w in &windows {
                         for b in w.title.bytes() {
                             content_hash = content_hash.wrapping_mul(31).wrapping_add(b as u64);
+                        }
+                    }
+                    for (index, title) in row_titles.iter().enumerate() {
+                        for byte in title.bytes() {
+                            content_hash = content_hash.wrapping_mul(41).wrapping_add(byte as u64);
+                        }
+                        if let Some(tab) = browser_tabs.get(index) {
+                            content_hash = browser_tab_render_hash(content_hash, tab);
+                        }
+                    }
+                    for stream in frame.audio_snapshot.streams.iter().filter(|stream| {
+                        !has_browser_tabs && audio_stream_matches_application(stream, target_app_id)
+                    }) {
+                        content_hash = content_hash
+                            .wrapping_mul(33)
+                            .wrapping_add(stream.id as u64)
+                            .wrapping_add(stream.volume.to_bits() as u64)
+                            .wrapping_add(stream.muted as u64);
+                        for byte in stream
+                            .name
+                            .bytes()
+                            .chain(stream.application_id.as_deref().unwrap_or_default().bytes())
+                        {
+                            content_hash = content_hash.wrapping_mul(37).wrapping_add(byte as u64);
                         }
                     }
                     content_hash = content_hash
@@ -636,9 +719,7 @@ pub fn draw_window_list_popup(
                     // never freezes even under heavy mutex contention.
                     if gen_available && popup.last_content_hash == content_hash {
                         if crate::diagnostics::pipewire_debug_enabled() {
-                            let hovered_title = windows
-                                .get(hovered_item as usize)
-                                .map(|window| window.title.as_str());
+                            let hovered_title = row_titles.get(hovered_item as usize).copied();
                             let signature = pipewire_preview_debug_signature(
                                 &[
                                     hovered_item as i64 as u64,
@@ -683,7 +764,7 @@ pub fn draw_window_list_popup(
                     let scale = frame.dock_scale as f32;
                     let width = geom.phys_width as f32;
                     let height = geom.phys_height as f32;
-                    let item_count = windows.len();
+                    let item_count = popup_rows.len();
 
                     // Parse colors from config
                     let background_color = DockConfig::parse_hex_color(&config.popup_bg_color);
@@ -724,7 +805,7 @@ pub fn draw_window_list_popup(
                     // drawn. When switching hovered rows, the highlight was delayed by the time
                     // it took to acquire mutex locks, convert the frame to RGBA, and upload the
                     // texture to the GPU — causing a visible 1-second lag on hover.
-                    for (i, _) in windows.iter().enumerate() {
+                    for i in 0..item_count {
                         let row = &popup_rows[i];
                         let logical_row_bottom = logical_row_top + row.height;
                         let item_top = rows_area_y + (logical_row_top as f32 * scale).round();
@@ -811,8 +892,12 @@ pub fn draw_window_list_popup(
 
                         // Draw window title text (size controlled by config)
                         let text_font_size = window_list_font_size(config) * scale;
+                        let text_area_height = item_h
+                            - audio_control_count as f32
+                                * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f32
+                                * scale;
                         let single_line_y = item_top
-                            + item_h / 2.0
+                            + text_area_height / 2.0
                             + config.popup_window_list_text_offset_y as f32 * scale;
                         let text_y = single_line_y
                             - (row.line_count.saturating_sub(1) as f32 * text_font_size * 1.2
@@ -832,6 +917,53 @@ pub fn draw_window_list_popup(
                             0.0,
                             popup_font_family,
                         ));
+
+                        if !has_browser_tabs {
+                            for (control_index, stream) in frame
+                                .audio_snapshot
+                                .streams
+                                .iter()
+                                .filter(|stream| {
+                                    audio_stream_matches_application(stream, target_app_id)
+                                })
+                                .enumerate()
+                            {
+                                let controls_below =
+                                    audio_control_count.saturating_sub(control_index + 1);
+                                let control_bottom = item_bottom
+                                    - controls_below as f32
+                                        * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f32
+                                        * scale;
+                                append_window_list_audio_control(
+                                    &mut draw_commands,
+                                    stream,
+                                    config,
+                                    width,
+                                    control_bottom,
+                                    scale,
+                                    text_color,
+                                    popup_font_family,
+                                    control_index,
+                                    audio_control_count,
+                                    audio_unmuted_icon,
+                                    audio_muted_icon,
+                                );
+                            }
+                        }
+                        if let Some(tab) = browser_tabs.get(i) {
+                            append_browser_tab_audio_control(
+                                &mut draw_commands,
+                                tab,
+                                config,
+                                width,
+                                item_bottom,
+                                scale,
+                                text_color,
+                                popup_font_family,
+                                audio_unmuted_icon,
+                                audio_muted_icon,
+                            );
+                        }
 
                         // Draw the close button.
                         let close_btn_size =
@@ -1116,9 +1248,7 @@ pub fn draw_window_list_popup(
                         let preview_texture_drawable =
                             preview_texture_is_drawable(texture_id.is_some(), frame_rect);
                         if crate::diagnostics::pipewire_debug_enabled() {
-                            let hovered_title = windows
-                                .get(hovered_item as usize)
-                                .map(|window| window.title.as_str());
+                            let hovered_title = row_titles.get(hovered_item as usize).copied();
                             let fetched_dimensions = capture_frame_data
                                 .as_ref()
                                 .map(|capture| (capture.width, capture.height));
@@ -1171,12 +1301,18 @@ pub fn draw_window_list_popup(
                             }
                         }
                         if let Some(stream_idx) = hovered_stream_idx {
-                            if should_warn_preview_aspect_mismatch(
+                            let aspect_mismatch = should_warn_preview_aspect_mismatch(
                                 source_w,
                                 source_h,
-                                frame_rect,
                                 image_rect,
                                 preview_texture_drawable,
+                            );
+                            if should_log_preview_aspect_mismatch(
+                                stream_idx,
+                                aspect_mismatch,
+                                source_w,
+                                source_h,
+                                image_rect,
                             ) {
                                 tracing::warn!(
                                     target: "dock::app::window_list",
@@ -1190,7 +1326,10 @@ pub fn draw_window_list_popup(
                                         image_rect.width,
                                         image_rect.height,
                                     ),
-                                    "PipeWire frame aspect does not match its window-list preview block"
+                                    source_aspect_ratio = source_w as f64 / source_h as f64,
+                                    displayed_aspect_ratio = image_rect.width as f64
+                                        / image_rect.height as f64,
+                                    "PipeWire frame aspect differs from the displayed window-list preview"
                                 );
                             }
                         }
@@ -1376,10 +1515,32 @@ pub fn draw_window_list_popup(
                     }
 
                     // GPU-only: no CPU fallback
-                    if !gpu_success {
-                        tracing::warn!(
-                            "GPU rendering failed for window list popup; skipping frame"
+                    if gpu_success {
+                        should_log_window_list_warning("gpu-render-failed", false, 0);
+                    } else {
+                        let failure_signature = pipewire_preview_debug_signature(
+                            &[
+                                hovered_stream_idx.map_or(u64::MAX, |index| index as u64),
+                                frame_dimensions
+                                    .map_or(0, |(w, h)| (u64::from(w) << 32) | u64::from(h)),
+                                geom.phys_width as u64,
+                                geom.phys_height as u64,
+                            ],
+                            target_app_id,
+                            gpu_failure_detail.as_deref(),
+                            gpu_failure_stage,
                         );
+                        if should_log_window_list_warning(
+                            "gpu-render-failed",
+                            true,
+                            failure_signature,
+                        ) {
+                            tracing::warn!(
+                                stage = gpu_failure_stage,
+                                error = ?gpu_failure_detail,
+                                "GPU rendering failed for window list popup; skipping frame"
+                            );
+                        }
                     }
                 } else if let Some(popup) = dock.window_list_popup.take() {
                     popup.surface.attach(None, 0, 0);
@@ -1611,14 +1772,86 @@ fn window_list_title_text_command(
 fn should_warn_preview_aspect_mismatch(
     source_width: u32,
     source_height: u32,
-    frame_rect: wgpu_api::Rect,
     image_rect: wgpu_api::Rect,
     texture_drawable: bool,
 ) -> bool {
-    texture_drawable
-        && source_width > 0
-        && source_height > 0
-        && !image_matches_preview_block(frame_rect, image_rect, 1.0)
+    if !texture_drawable
+        || source_width == 0
+        || source_height == 0
+        || !image_rect.width.is_finite()
+        || !image_rect.height.is_finite()
+        || image_rect.width <= 0.0
+        || image_rect.height <= 0.0
+    {
+        return false;
+    }
+
+    let source_aspect = f64::from(source_width) / f64::from(source_height);
+    let displayed_aspect = f64::from(image_rect.width) / f64::from(image_rect.height);
+    (source_aspect - displayed_aspect).abs() / source_aspect > 0.01
+}
+
+fn should_log_preview_aspect_mismatch(
+    stream_idx: usize,
+    has_mismatch: bool,
+    source_width: u32,
+    source_height: u32,
+    image_rect: wgpu_api::Rect,
+) -> bool {
+    static LAST_WARNINGS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<usize, u64>>,
+    > = std::sync::OnceLock::new();
+
+    if !has_mismatch {
+        if let Some(last_warnings) = LAST_WARNINGS.get() {
+            last_warnings.lock().remove(&stream_idx);
+        }
+        return false;
+    }
+
+    let mut last_warnings = LAST_WARNINGS
+        .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+        .lock();
+    let signature = pipewire_preview_debug_signature(
+        &[
+            u64::from(source_width),
+            u64::from(source_height),
+            u64::from(image_rect.width.to_bits()),
+            u64::from(image_rect.height.to_bits()),
+        ],
+        "",
+        None,
+        "aspect-mismatch",
+    );
+    if !last_warnings.contains_key(&stream_idx) && last_warnings.len() >= 128 {
+        last_warnings.clear();
+    }
+    last_warnings.insert(stream_idx, signature) != Some(signature)
+}
+
+fn should_log_window_list_warning(
+    category: &'static str,
+    condition_active: bool,
+    signature: u64,
+) -> bool {
+    static ACTIVE_WARNINGS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<&'static str, u64>>,
+    > = std::sync::OnceLock::new();
+
+    if !condition_active {
+        if let Some(active_warnings) = ACTIVE_WARNINGS.get() {
+            active_warnings.lock().remove(category);
+        }
+        return false;
+    }
+
+    let mut active_warnings = ACTIVE_WARNINGS
+        .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+        .lock();
+    if !active_warnings.contains_key(category) && active_warnings.len() >= 32 {
+        active_warnings.clear();
+    }
+    active_warnings.insert(category, signature) != Some(signature)
 }
 
 fn preview_texture_is_drawable(texture_available: bool, frame_rect: wgpu_api::Rect) -> bool {
@@ -1700,18 +1933,1009 @@ fn preview_dimensions(
         })
 }
 
+fn app_identity_keys(identity: &str) -> Vec<String> {
+    let identity = identity.trim().trim_end_matches(".desktop");
+    let components: Vec<&str> = identity
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|component| !component.is_empty())
+        .collect();
+    (0..components.len())
+        .map(|index| components[index..].join("").to_ascii_lowercase())
+        .collect()
+}
+
+fn application_identities_match(left: &str, right: &str) -> bool {
+    let left_keys = app_identity_keys(left);
+    let right_keys = app_identity_keys(right);
+    left_keys
+        .iter()
+        .any(|left_key| right_keys.iter().any(|right_key| left_key == right_key))
+}
+
+fn audio_stream_matches_application(stream: &AudioStream, app_id: &str) -> bool {
+    if let Some(application_id) = stream.application_id.as_deref() {
+        application_identities_match(application_id, app_id)
+    } else {
+        application_identities_match(&stream.name, app_id)
+    }
+}
+
+pub(crate) fn audio_stream_count_for_application(snapshot: &AudioSnapshot, app_id: &str) -> usize {
+    snapshot
+        .streams
+        .iter()
+        .filter(|stream| audio_stream_matches_application(stream, app_id))
+        .count()
+}
+
+fn audio_stream_for_application_at<'a>(
+    snapshot: &'a AudioSnapshot,
+    app_id: &str,
+    index: usize,
+) -> Option<&'a AudioStream> {
+    snapshot
+        .streams
+        .iter()
+        .filter(|stream| audio_stream_matches_application(stream, app_id))
+        .nth(index)
+}
+
+fn audio_mute_icon_path(filename: &str) -> Option<std::path::PathBuf> {
+    let filename = std::path::PathBuf::from(filename);
+    let mut paths = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/svg/systray/audio-widget")
+        .join(&filename)];
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
+        })
+    {
+        paths.push(
+            data_home
+                .join("dock/svg/systray/audio-widget")
+                .join(&filename),
+        );
+    }
+    paths.push(std::path::PathBuf::from("/usr/share/dock/svg/systray/audio-widget").join(filename));
+    paths.into_iter().find(|path| path.is_file())
+}
+
+fn ensure_audio_mute_textures(
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> (Option<wgpu_api::TextureId>, Option<wgpu_api::TextureId>) {
+    let Some(renderer) = renderer else {
+        return (None, None);
+    };
+    let mut texture_for = |key: &str, filename: &str| {
+        if let Some(texture) = cached_preview_texture_id(renderer, key) {
+            return Some(texture);
+        }
+        let path = audio_mute_icon_path(filename)?;
+        let (width, height, pixels) = crate::terminal_graphics::load_image_raw_rgba(&path, 24)?;
+        renderer.upload_texture_from_pixels_cached(key, &pixels, width, height)
+    };
+    (
+        texture_for(
+            WINDOW_LIST_AUDIO_MUTE_TEXTURE,
+            "audio-speaker-left-side.svg",
+        ),
+        texture_for(WINDOW_LIST_AUDIO_MUTED_TEXTURE, "audio-speaker-muted.svg"),
+    )
+}
+
+pub(crate) fn browser_tabs_for_app(
+    bridge: Option<&BrowserTabsBridge>,
+    app_id: &str,
+) -> Vec<BrowserTab> {
+    bridge
+        .map(|bridge| bridge.tabs_for_app(app_id).into_iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn browser_tab_render_hash(mut hash: u64, tab: &BrowserTab) -> u64 {
+    hash = hash.wrapping_mul(43).wrapping_add(
+        tab.volume
+            .map_or(u64::MAX, |volume| volume.to_bits() as u64),
+    );
+    for flag in [tab.volume_supported, tab.audible, tab.active, tab.muted] {
+        hash = hash.wrapping_mul(43).wrapping_add(flag as u64);
+    }
+    hash
+}
+
+pub(crate) fn browser_tab_row_title(title: &str, active: bool) -> String {
+    format!("{}{}", if active { "  * " } else { "    " }, title)
+}
+
+pub(crate) fn window_list_rows_for_display(
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    audio_control_count: usize,
+    mut renderer: Option<&mut wgpu_api::Renderer>,
+) -> Vec<WrappedPopupRow> {
+    let mut rows = window_list_rows(row_titles, config);
+    if let Some(renderer) = renderer.as_deref_mut() {
+        let font_family = super::popup_font::register(renderer);
+        let font_size = window_list_font_size(config) * scale;
+        let text_width = window_list_text_width(config) * scale;
+        for (row, title) in rows.iter_mut().zip(row_titles) {
+            if let Some(line_count) =
+                renderer.measure_text_line_count(title, font_size, font_family, text_width)
+            {
+                include_shaped_line_count(
+                    row,
+                    line_count,
+                    window_list_font_size(config),
+                    config.popup_row_padding as f32,
+                    title,
+                    config.popup_row_height as i32,
+                );
+            }
+        }
+    }
+    reserve_audio_control_space(&mut rows, audio_control_count);
+    rows
+}
+
+fn reserve_audio_control_space(rows: &mut [WrappedPopupRow], control_count: usize) {
+    let extra_height = control_count
+        .saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize)
+        .min(i32::MAX as usize) as i32;
+    for row in rows {
+        row.height = row.height.saturating_add(extra_height);
+    }
+}
+
+fn slider_control_bounds(width: f32, config: &DockConfig) -> ((f32, f32), (f32, f32)) {
+    let right = (width
+        - config.popup_close_button_size as f32
+        - config.popup_close_button_margin as f32
+        - 8.0)
+        .max(1.0);
+    let mute_left = (right - WINDOW_LIST_AUDIO_MUTE_ICON_SIZE - 4.0).max(1.0);
+    let mute_right = (mute_left + WINDOW_LIST_AUDIO_MUTE_ICON_SIZE).min(right);
+    let track_right = (mute_left - WINDOW_LIST_AUDIO_MUTE_ICON_GAP).max(1.0);
+    let track_left = (config.popup_text_padding as f32 + WINDOW_LIST_AUDIO_LABEL_WIDTH)
+        .min((track_right - 1.0).max(0.0));
+    (
+        (track_left, track_right.max(track_left + 1.0)),
+        (mute_left, mute_right),
+    )
+}
+
+fn browser_tab_slider_track_bounds(width: f32, config: &DockConfig) -> (f32, f32) {
+    slider_control_bounds(width, config).0
+}
+
+fn audio_stream_track_bounds(width: f32, config: &DockConfig) -> (f32, f32) {
+    slider_control_bounds(width, config).0
+}
+
+fn audio_mute_icon_bounds(width: f32, config: &DockConfig) -> (f32, f32) {
+    slider_control_bounds(width, config).1
+}
+
+pub(crate) fn browser_tab_mute_icon_bounds(width: f32, config: &DockConfig) -> (f32, f32) {
+    audio_mute_icon_bounds(width, config)
+}
+
+pub(crate) fn audio_stream_slider_for_pointer(
+    snapshot: &AudioSnapshot,
+    app_id: &str,
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    popup_width: f32,
+    popup_height: f32,
+    local_x: f64,
+    local_y: f64,
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> Option<u32> {
+    let control_count = audio_stream_count_for_application(snapshot, app_id);
+    if control_count == 0 {
+        return None;
+    }
+    let rows = window_list_rows_for_display(row_titles, config, scale, control_count, renderer);
+    let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
+    let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
+    let row_top = rows_top
+        + rows
+            .iter()
+            .take(row_index)
+            .map(|row| row.height)
+            .sum::<i32>();
+    let controls_top = row_top + rows[row_index].height
+        - (control_count as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
+    let control_offset = local_y.floor() as i32 - controls_top;
+    if control_offset < 0 {
+        return None;
+    }
+    let control_index = control_offset as usize / WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize;
+    let stream = audio_stream_for_application_at(snapshot, app_id, control_index)?;
+    let control_top =
+        controls_top + (control_index as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
+    let control_center = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
+    let (track_left, track_right) = audio_stream_track_bounds(popup_width, config);
+    if (local_y - control_center).abs() <= 9.0
+        && local_x >= track_left as f64 - 6.0
+        && local_x <= track_right as f64 + 6.0
+    {
+        Some(stream.id)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn audio_stream_mute_for_pointer(
+    snapshot: &AudioSnapshot,
+    app_id: &str,
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    popup_width: f32,
+    popup_height: f32,
+    local_x: f64,
+    local_y: f64,
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> Option<(u32, bool)> {
+    let control_count = audio_stream_count_for_application(snapshot, app_id);
+    if control_count == 0 {
+        return None;
+    }
+    let rows = window_list_rows_for_display(row_titles, config, scale, control_count, renderer);
+    let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
+    let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
+    let row_top = rows_top
+        + rows
+            .iter()
+            .take(row_index)
+            .map(|row| row.height)
+            .sum::<i32>();
+    let controls_top = row_top + rows[row_index].height
+        - (control_count as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
+    let control_offset = local_y.floor() as i32 - controls_top;
+    if control_offset < 0 {
+        return None;
+    }
+    let control_index = control_offset as usize / WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize;
+    let stream = audio_stream_for_application_at(snapshot, app_id, control_index)?;
+    let control_top =
+        controls_top + (control_index as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
+    let center_y = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
+    let (icon_left, icon_right) = audio_mute_icon_bounds(popup_width, config);
+    (local_x >= icon_left as f64
+        && local_x <= icon_right as f64
+        && (local_y - center_y).abs() <= WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0)
+        .then_some((stream.id, !stream.muted))
+}
+
+pub(crate) fn browser_tab_slider_for_pointer(
+    tabs: &[BrowserTab],
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    popup_width: f32,
+    popup_height: f32,
+    local_x: f64,
+    local_y: f64,
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> Option<BrowserTab> {
+    if tabs.len() != row_titles.len() {
+        return None;
+    }
+    let rows = window_list_rows_for_display(row_titles, config, scale, 1, renderer);
+    let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
+    let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
+    let tab = tabs.get(row_index)?;
+    if !tab.volume_supported || tab.volume.is_none() {
+        return None;
+    }
+    let row_top = rows_top
+        + rows
+            .iter()
+            .take(row_index)
+            .map(|row| row.height)
+            .sum::<i32>();
+    let control_top = row_top + rows[row_index].height - WINDOW_LIST_AUDIO_CONTROL_HEIGHT;
+    let control_center = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
+    let (track_left, track_right) = browser_tab_slider_track_bounds(popup_width, config);
+    ((local_y - control_center).abs() <= 9.0
+        && local_x >= track_left as f64 - 6.0
+        && local_x <= track_right as f64 + 6.0)
+        .then(|| tab.clone())
+}
+
+pub(crate) fn browser_tab_mute_for_pointer(
+    tabs: &[BrowserTab],
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    popup_width: f32,
+    popup_height: f32,
+    local_x: f64,
+    local_y: f64,
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> Option<(BrowserTab, bool)> {
+    if tabs.len() != row_titles.len() {
+        return None;
+    }
+    let rows = window_list_rows_for_display(row_titles, config, scale, 1, renderer);
+    let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
+    let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
+    let tab = tabs.get(row_index)?;
+    let row_top = rows_top
+        + rows
+            .iter()
+            .take(row_index)
+            .map(|row| row.height)
+            .sum::<i32>();
+    let control_top = row_top + rows[row_index].height - WINDOW_LIST_AUDIO_CONTROL_HEIGHT;
+    let center_y = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
+    let (icon_left, icon_right) = browser_tab_mute_icon_bounds(popup_width, config);
+    (local_x >= icon_left as f64
+        && local_x <= icon_right as f64
+        && (local_y - center_y).abs() <= WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0)
+        .then(|| (tab.clone(), !tab.muted))
+}
+
+pub(crate) fn audio_stream_slider_volume(
+    local_x: f64,
+    popup_width: f32,
+    config: &DockConfig,
+) -> f32 {
+    let (track_left, track_right) = audio_stream_track_bounds(popup_width, config);
+    let fraction = if local_x.is_finite() {
+        ((local_x as f32 - track_left) / (track_right - track_left)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    fraction * MAX_STREAM_VOLUME
+}
+
+pub(crate) fn browser_tab_slider_volume(
+    local_x: f64,
+    popup_width: f32,
+    config: &DockConfig,
+) -> f32 {
+    let (track_left, track_right) = browser_tab_slider_track_bounds(popup_width, config);
+    if local_x.is_finite() {
+        ((local_x as f32 - track_left) / (track_right - track_left)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn append_window_list_audio_control(
+    draw_commands: &mut Vec<wgpu_api::DrawCommand>,
+    stream: &AudioStream,
+    config: &DockConfig,
+    popup_width: f32,
+    item_bottom: f32,
+    scale: f32,
+    text_color: (u8, u8, u8),
+    font_family: Option<&str>,
+    control_index: usize,
+    control_count: usize,
+    unmuted_icon: Option<wgpu_api::TextureId>,
+    muted_icon: Option<wgpu_api::TextureId>,
+) {
+    let (track_left, track_right) = audio_stream_track_bounds(config.popup_width as f32, config);
+    let track_left = track_left * scale;
+    let track_right = track_right.min(popup_width / scale) * scale;
+    let track_width = (track_right - track_left).max(1.0);
+    let center_y = item_bottom - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f32 * scale / 2.0;
+    let track_height = WINDOW_LIST_AUDIO_TRACK_HEIGHT * scale;
+    let volume = stream.volume.clamp(0.0, MAX_STREAM_VOLUME);
+    let fill_width = track_width * volume / MAX_STREAM_VOLUME;
+    let accent = wgpu_api::Color {
+        r: 0.42,
+        g: 0.75,
+        b: 1.0,
+        a: 1.0,
+    };
+
+    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+        rect: wgpu_api::Rect::new(
+            track_left,
+            center_y - track_height / 2.0,
+            track_width,
+            track_height,
+        ),
+        color: wgpu_api::Color {
+            r: 0.26,
+            g: 0.29,
+            b: 0.34,
+            a: 1.0,
+        },
+        radius: track_height / 2.0,
+        stroke: None,
+        stroke_width: 0.0,
+    });
+    if fill_width > 0.0 {
+        draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+            rect: wgpu_api::Rect::new(
+                track_left,
+                center_y - track_height / 2.0,
+                fill_width,
+                track_height,
+            ),
+            color: accent,
+            radius: track_height / 2.0,
+            stroke: None,
+            stroke_width: 0.0,
+        });
+    }
+    let unity_x = track_left + track_width * 0.5;
+    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+        rect: wgpu_api::Rect::new(
+            unity_x - scale / 2.0,
+            center_y - 5.0 * scale,
+            scale,
+            10.0 * scale,
+        ),
+        color: wgpu_api::Color {
+            r: 0.82,
+            g: 0.84,
+            b: 0.88,
+            a: 0.9,
+        },
+        radius: 0.0,
+        stroke: None,
+        stroke_width: 0.0,
+    });
+    draw_commands.push(wgpu_api::DrawCommand::Circle {
+        center: wgpu_api::Point::new(track_left + fill_width, center_y),
+        radius: 4.5 * scale,
+        color: accent,
+        stroke: None,
+        stroke_width: 0.0,
+    });
+
+    let label_color = wgpu_api::Color {
+        r: text_color.0 as f32 / 255.0,
+        g: text_color.1 as f32 / 255.0,
+        b: text_color.2 as f32 / 255.0,
+        a: 1.0,
+    };
+    draw_commands.push(window_list_title_text_command(
+        wgpu_api::Point::new(
+            config.popup_text_padding as f32 * scale,
+            center_y - 5.0 * scale,
+        ),
+        if control_count > 1 {
+            format!("{}: {:.0}%", control_index + 1, volume * 100.0)
+        } else {
+            format!("{:.0}%", volume * 100.0)
+        },
+        (window_list_font_size(config) * 0.72 * scale).max(8.0),
+        label_color,
+        0.0,
+        font_family,
+    ));
+    if let Some(texture) = if stream.muted {
+        muted_icon
+    } else {
+        unmuted_icon
+    } {
+        let (icon_left, _) = audio_mute_icon_bounds(config.popup_width as f32, config);
+        let icon_size = WINDOW_LIST_AUDIO_MUTE_ICON_SIZE * scale;
+        draw_commands.push(wgpu_api::DrawCommand::Image {
+            dest_rect: wgpu_api::Rect::new(
+                icon_left * scale,
+                center_y - icon_size / 2.0,
+                icon_size,
+                icon_size,
+            ),
+            texture,
+            source_uv: wgpu_api::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, 1.0),
+        });
+    }
+}
+
+fn append_browser_tab_audio_control(
+    draw_commands: &mut Vec<wgpu_api::DrawCommand>,
+    tab: &BrowserTab,
+    config: &DockConfig,
+    popup_width: f32,
+    item_bottom: f32,
+    scale: f32,
+    text_color: (u8, u8, u8),
+    font_family: Option<&str>,
+    unmuted_icon: Option<wgpu_api::TextureId>,
+    muted_icon: Option<wgpu_api::TextureId>,
+) {
+    let (track_left, track_right) =
+        browser_tab_slider_track_bounds(config.popup_width as f32, config);
+    let track_left = track_left * scale;
+    let track_right = track_right.min(popup_width / scale) * scale;
+    let track_width = (track_right - track_left).max(1.0);
+    let center_y = item_bottom - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f32 * scale / 2.0;
+    let track_height = WINDOW_LIST_AUDIO_TRACK_HEIGHT * scale;
+    let available_volume = if tab.volume_supported {
+        tab.volume.map(|volume| volume.clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    let fill_width = available_volume.map_or(0.0, |volume| track_width * volume);
+    let accent = wgpu_api::Color {
+        r: 0.42,
+        g: 0.75,
+        b: 1.0,
+        a: 1.0,
+    };
+    let track_color = if available_volume.is_some() {
+        wgpu_api::Color {
+            r: 0.26,
+            g: 0.29,
+            b: 0.34,
+            a: 1.0,
+        }
+    } else {
+        wgpu_api::Color {
+            r: 0.18,
+            g: 0.20,
+            b: 0.23,
+            a: 1.0,
+        }
+    };
+    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+        rect: wgpu_api::Rect::new(
+            track_left,
+            center_y - track_height / 2.0,
+            track_width,
+            track_height,
+        ),
+        color: track_color,
+        radius: track_height / 2.0,
+        stroke: None,
+        stroke_width: 0.0,
+    });
+    if fill_width > 0.0 {
+        draw_commands.push(wgpu_api::DrawCommand::Rectangle {
+            rect: wgpu_api::Rect::new(
+                track_left,
+                center_y - track_height / 2.0,
+                fill_width,
+                track_height,
+            ),
+            color: accent,
+            radius: track_height / 2.0,
+            stroke: None,
+            stroke_width: 0.0,
+        });
+    }
+    if available_volume.is_some() {
+        draw_commands.push(wgpu_api::DrawCommand::Circle {
+            center: wgpu_api::Point::new(track_left + fill_width, center_y),
+            radius: 4.5 * scale,
+            color: accent,
+            stroke: None,
+            stroke_width: 0.0,
+        });
+    }
+    let label_color = if available_volume.is_some() {
+        wgpu_api::Color {
+            r: text_color.0 as f32 / 255.0,
+            g: text_color.1 as f32 / 255.0,
+            b: text_color.2 as f32 / 255.0,
+            a: 1.0,
+        }
+    } else {
+        wgpu_api::Color {
+            r: 0.55,
+            g: 0.57,
+            b: 0.60,
+            a: 1.0,
+        }
+    };
+    draw_commands.push(window_list_title_text_command(
+        wgpu_api::Point::new(
+            config.popup_text_padding as f32 * scale,
+            center_y - 5.0 * scale,
+        ),
+        available_volume.map_or_else(
+            || "N/A".to_owned(),
+            |volume| format!("{:.0}%", volume * 100.0),
+        ),
+        (window_list_font_size(config) * 0.72 * scale).max(8.0),
+        label_color,
+        0.0,
+        font_family,
+    ));
+    if let Some(texture) = if tab.muted { muted_icon } else { unmuted_icon } {
+        let (icon_left, _) = browser_tab_mute_icon_bounds(config.popup_width as f32, config);
+        let icon_size = WINDOW_LIST_AUDIO_MUTE_ICON_SIZE * scale;
+        draw_commands.push(wgpu_api::DrawCommand::Image {
+            dest_rect: wgpu_api::Rect::new(
+                icon_left * scale,
+                center_y - icon_size / 2.0,
+                icon_size,
+                icon_size,
+            ),
+            texture,
+            source_uv: wgpu_api::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, 1.0),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        append_popup_border, aspect_fit_rect, frame_height_for_dimensions, frame_target_dimensions,
-        hovered_row_for_popup, image_matches_preview_block, preview_close_button_contains,
-        preview_close_button_rect, preview_dimensions, preview_frame_rect,
-        preview_texture_is_drawable, select_preview_texture, should_upload_preview_frame,
-        should_warn_preview_aspect_mismatch, window_list_title_text_command, WrappedPopupRow,
+        append_popup_border, append_window_list_audio_control, aspect_fit_rect,
+        audio_mute_icon_bounds, audio_stream_count_for_application,
+        audio_stream_for_application_at, audio_stream_mute_for_pointer,
+        audio_stream_slider_for_pointer, audio_stream_slider_volume, audio_stream_track_bounds,
+        browser_tab_row_title, browser_tab_slider_track_bounds, browser_tab_slider_volume,
+        frame_height_for_dimensions, frame_target_dimensions, hovered_row_for_popup,
+        image_matches_preview_block, preview_close_button_contains, preview_close_button_rect,
+        preview_dimensions, preview_frame_rect, preview_texture_is_drawable,
+        reserve_audio_control_space, select_preview_texture, should_log_preview_aspect_mismatch,
+        should_log_window_list_warning, should_upload_preview_frame,
+        should_warn_preview_aspect_mismatch, window_list_rows_for_display,
+        window_list_title_text_command, WrappedPopupRow, WINDOW_LIST_AUDIO_CONTROL_HEIGHT,
     };
     use crate::app::popup_layout::total_row_height;
-    use crate::config::PopupBorderStyle;
+    use crate::config::{DockConfig, PopupBorderStyle};
+    use crate::models::{AudioSnapshot, AudioStream, MAX_STREAM_VOLUME};
     use wgpu_api::Rect;
+
+    fn firefox_audio_snapshot(application_id: Option<&str>) -> AudioSnapshot {
+        AudioSnapshot {
+            streams: vec![AudioStream {
+                id: 77,
+                name: "Firefox".to_owned(),
+                application_id: application_id.map(str::to_owned),
+                volume: 0.75,
+                muted: false,
+            }],
+            ..AudioSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn app_stream_matching_prefers_pipewire_identity_and_uses_name_as_fallback() {
+        let snapshot = firefox_audio_snapshot(Some("org.mozilla.firefox"));
+        assert_eq!(
+            audio_stream_for_application_at(&snapshot, "firefox.desktop", 0)
+                .map(|stream| stream.id),
+            Some(77)
+        );
+        assert_eq!(
+            audio_stream_for_application_at(&snapshot, "chromium.desktop", 0),
+            None
+        );
+
+        let snapshot = firefox_audio_snapshot(None);
+        assert_eq!(
+            audio_stream_for_application_at(&snapshot, "firefox.desktop", 0)
+                .map(|stream| stream.id),
+            Some(77)
+        );
+    }
+
+    #[test]
+    fn window_list_slider_has_row_hit_target_and_full_stream_range() {
+        let snapshot = firefox_audio_snapshot(Some("firefox"));
+        let config = DockConfig::default();
+        let titles = ["Firefox — Documentation"];
+        let mut rows = super::window_list_rows(&titles, &config);
+        let original_height = rows[0].height;
+        reserve_audio_control_space(&mut rows, 1);
+        assert_eq!(
+            rows[0].height,
+            original_height + WINDOW_LIST_AUDIO_CONTROL_HEIGHT
+        );
+        let popup_height = (total_row_height(&rows) + 60) as f32;
+        let (track_left, track_right) =
+            audio_stream_track_bounds(config.popup_width as f32, &config);
+        let track_middle = f64::from((track_left + track_right) / 2.0);
+        let slider_y = f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
+
+        assert_eq!(
+            audio_stream_slider_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                track_middle,
+                slider_y,
+                None,
+            ),
+            Some(77)
+        );
+        assert_eq!(
+            audio_stream_slider_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                track_middle,
+                slider_y - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            audio_stream_slider_volume(track_left as f64, config.popup_width as f32, &config),
+            0.0
+        );
+        assert!(
+            (audio_stream_slider_volume(track_middle, config.popup_width as f32, &config)
+                - MAX_STREAM_VOLUME / 2.0)
+                .abs()
+                < 0.001
+        );
+        assert_eq!(
+            audio_stream_slider_volume(track_right as f64, config.popup_width as f32, &config),
+            MAX_STREAM_VOLUME
+        );
+    }
+
+    #[test]
+    fn browser_tab_rows_are_indented_and_reserve_independent_volume_controls() {
+        let config = DockConfig::default();
+        let active_title = browser_tab_row_title("Docs", true);
+        let inactive_title = browser_tab_row_title("Mail", false);
+        assert_eq!(active_title, "  * Docs");
+        assert_eq!(inactive_title, "    Mail");
+
+        let titles = [active_title.as_str(), inactive_title.as_str()];
+        let rows = window_list_rows_for_display(&titles, &config, 1.0, 1, None);
+        let baseline = window_list_rows_for_display(&titles, &config, 1.0, 0, None);
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|row| { row.height == baseline[0].height + WINDOW_LIST_AUDIO_CONTROL_HEIGHT }));
+    }
+
+    #[test]
+    fn multiple_application_mixers_reserve_one_control_slot_each() {
+        let config = DockConfig::default();
+        let titles = ["Firefox", "Firefox — Private"];
+        let baseline = super::window_list_rows(&titles, &config);
+        let mut rows = baseline.clone();
+        reserve_audio_control_space(&mut rows, 3);
+
+        assert_eq!(rows.len(), 2);
+        for (row, original) in rows.iter().zip(baseline) {
+            assert_eq!(
+                row.height,
+                original.height + 3 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT
+            );
+        }
+    }
+
+    #[test]
+    fn window_list_exposes_each_matching_application_stream_slider() {
+        let config = DockConfig::default();
+        let titles = ["Firefox — Documentation"];
+        let snapshot = AudioSnapshot {
+            streams: vec![
+                AudioStream {
+                    id: 77,
+                    name: "Firefox notifications".to_owned(),
+                    application_id: Some("org.mozilla.firefox".to_owned()),
+                    volume: 0.5,
+                    muted: false,
+                },
+                AudioStream {
+                    id: 88,
+                    name: "Firefox media".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    volume: 0.75,
+                    muted: true,
+                },
+            ],
+            ..AudioSnapshot::default()
+        };
+        assert_eq!(
+            audio_stream_count_for_application(&snapshot, "firefox.desktop"),
+            2
+        );
+        let baseline = super::window_list_rows(&titles, &config);
+        let popup_height =
+            (total_row_height(&baseline) + 2 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT + 60) as f32;
+        let (track_left, track_right) =
+            audio_stream_track_bounds(config.popup_width as f32, &config);
+
+        assert_eq!(
+            audio_stream_slider_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                f64::from((track_left + track_right) / 2.0),
+                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                None,
+            ),
+            Some(88),
+            "the lower slider should control the second matching stream"
+        );
+        assert_eq!(
+            audio_stream_slider_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                f64::from((track_left + track_right) / 2.0),
+                f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                None,
+            ),
+            Some(77),
+            "the upper slider should control the first matching stream"
+        );
+
+        let (mute_left, mute_right) = audio_mute_icon_bounds(config.popup_width as f32, &config);
+        let mute_x = f64::from((mute_left + mute_right) / 2.0);
+        assert_eq!(
+            audio_stream_mute_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                mute_x,
+                f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                None,
+            ),
+            Some((77, true)),
+            "the upper mute icon should mute only the first matching stream"
+        );
+        assert_eq!(
+            audio_stream_mute_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                mute_x,
+                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                None,
+            ),
+            Some((88, false)),
+            "the lower mute icon should unmute only the second matching stream"
+        );
+        assert_eq!(
+            audio_stream_slider_for_pointer(
+                &snapshot,
+                "firefox.desktop",
+                &titles,
+                &config,
+                1.0,
+                config.popup_width as f32,
+                popup_height,
+                mute_x,
+                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                None,
+            ),
+            None,
+            "a mute-icon click must not be interpreted as a slider drag"
+        );
+    }
+
+    #[test]
+    fn browser_tab_volume_slider_maps_and_clamps_the_unit_range() {
+        let config = DockConfig::default();
+        let (track_left, track_right) =
+            browser_tab_slider_track_bounds(config.popup_width as f32, &config);
+        assert_eq!(
+            browser_tab_slider_volume(track_left as f64, config.popup_width as f32, &config),
+            0.0
+        );
+        assert_eq!(
+            browser_tab_slider_volume(track_right as f64, config.popup_width as f32, &config),
+            1.0
+        );
+        assert_eq!(
+            browser_tab_slider_volume(-100.0, config.popup_width as f32, &config),
+            0.0
+        );
+        assert_eq!(
+            browser_tab_slider_volume(f64::NAN, config.popup_width as f32, &config),
+            0.0
+        );
+    }
+
+    #[test]
+    fn window_list_slider_draws_percent_label_and_unity_marker() {
+        let config = DockConfig::default();
+        let stream = AudioStream {
+            id: 77,
+            name: "Firefox".to_owned(),
+            application_id: Some("firefox".to_owned()),
+            volume: 1.5,
+            muted: false,
+        };
+        let mut commands = Vec::new();
+        append_window_list_audio_control(
+            &mut commands,
+            &stream,
+            &config,
+            config.popup_width as f32,
+            100.0,
+            1.0,
+            (255, 255, 255),
+            Some("Final Draft"),
+            0,
+            1,
+            Some(wgpu_api::TextureId::new(1)),
+            Some(wgpu_api::TextureId::new(2)),
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            wgpu_api::DrawCommand::TextWithFont { content, .. } if content == "150%"
+        )));
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, wgpu_api::DrawCommand::Circle { .. })));
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            wgpu_api::DrawCommand::Image { texture, .. }
+                if *texture == wgpu_api::TextureId::new(1)
+        )));
+        assert_eq!(commands.len(), 6);
+    }
+
+    #[test]
+    fn multiple_application_mixer_labels_are_numbered() {
+        let config = DockConfig::default();
+        let stream = AudioStream {
+            id: 88,
+            name: "Firefox media".to_owned(),
+            application_id: Some("firefox".to_owned()),
+            volume: 0.75,
+            muted: false,
+        };
+        let mut commands = Vec::new();
+        append_window_list_audio_control(
+            &mut commands,
+            &stream,
+            &config,
+            config.popup_width as f32,
+            100.0,
+            1.0,
+            (255, 255, 255),
+            Some("Final Draft"),
+            1,
+            2,
+            None,
+            None,
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            wgpu_api::DrawCommand::TextWithFont { content, .. } if content == "2: 75%"
+        )));
+    }
 
     #[test]
     fn window_list_titles_use_the_registered_popup_font() {
@@ -1886,9 +3110,23 @@ mod tests {
         let image_rect = aspect_fit_rect(frame_rect, 958, 511);
 
         assert!(!should_warn_preview_aspect_mismatch(
-            958, 511, frame_rect, image_rect, false
+            958, 511, image_rect, false
         ));
         assert!(!preview_texture_is_drawable(true, frame_rect));
+    }
+
+    #[test]
+    fn correctly_fitted_image_with_preview_inset_does_not_warn() {
+        let image_rect = Rect {
+            x: 1.0,
+            y: 0.0,
+            width: 310.0,
+            height: 124.0,
+        };
+
+        assert!(!should_warn_preview_aspect_mismatch(
+            820, 328, image_rect, true
+        ));
     }
 
     #[test]
@@ -1899,12 +3137,58 @@ mod tests {
             width: 312.0,
             height: 120.0,
         };
-        let image_rect = aspect_fit_rect(frame_rect, 958, 511);
+        let stretched_image = Rect {
+            x: frame_rect.x,
+            y: frame_rect.y,
+            width: frame_rect.width,
+            height: frame_rect.height,
+        };
 
         assert!(should_warn_preview_aspect_mismatch(
-            958, 511, frame_rect, image_rect, true
+            958,
+            511,
+            stretched_image,
+            true
         ));
         assert!(preview_texture_is_drawable(true, frame_rect));
+    }
+
+    #[test]
+    fn persistent_preview_aspect_warning_logs_once_until_it_changes_or_recovers() {
+        let stream_idx = usize::MAX - 7;
+        let image_rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 312.0,
+            height: 120.0,
+        };
+
+        assert!(should_log_preview_aspect_mismatch(
+            stream_idx, true, 958, 511, image_rect
+        ));
+        assert!(!should_log_preview_aspect_mismatch(
+            stream_idx, true, 958, 511, image_rect
+        ));
+        assert!(should_log_preview_aspect_mismatch(
+            stream_idx, true, 960, 511, image_rect
+        ));
+        assert!(!should_log_preview_aspect_mismatch(
+            stream_idx, false, 960, 511, image_rect
+        ));
+        assert!(should_log_preview_aspect_mismatch(
+            stream_idx, true, 958, 511, image_rect
+        ));
+    }
+
+    #[test]
+    fn persistent_window_list_warnings_log_once_until_the_condition_changes_or_recovers() {
+        let category = "test-window-list-warning";
+
+        assert!(should_log_window_list_warning(category, true, 1));
+        assert!(!should_log_window_list_warning(category, true, 1));
+        assert!(should_log_window_list_warning(category, true, 2));
+        assert!(!should_log_window_list_warning(category, false, 0));
+        assert!(should_log_window_list_warning(category, true, 1));
     }
 
     #[test]
