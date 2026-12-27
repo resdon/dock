@@ -1,24 +1,55 @@
+
 name: CI
 
 on:
   push:
-    branches: [main, master, 1.5.0]
+    branches: ["1.6.1"]
   pull_request:
-    branches: [main, master, 1.5.0]
+    branches: ["1.6.1"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 jobs:
+
   # ============================================================
-  # Layer 1: Rust Static Analysis and Code Quality
+  # Rust Static Analysis and Code Quality
   # ============================================================
   static-analysis:
-    name: Static Analysis
+    name: Rust Static Analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            libclang-dev \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            libpipewire-0.3-dev \
+            libglib2.0-dev \
+            libfontconfig1-dev \
+            libegl1-mesa-dev \
+            libgles2-mesa-dev \
+            libvulkan-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -32,53 +63,70 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+            wgpu-api/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Check formatting
+      # --------------------------------------------------------
+      # Formatting
+      # --------------------------------------------------------
+
+      - name: Check workspace formatting
         run: cargo fmt --all -- --check
 
-      - name: Check compilation
-        run: cargo check --workspace --all-targets
+      - name: Check wgpu-api formatting
+        run: cargo fmt --manifest-path wgpu-api/Cargo.toml -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      # --------------------------------------------------------
+      # Compilation
+      # --------------------------------------------------------
 
-      - name: Run unit tests
-        run: cargo test --workspace
+      - name: Check workspace compilation
+        run: cargo check --workspace --all-targets --all-features --locked
 
-      - name: Check duplicate dependencies
-        run: cargo tree -d
+      # --------------------------------------------------------
+      # Clippy
+      # --------------------------------------------------------
+
+      - name: Run workspace Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      # --------------------------------------------------------
+      # Unit Tests
+      # --------------------------------------------------------
+
+      - name: Run workspace tests
+        run: cargo test --workspace --all-features --locked
+
+      # --------------------------------------------------------
+      # Dependency Inspection
+      # --------------------------------------------------------
+
+      - name: Report workspace duplicate dependencies
+        run: cargo tree --workspace --duplicates --locked
+
+      - name: Report wgpu-api duplicate dependencies
+        run: cargo tree --manifest-path wgpu-api/Cargo.toml --duplicates --locked
+
+      # --------------------------------------------------------
+      # Release Build
+      # --------------------------------------------------------
+
+      - name: Build all release binaries
+        run: cargo build --release --all-features --bins --locked
 
   # ============================================================
-  # Dependency Security
+  # Dependency Security Audit
   # ============================================================
   dependency-audit:
     name: Dependency Security
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Run cargo audit
-        run: cargo audit
-
-  # ============================================================
-  # wgpu-api Full Test Suite
-  # ============================================================
-  # wgpu-api is not a workspace member, so `cargo test --workspace` skips it.
-  # This job runs the full test suite for the wgpu-api crate, not just physics.
-  wgpu-api-tests:
-    name: wgpu-api Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -89,13 +137,75 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+          key: ${{ runner.os }}-audit-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-audit-
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit main workspace dependencies
+        run: cargo audit
+
+      - name: Audit wgpu-api dependencies
+        working-directory: wgpu-api
+        run: cargo audit
+
+  # ============================================================
+  # wgpu-api Full Test Suite
+  # ============================================================
+  # wgpu-api is a path dependency, but NOT a workspace member.
+  # The root workspace therefore does not run its own unit tests.
+  # Test and lint it independently using its own Cargo.lock.
+  # ============================================================
+  wgpu-api-tests:
+    name: wgpu-api Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libclang-dev \
+            libegl1-mesa-dev \
+            libgles2-mesa-dev \
+            libvulkan-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
             target
+            wgpu-api/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Run wgpu-api tests
-        run: cd wgpu-api && cargo test
+      - name: Check formatting
+        run: cargo fmt --manifest-path wgpu-api/Cargo.toml -- --check
+
+      - name: Check compilation
+        run: cargo check --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked -- -D warnings
+
+      - name: Run complete test suite
+        run: cargo test --manifest-path wgpu-api/Cargo.toml --all-features --locked
 
   # ============================================================
   # Documentation
@@ -103,8 +213,27 @@ jobs:
   docs:
     name: Build Documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libclang-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libpipewire-0.3-dev \
+            libglib2.0-dev \
+            libfontconfig1-dev \
+            libegl1-mesa-dev \
+            libgles2-mesa-dev \
+            libvulkan-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -116,16 +245,25 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+            wgpu-api/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Build documentation
-        run: cargo doc --workspace --no-deps
+      - name: Build workspace documentation
+        run: cargo doc --workspace --all-features --no-deps --locked
+
+      - name: Build wgpu-api documentation
+        run: cargo doc --manifest-path wgpu-api/Cargo.toml --all-features --no-deps --locked
 
   # ============================================================
-  # Note: GPU integration tests require a Vulkan-capable runner
-  # with a Wayland compositor, which is not available on standard
-  # GitHub Actions runners. These tests must be run locally or
-  # on a self-hosted runner with GPU support.
+  # GPU Integration Testing
+  # ============================================================
+  # Full GPU / Wayland compositor tests require a real graphics
+  # device and a running compositor.
+  #
+  # Standard GitHub-hosted runners do not provide the same
+  # environment as a real Wayland desktop.
+  #
+  # Run these tests locally or on a self-hosted GPU runner.
   # ============================================================
