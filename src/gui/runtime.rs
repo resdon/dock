@@ -6,7 +6,7 @@
 
 use smithay_client_toolkit::seat::{
     keyboard::{KeyEvent, Keysym},
-    pointer::{BTN_LEFT, BTN_RIGHT, PointerEvent, PointerEventKind},
+    pointer::{PointerEvent, PointerEventKind, BTN_LEFT, BTN_RIGHT},
 };
 
 use super::generic_window::{
@@ -14,7 +14,7 @@ use super::generic_window::{
     PopupMenuItem, PopupMenuItemKind, SelectionOperation, Table, TableSelectionMode, TextField,
     TextSelection, WindowElement, WindowHeaderButton,
 };
-use super::render::{GuiVisualState, GuiWindow, header_control_id};
+use super::render::{header_control_id, GuiVisualState, GuiWindow};
 use crate::geometry::Point;
 
 /// A built-in operation the host may perform in response to generic GUI input.
@@ -2865,7 +2865,7 @@ fn popup_menus_mut(window: &mut GuiWindow) -> Vec<&mut PopupMenu> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuiAccessibilityAction, GuiOperation, GuiWindowRuntime, select_table_row};
+    use super::{select_table_row, GuiAccessibilityAction, GuiOperation, GuiWindowRuntime};
     use crate::geometry::Point;
     use crate::gui::generic_window::{
         Button, ButtonClickBehavior, PopupMenu, PopupMenuItem, SelectionOperation, Table,
@@ -2908,13 +2908,11 @@ mod tests {
         let mut runtime = runtime();
         runtime.pointer_press(BTN_LEFT, Point::new(15.0, 15.0));
         runtime.pointer_release(BTN_LEFT, Point::new(15.0, 15.0));
-        assert!(
-            runtime
-                .take_actions()
-                .iter()
-                .any(|action| action.element_id == "save"
-                    && action.operation == Some(GuiOperation::Activate))
-        );
+        assert!(runtime
+            .take_actions()
+            .iter()
+            .any(|action| action.element_id == "save"
+                && action.operation == Some(GuiOperation::Activate)));
     }
 
     #[test]
@@ -2960,27 +2958,21 @@ mod tests {
         assert_eq!(button_node.position, Point::new(10.0, 10.0));
         assert!(button_node.enabled && button_node.focusable);
 
-        assert!(
-            runtime
-                .perform_accessibility_action("save", GuiAccessibilityAction::Focus)
-                .unwrap()
-        );
+        assert!(runtime
+            .perform_accessibility_action("save", GuiAccessibilityAction::Focus)
+            .unwrap());
         assert_eq!(runtime.visual.focused.as_deref(), Some("save"));
-        assert!(
-            runtime
-                .perform_accessibility_action("save", GuiAccessibilityAction::Activate)
-                .unwrap()
-        );
+        assert!(runtime
+            .perform_accessibility_action("save", GuiAccessibilityAction::Activate)
+            .unwrap());
         assert!(runtime.take_actions().iter().any(|action| {
             action.element_id == "save"
                 && action.event == super::InteractionEvent::Click
                 && action.operation == Some(GuiOperation::Activate)
         }));
-        assert!(
-            !runtime
-                .perform_accessibility_action("unknown", GuiAccessibilityAction::Activate)
-                .unwrap()
-        );
+        assert!(!runtime
+            .perform_accessibility_action("unknown", GuiAccessibilityAction::Activate)
+            .unwrap());
     }
 
     #[test]
@@ -3156,12 +3148,10 @@ mod tests {
                 .map(|field| field.value.as_str()),
             Some("я")
         );
-        assert!(
-            runtime
-                .take_actions()
-                .iter()
-                .any(|action| action.event == super::InteractionEvent::ValueChanged)
-        );
+        assert!(runtime
+            .take_actions()
+            .iter()
+            .any(|action| action.event == super::InteractionEvent::ValueChanged));
     }
 
     #[test]

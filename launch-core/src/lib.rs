@@ -13,7 +13,7 @@ use std::path::Path;
 pub const PIN_SCHEMA_VERSION: u32 = 3;
 
 /// Stable identity for one pin; it is not the application's desktop ID.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PinId(pub String);
 
@@ -21,12 +21,6 @@ impl PinId {
     /// Creates a pin identity from its persisted opaque value.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
-    }
-}
-
-impl Default for PinId {
-    fn default() -> Self {
-        Self(String::new())
     }
 }
 
@@ -784,7 +778,7 @@ mod tests {
             .transition(&id, LaunchStatus::WindowObserved)
             .unwrap();
         assert_eq!(tracker.status(&id), Some(LaunchStatus::WindowObserved));
-        assert!(tracker.begin(id.clone()) == false);
+        assert!(!tracker.begin(id.clone()));
         assert!(tracker.transition(&id, LaunchStatus::Dispatching).is_err());
     }
 

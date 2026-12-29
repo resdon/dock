@@ -253,7 +253,10 @@ impl FontDatabase {
         self.entries.push(entry);
 
         // Update family mapping
-        self.families.entry(family).or_insert_with(Vec::new).push(id);
+        self.families
+            .entry(family)
+            .or_insert_with(Vec::new)
+            .push(id);
 
         Ok(id)
     }

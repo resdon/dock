@@ -160,9 +160,12 @@ impl DmabufPool {
             if let Some(pos) = queue.iter().position(|e| e.buffer_id == buffer_id) {
                 let entry = queue.remove(pos).unwrap();
                 self.fallback_memory_bytes.set(
-                    self.fallback_memory_bytes.get().saturating_sub(entry.memory_bytes),
+                    self.fallback_memory_bytes
+                        .get()
+                        .saturating_sub(entry.memory_bytes),
                 );
-                self.fallback_count.set(self.fallback_count.get().saturating_sub(1));
+                self.fallback_count
+                    .set(self.fallback_count.get().saturating_sub(1));
             }
         }
         false
@@ -209,15 +212,22 @@ impl DmabufPool {
     }
 
     /// FIX (v1.5.5): Set the buffer ID for a fallback (unpooled) texture.
-    pub fn set_fallback_buffer_id(&self, buffer_id: wayland_client::backend::ObjectId, memory_bytes: u64) {
+    pub fn set_fallback_buffer_id(
+        &self,
+        buffer_id: wayland_client::backend::ObjectId,
+        memory_bytes: u64,
+    ) {
         let mut queue = self.fallback_queue.borrow_mut();
         // Evict oldest if at capacity
         while queue.len() >= self.max_fallback_count as usize {
             if let Some(entry) = queue.pop_front() {
                 self.fallback_memory_bytes.set(
-                    self.fallback_memory_bytes.get().saturating_sub(entry.memory_bytes),
+                    self.fallback_memory_bytes
+                        .get()
+                        .saturating_sub(entry.memory_bytes),
                 );
-                self.fallback_count.set(self.fallback_count.get().saturating_sub(1));
+                self.fallback_count
+                    .set(self.fallback_count.get().saturating_sub(1));
             }
         }
         queue.push_back(FallbackEntry {
@@ -247,7 +257,8 @@ impl DmabufPool {
                         }
                     }
                     let freed: u64 = entry.slots.iter().map(|s| s.memory_bytes).sum();
-                    self.current_memory_bytes.set(self.current_memory_bytes.get() - freed);
+                    self.current_memory_bytes
+                        .set(self.current_memory_bytes.get() - freed);
                 }
             } else {
                 break;
@@ -278,7 +289,10 @@ impl DmabufPool {
         dmabuf_state: &DmabufState,
         width: u32,
         height: u32,
-    ) -> Result<(wgpu::Texture, DmabufExportInfo, Option<((u32, u32), usize)>), Box<dyn std::error::Error>> {
+    ) -> Result<
+        (wgpu::Texture, DmabufExportInfo, Option<((u32, u32), usize)>),
+        Box<dyn std::error::Error>,
+    > {
         let key = (width, height);
         let slot_memory = (width as u64) * (height as u64) * 4;
 
@@ -324,11 +338,20 @@ impl DmabufPool {
 
         // Pool size limit: 3 slots per dimension (triple-buffering)
         if entry.slots.len() < 3 {
-            let target = create_dmabuf_slot(adapter, device, qh, dmabuf_state, width, height, slot_memory)?;
+            let target = create_dmabuf_slot(
+                adapter,
+                device,
+                qh,
+                dmabuf_state,
+                width,
+                height,
+                slot_memory,
+            )?;
             let texture = target.texture.clone();
             let info = target.export_info.clone();
             let idx = entry.slots.len();
-            self.current_memory_bytes.set(self.current_memory_bytes.get() + slot_memory);
+            self.current_memory_bytes
+                .set(self.current_memory_bytes.get() + slot_memory);
             entry.slots.push(target);
             return Ok((texture, info, Some((key, idx))));
         }
@@ -337,10 +360,10 @@ impl DmabufPool {
         // This avoids blocking the render thread
         let (texture, info) = create_fresh_dmabuf_slot(adapter, device, width, height)?;
         // FIX (v1.5.5): Track fallback texture memory so the budget is a true hard limit.
-        self.fallback_memory_bytes.set(
-            self.fallback_memory_bytes.get().saturating_add(slot_memory),
-        );
-        self.fallback_count.set(self.fallback_count.get().saturating_add(1));
+        self.fallback_memory_bytes
+            .set(self.fallback_memory_bytes.get().saturating_add(slot_memory));
+        self.fallback_count
+            .set(self.fallback_count.get().saturating_add(1));
         if self.fallback_count.get().is_multiple_of(10) {
             eprintln!(
                 "[DMABUF] Pool: {} fallback textures active ({} MB pooled + {} MB fallback)",
@@ -374,7 +397,12 @@ impl DmabufPool {
     /// Returns `(pooled_bytes, pooled_slot_count, fallback_bytes, fallback_count)`.
     pub fn stats(&self) -> (u64, u64, u64, u64) {
         let pooled_bytes = self.current_memory_bytes.get();
-        let pooled_slots = self.slots.borrow().values().map(|e| e.slots.len() as u64).sum();
+        let pooled_slots = self
+            .slots
+            .borrow()
+            .values()
+            .map(|e| e.slots.len() as u64)
+            .sum();
         let fallback_bytes = self.fallback_memory_bytes.get();
         let fallback_count = self.fallback_count.get();
         (pooled_bytes, pooled_slots, fallback_bytes, fallback_count)
@@ -422,7 +450,10 @@ fn create_dmabuf_slot(
             .iter()
             .map(|p| -> Result<DmabufPlane, String> {
                 Ok(DmabufPlane {
-                    fd: p.fd.try_clone().map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?,
+                    fd: p
+                        .fd
+                        .try_clone()
+                        .map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?,
                     offset: p.offset,
                     stride: p.stride,
                 })
@@ -479,7 +510,10 @@ fn create_fresh_dmabuf_slot(
             .iter()
             .map(|p| -> Result<DmabufPlane, String> {
                 Ok(DmabufPlane {
-                    fd: p.fd.try_clone().map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?,
+                    fd: p
+                        .fd
+                        .try_clone()
+                        .map_err(|e| format!("Failed to clone dmabuf fd: {}", e))?,
                     offset: p.offset,
                     stride: p.stride,
                 })
@@ -521,7 +555,8 @@ pub fn create_buffer_from_export(
         export_info.width as i32,
         export_info.height as i32,
         export_info.fourcc as u32,
-        wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty(),
+        wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty(
+        ),
         qh,
     );
 
@@ -572,7 +607,15 @@ pub fn export_dmabuf_buffer(
     height: u32,
 ) -> Result<DmabufRenderTarget, Box<dyn std::error::Error>> {
     let memory_bytes = (width as u64) * (height as u64) * 4;
-    let slot = create_dmabuf_slot(adapter, device, qh, dmabuf_state, width, height, memory_bytes)?;
+    let slot = create_dmabuf_slot(
+        adapter,
+        device,
+        qh,
+        dmabuf_state,
+        width,
+        height,
+        memory_bytes,
+    )?;
     let buffer = create_buffer_from_export(dmabuf_state, qh, &slot.export_info)?;
     Ok(DmabufRenderTarget {
         texture: slot.texture,

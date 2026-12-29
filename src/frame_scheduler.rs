@@ -79,21 +79,21 @@ pub struct FrameScheduler {
     /// Maximum frames per second for animation-driven redraws.
     #[allow(dead_code)]
     max_fps: f64,
-    
+
     /// Duration between frames at max_fps.
     frame_interval: Duration,
-    
+
     /// When the last frame was actually rendered.
     last_frame_time: Option<Instant>,
-    
+
     /// Whether visual content changed since the last render decision.
     /// Reset after each `should_render()` call.
     content_changed: bool,
-    
+
     /// Whether any animations are currently active (fades, bounces, etc.).
     /// Used to distinguish animation-driven redraws from event-driven ones.
     animations_active: bool,
-    
+
     /// When true, the scheduler renders continuously at max_fps regardless of
     /// whether animations are active or content has changed.
     continuous_render: bool,
@@ -310,7 +310,7 @@ mod tests {
         let mut scheduler = FrameScheduler::new();
         scheduler.on_frame_rendered();
         std::thread::sleep(Duration::from_millis(10));
-        
+
         scheduler.mark_content_changed();
         assert!(scheduler.should_render(true));
     }
@@ -321,7 +321,7 @@ mod tests {
         scheduler.set_continuous_render(false);
         scheduler.on_frame_rendered();
         std::thread::sleep(Duration::from_millis(10));
-        
+
         // No content change, no animations, continuous render off
         assert!(!scheduler.should_render(true));
     }
@@ -331,10 +331,10 @@ mod tests {
         let mut scheduler = FrameScheduler::with_max_fps(60.0);
         scheduler.set_animations_active(true);
         scheduler.on_frame_rendered();
-        
+
         // Too soon — should not render
         assert!(!scheduler.should_render(true));
-        
+
         // Wait for frame interval
         std::thread::sleep(scheduler.frame_interval + Duration::from_millis(1));
         assert!(scheduler.should_render(true));

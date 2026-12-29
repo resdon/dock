@@ -3350,14 +3350,12 @@ mod tests {
         length.size = WindowDimensions::new(641.0, 180.0);
         assert!(!length.is_valid());
         assert!(!WindowDimensions::new(f64::NAN, 1.0).is_valid());
-        assert!(
-            !TableLength::new(
-                WindowDimensions::new(1.0, 1.0),
-                Some(WindowDimensions::new(1.0, f64::INFINITY)),
-                false,
-            )
-            .is_valid()
-        );
+        assert!(!TableLength::new(
+            WindowDimensions::new(1.0, 1.0),
+            Some(WindowDimensions::new(1.0, f64::INFINITY)),
+            false,
+        )
+        .is_valid());
     }
 
     #[test]
@@ -3484,23 +3482,19 @@ mod tests {
 
         table.rows[0].cells.clear();
         assert!(!table.is_valid());
-        assert!(
-            table
-                .validation_errors()
-                .iter()
-                .any(|error| error.path == "rows[0].cells")
-        );
+        assert!(table
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "rows[0].cells"));
         table.rows[0].cells.push("Firefox".to_owned());
 
         table.rows.push(TableRow::new("row", 100.0, 20.0));
         table.rows[1].cells.push("Steam".to_owned());
         assert!(!table.is_valid());
-        assert!(
-            table
-                .validation_errors()
-                .iter()
-                .any(|error| error.path == "rows[1].id")
-        );
+        assert!(table
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "rows[1].id"));
 
         table.rows[1].id = "other-row".to_owned();
         assert!(table.is_valid());
@@ -3508,12 +3502,10 @@ mod tests {
             .columns
             .push(TableColumn::new("name", "Duplicate", 50.0, 20.0));
         assert!(!table.is_valid());
-        assert!(
-            table
-                .validation_errors()
-                .iter()
-                .any(|error| error.path == "columns[1].id")
-        );
+        assert!(table
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "columns[1].id"));
     }
 
     #[test]
@@ -3530,12 +3522,10 @@ mod tests {
             table.rows.push(row);
         }
         assert!(!table.is_valid());
-        assert!(
-            table
-                .validation_errors()
-                .iter()
-                .any(|error| error.path == "rows")
-        );
+        assert!(table
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "rows"));
 
         let mut menu = PopupMenu::new(
             "menu",
@@ -3554,11 +3544,10 @@ mod tests {
             )],
         ));
         assert!(!menu.is_valid());
-        assert!(
-            menu.validation_errors()
-                .iter()
-                .any(|error| error.path == "items[1].children[0].id")
-        );
+        assert!(menu
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "items[1].children[0].id"));
     }
 
     #[test]
@@ -3628,12 +3617,10 @@ mod tests {
         assert!(!table.begin_drag_selection(overflow_position, SelectionOperation::Replace));
 
         let popup = PopupMenu::new("menu", overflow_position, dimensions);
-        assert!(
-            popup
-                .validation_errors()
-                .iter()
-                .any(|error| error.path == "dimensions")
-        );
+        assert!(popup
+            .validation_errors()
+            .iter()
+            .any(|error| error.path == "dimensions"));
 
         let mut nested = DynamicValue::Number(f64::NAN);
         for _ in 0..2048 {
@@ -3760,13 +3747,11 @@ mod tests {
         assert!(!selection.update(Point::new(f64::NAN, 1.0)));
         assert_eq!(selection.finish(), Some(selection.bounds()));
         assert!(!selection.update(Point::new(0.0, 0.0)));
-        assert!(
-            super::DragSelection::begin(
-                Point::new(f64::INFINITY, 0.0),
-                SelectionOperation::Replace
-            )
-            .is_none()
-        );
+        assert!(super::DragSelection::begin(
+            Point::new(f64::INFINITY, 0.0),
+            SelectionOperation::Replace
+        )
+        .is_none());
     }
 
     #[test]

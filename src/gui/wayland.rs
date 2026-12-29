@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 
 use smithay_client_toolkit::seat::{keyboard::KeyEvent, pointer::PointerEvent};
-use wayland_client::{Proxy, backend::ObjectId, protocol::wl_surface::WlSurface};
+use wayland_client::{backend::ObjectId, protocol::wl_surface::WlSurface, Proxy};
 use wgpu_api::DrawCommand;
 
 use super::{
     generic_window::GuiValidationError,
-    render::{GuiTheme, GuiWindow, build_draw_commands},
+    render::{build_draw_commands, GuiTheme, GuiWindow},
     runtime::{GuiAccessibilityAction, GuiAccessibilityNode, GuiAction, GuiWindowRuntime},
 };
 

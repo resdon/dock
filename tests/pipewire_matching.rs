@@ -30,9 +30,7 @@ fn test_strip_portal_hash() {
         "dock"
     );
     assert_eq!(
-        strip_portal_hash(
-            "Trump Was Never The REAL Problem (e0bea6a97d79518c37c3e2539b1e93e2)"
-        ),
+        strip_portal_hash("Trump Was Never The REAL Problem (e0bea6a97d79518c37c3e2539b1e93e2)"),
         "Trump Was Never The REAL Problem"
     );
 
@@ -135,24 +133,28 @@ fn test_app_id_filtering_logic() {
     }
 
     // Same app — should NOT skip
-    assert!(
-        !should_skip_different_app(&Some("microsoft-edge".to_string()), &Some("microsoft-edge".to_string()))
-    );
+    assert!(!should_skip_different_app(
+        &Some("microsoft-edge".to_string()),
+        &Some("microsoft-edge".to_string())
+    ));
 
     // Different app — SHOULD skip (this is the cross-app mixing prevention)
-    assert!(
-        should_skip_different_app(&Some("microsoft-edge".to_string()), &Some("org.pcsx2.PCmanFM-Qt".to_string()))
-    );
+    assert!(should_skip_different_app(
+        &Some("microsoft-edge".to_string()),
+        &Some("org.pcsx2.PCmanFM-Qt".to_string())
+    ));
 
     // Stream has no app_id — allow match (graceful degradation)
-    assert!(
-        !should_skip_different_app(&Some("microsoft-edge".to_string()), &None)
-    );
+    assert!(!should_skip_different_app(
+        &Some("microsoft-edge".to_string()),
+        &None
+    ));
 
     // Query has no app_id — allow match
-    assert!(
-        !should_skip_different_app(&None, &Some("microsoft-edge".to_string()))
-    );
+    assert!(!should_skip_different_app(
+        &None,
+        &Some("microsoft-edge".to_string())
+    ));
 
     // Both None — allow match
     assert!(!should_skip_different_app(&None, &None));
@@ -179,7 +181,10 @@ fn test_no_last_resort_fallback() {
 
     if !title_match_found && !has_last_resort_fallback {
         // Correct behavior: return None
-        assert!(true, "No last resort fallback — returns None when no title match");
+        assert!(
+            true,
+            "No last resort fallback — returns None when no title match"
+        );
     }
 }
 
@@ -228,7 +233,10 @@ fn test_short_title_partial_match_skipped() {
     let title_words: Vec<&str> = title.split_whitespace().collect();
     let is_short_single_word = title_words.len() <= 1 && title.len() <= 4;
 
-    assert!(is_short_single_word, "Short single-word titles should skip partial match");
+    assert!(
+        is_short_single_word,
+        "Short single-word titles should skip partial match"
+    );
 
     // But startswith still works
     let portal_title = "dock – ```".to_lowercase();

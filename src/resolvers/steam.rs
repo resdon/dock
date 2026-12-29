@@ -359,7 +359,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            find_appid_by_manifest(&[root.clone()], "gamescope", "Counter-Strike 2"),
+            find_appid_by_manifest(std::slice::from_ref(&root), "gamescope", "Counter-Strike 2"),
             None
         );
 
@@ -384,7 +384,7 @@ mod tests {
 
         assert_eq!(
             resolve_steam_app_id(
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 "gamescope",
                 "Counter-Strike 2",
                 &sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()).unwrap(),
@@ -404,7 +404,10 @@ mod tests {
         let wrong_game_icon = cache_dir.join("7300_icon.jpg");
         fs::write(&wrong_game_icon, b"icon").unwrap();
 
-        assert_eq!(find_steam_icon_in_cache(&[root.clone()], "730"), None);
+        assert_eq!(
+            find_steam_icon_in_cache(std::slice::from_ref(&root), "730"),
+            None
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -420,7 +423,10 @@ mod tests {
         fs::write(&game_icon, b"game icon").unwrap();
 
         let appid = steam_app_id_from_icon_name("steam_icon_730").unwrap();
-        assert_eq!(find_steam_icon(&[root.clone()], appid), Some(game_icon));
+        assert_eq!(
+            find_steam_icon(std::slice::from_ref(&root), appid),
+            Some(game_icon)
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

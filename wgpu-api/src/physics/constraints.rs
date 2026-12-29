@@ -816,10 +816,7 @@ impl AlignmentConstraint {
             return;
         }
 
-        let align_x = matches!(
-            self.axis,
-            AlignmentAxis::Horizontal | AlignmentAxis::Both
-        );
+        let align_x = matches!(self.axis, AlignmentAxis::Horizontal | AlignmentAxis::Both);
         let align_y = matches!(self.axis, AlignmentAxis::Vertical | AlignmentAxis::Both);
 
         if align_x {

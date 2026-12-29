@@ -1322,7 +1322,7 @@ mod tests {
             }),
             None,
         );
-        assert!(other_session.set.get("QT_QPA_PLATFORMTHEME").is_none());
+        assert!(!other_session.set.contains_key("QT_QPA_PLATFORMTHEME"));
 
         let mut removed = request(LaunchTarget::Desktop {
             desktop_id: "org.example.QtApp.desktop".to_owned(),
@@ -1332,7 +1332,7 @@ mod tests {
             .remove
             .push("QT_QPA_PLATFORMTHEME".to_owned());
         let policy = launch_environment_policy_with_theme(&removed, Some("kvantum"));
-        assert!(policy.set.get("QT_QPA_PLATFORMTHEME").is_none());
+        assert!(!policy.set.contains_key("QT_QPA_PLATFORMTHEME"));
         assert!(policy
             .remove
             .iter()

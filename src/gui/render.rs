@@ -10,10 +10,9 @@ use wgpu_api::{Color, DrawCommand, Rect, TextureId};
 
 use super::generic_window::{
     Button, CustomTexture, ElementBehavior, GenericWindow, GuiValidationError, Image, Label,
-    MAX_POPUP_MENU_DEPTH, PopupMenu, PopupMenuItem, PopupMenuItemKind, ProgressBar,
-    ProgressBarOrientation, Table, TableBorderSides, TableCellAlignment, TableScrollbarMode,
-    WindowBorderStyle, WindowElement, WindowFooter, WindowHeader, WindowHeaderButton,
-    WindowSection,
+    PopupMenu, PopupMenuItem, PopupMenuItemKind, ProgressBar, ProgressBarOrientation, Table,
+    TableBorderSides, TableCellAlignment, TableScrollbarMode, WindowBorderStyle, WindowElement,
+    WindowFooter, WindowHeader, WindowHeaderButton, WindowSection, MAX_POPUP_MENU_DEPTH,
 };
 use crate::geometry::Point;
 
@@ -1734,8 +1733,8 @@ pub fn header_control_id(header_id: &str, role: WindowHeaderButton) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        GuiTheme, GuiVisualState, GuiWindow, ValidatedGuiWindow, build_draw_commands,
-        validate_window,
+        build_draw_commands, validate_window, GuiTheme, GuiVisualState, GuiWindow,
+        ValidatedGuiWindow,
     };
     use crate::geometry::Point;
     use crate::gui::generic_window::{
@@ -1967,20 +1966,16 @@ mod tests {
         )));
         window.sections.push(section);
         let errors = validate_window(&window);
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.path.contains("elements[0]"))
-        );
-        assert!(
-            build_draw_commands(
-                &window,
-                &GuiVisualState::default(),
-                &GuiTheme::default(),
-                |_| None
-            )
-            .is_err()
-        );
+        assert!(errors
+            .iter()
+            .any(|error| error.path.contains("elements[0]")));
+        assert!(build_draw_commands(
+            &window,
+            &GuiVisualState::default(),
+            &GuiTheme::default(),
+            |_| None
+        )
+        .is_err());
     }
 
     #[test]
@@ -2006,16 +2001,12 @@ mod tests {
             |_| None,
         )
         .unwrap();
-        assert!(
-            !commands
-                .iter()
-                .any(|command| matches!(command, wgpu_api::DrawCommand::Image { .. }))
-        );
-        assert!(
-            commands
-                .iter()
-                .any(|command| matches!(command, wgpu_api::DrawCommand::Rectangle { .. }))
-        );
+        assert!(!commands
+            .iter()
+            .any(|command| matches!(command, wgpu_api::DrawCommand::Image { .. })));
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, wgpu_api::DrawCommand::Rectangle { .. })));
     }
 
     #[test]
@@ -2180,11 +2171,9 @@ mod tests {
         section.elements.push(WindowElement::PopupMenu(menu));
         window.sections.push(section);
 
-        assert!(
-            validate_window(&window)
-                .iter()
-                .any(|error| error.message.contains("unique in a window"))
-        );
+        assert!(validate_window(&window)
+            .iter()
+            .any(|error| error.message.contains("unique in a window")));
     }
 
     #[test]
@@ -2200,11 +2189,10 @@ mod tests {
         );
         menu.items.push(item);
 
-        assert!(
-            menu.validation_errors()
-                .iter()
-                .any(|error| error.message.contains("maximum submenu depth"))
-        );
+        assert!(menu
+            .validation_errors()
+            .iter()
+            .any(|error| error.message.contains("maximum submenu depth")));
     }
 
     #[test]
@@ -2359,10 +2347,8 @@ mod tests {
         let mut window = GuiWindow::new(Point::new(0.0, 0.0), WindowDimensions::new(80.0, 40.0));
         window.corner_radius = -1.0;
 
-        assert!(
-            validate_window(&window)
-                .iter()
-                .any(|error| error.path == "corner_radius")
-        );
+        assert!(validate_window(&window)
+            .iter()
+            .any(|error| error.path == "corner_radius"));
     }
 }
