@@ -11,7 +11,6 @@ use walkdir::WalkDir;
 // Base64 engine for terminal protocol payloads
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-use linicon::lookup_icon;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryHandler, RegistryState};
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 use wayland_client::globals::registry_queue_init;
@@ -145,24 +144,16 @@ fn query_desktop_file_metadata(app_id: &str) -> (Option<String>, Option<String>)
     (found_name, found_icon)
 }
 
-// Purely dynamic icon path location via linicon and filesystem traversal
+// Resolve application icons through Dock's shared XDG resolver before searching fallbacks.
 fn locate_actual_icon_path(icon_name: &str, app_id: &str) -> Option<PathBuf> {
     if !icon_name.is_empty() {
-        if let Some(icon) = lookup_icon(icon_name)
-            .from_theme("hicolor")
-            .next()
-            .and_then(|res| res.ok())
-        {
-            return Some(icon.path);
+        if let Some(icon_path) = library::resolvers::get_icon_path(icon_name) {
+            return Some(icon_path);
         }
     }
     if !app_id.is_empty() {
-        if let Some(icon) = lookup_icon(app_id)
-            .from_theme("hicolor")
-            .next()
-            .and_then(|res| res.ok())
-        {
-            return Some(icon.path);
+        if let Some(icon_path) = library::resolvers::get_icon_path(app_id) {
+            return Some(icon_path);
         }
     }
 
