@@ -84,7 +84,7 @@ impl PhysicsSolver {
     }
 
     /// Solve all collisions for a set of bodies.
-    pub fn solve(&mut self, bodies: &mut Vec<PhysicsBody>) {
+    pub fn solve(&mut self, bodies: &mut [PhysicsBody]) {
         self.stats = SolverStats::new();
         let iterations = self.config.iterations;
         let position_correction = self.config.position_correction;
@@ -195,7 +195,7 @@ impl PhysicsSolver {
     }
 
     /// Apply velocity thresholds to sleeping bodies.
-    pub fn apply_sleep_threshold(&self, bodies: &mut Vec<PhysicsBody>) {
+    pub fn apply_sleep_threshold(&self, bodies: &mut [PhysicsBody]) {
         for body in bodies.iter_mut() {
             if body.should_sleep(self.config.velocity_threshold) {
                 body.put_to_sleep();
@@ -206,7 +206,7 @@ impl PhysicsSolver {
     /// Warm start: apply previous frame's impulses.
     pub fn warm_start(
         &self,
-        _bodies: &mut Vec<PhysicsBody>,
+        _bodies: &mut [PhysicsBody],
         _previous_impulses: &[(BodyId, BodyId, Vector2D)],
     ) {
         // Warm starting caches previous impulses for faster convergence

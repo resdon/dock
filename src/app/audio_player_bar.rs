@@ -3,16 +3,15 @@
 //! Always-visible media player card showing the current track and controls.
 //! Renders via wgpu GPU using DrawCommands and DMA-BUF.
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
-};
-use wayland_client::{Proxy, QueueHandle};
+use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::Proxy;
 
 use crate::{
     models::AudioSnapshot,
-    state::AppState,
     types::{DockInstance, PopupSurface},
 };
+
+use super::draw::RenderResources;
 
 // Audio player bar layout constants
 const COMPACT_X: i32 = 0;
@@ -26,17 +25,20 @@ fn player_position() -> (i32, i32) {
 
 pub fn draw_audio_player_bar(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _pool: &mut smithay_client_toolkit::shm::slot::SlotPool,
-    compositor: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     snapshot: &AudioSnapshot,
     visible: bool,
     alpha: f32,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state: compositor,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     if dock.audio_player_bar.is_none() {
         let surface = compositor.create_surface(qh);
         let Some(sc) = subcompositor else {

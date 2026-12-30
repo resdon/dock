@@ -5,18 +5,13 @@
 
 use wayland_client::Proxy;
 
-use smithay_client_toolkit::dmabuf::DmabufState;
-use smithay_client_toolkit::{
-    compositor::CompositorState, shell::WaylandSurface, shm::slot::SlotPool,
-};
-use wayland_client::QueueHandle;
+use smithay_client_toolkit::shell::WaylandSurface;
 
 use crate::config::DockConfig;
-use crate::geometry::popup::{PopupGeometry, PopupType};
-use crate::state::AppState;
+use crate::geometry::popup::{PopupGeometry, PopupPlacement, PopupType};
 use crate::types::{DockInstance, MenuItemType, MenuState, PopupSurface};
 
-use super::draw::DrawFrameData;
+use super::draw::{DrawFrameData, RenderResources};
 use super::popup_layout::{
     context_menu_font_size, context_menu_rows, row_index_at_y, total_row_height,
 };
@@ -52,17 +47,20 @@ fn context_menu_label_layout(
 
 pub fn draw_context_menu_popup(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
     frame: &DrawFrameData<'_>,
-    _pool: &mut SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     menu_state: &MenuState,
     interaction: &crate::types::InteractionState,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     let show_menu = !dock.menu_fade.is_fully_hidden() && !menu_state.items.is_empty();
 
     if show_menu {
@@ -129,13 +127,15 @@ pub fn draw_context_menu_popup(
                 width: config.context_menu_width as i32,
                 height: rows_height,
             },
-            anchor_x,
-            anchor_y,
-            frame.phys_width as i32,
-            phys_dock_height,
-            1,
-            frame.dock_scale as f32,
-            &config.anchor,
+            PopupPlacement {
+                anchor_x,
+                anchor_y,
+                dock_width: frame.phys_width as i32,
+                dock_height: phys_dock_height,
+                item_count: 1,
+                scale_factor: frame.dock_scale as f32,
+                anchor: config.anchor.clone(),
+            },
         );
 
         let scale_i32 = frame.dock_scale.round() as i32;

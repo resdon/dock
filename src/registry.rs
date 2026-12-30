@@ -457,6 +457,8 @@ impl SystemRegistry {
                 application_confidence,
                 process,
             } => {
+                let window = *window;
+                let application = *application;
                 let app_id = application.id.clone();
                 let mut application = application;
                 application.resolution_confidence = application
@@ -465,7 +467,8 @@ impl SystemRegistry {
                     .max(application_confidence);
                 application.resolution_trace.confidence = application.resolution_confidence;
                 self.register_application(application);
-                if let Some((mut process, confidence)) = process {
+                if let Some(process) = process {
+                    let (mut process, confidence) = *process;
                     process.resolution_confidence = process.resolution_confidence.max(confidence);
                     process.resolution_trace.confidence =
                         process.resolution_trace.confidence.max(confidence);

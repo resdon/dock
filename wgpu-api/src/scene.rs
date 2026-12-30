@@ -898,7 +898,7 @@ mod tests {
         let style = NodeStyle::new();
         assert!(style.visible);
         assert!((style.opacity - 1.0).abs() < f32::EPSILON);
-        assert!(style.is_invisible() == false);
+        assert!(!style.is_invisible());
     }
 
     #[test]

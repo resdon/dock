@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn test_dock_result_ok() {
         let result: DockResult<i32> = Ok(42);
-        assert_eq!(result.unwrap(), 42);
+        assert_eq!(result.ok(), Some(42));
     }
 
     #[test]

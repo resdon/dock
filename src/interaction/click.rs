@@ -9,7 +9,7 @@ use wayland_client::backend::ObjectId;
 use wayland_client::Proxy;
 
 use crate::app::popup_layout::{context_menu_rows, row_index_at_scaled_y, total_row_height};
-use crate::geometry::popup::{PopupGeometry, PopupType};
+use crate::geometry::popup::{PopupGeometry, PopupPlacement, PopupType};
 use crate::handlers::dock::{get_windows_for_app, handle_dock_press, handle_dock_release};
 use crate::handlers::popup::{execute_menu_action, open_context_menu, open_tray_context_menu};
 use crate::models::system::WindowId;
@@ -199,7 +199,7 @@ pub fn handle_click_events(
                             crate::app::standalone_widgets::StandaloneWidget::Settings,
                             &state.config,
                             dock_size,
-                            (output_size.0 as i32, output_size.1 as i32),
+                            (output_size.0, output_size.1),
                         );
                         if let Err(error) = state
                             .standalone_widget_processes
@@ -610,14 +610,15 @@ pub fn handle_click_events(
                                 let renderer = state.gpu_context.as_mut();
                                 crate::app::window_list::browser_tab_mute_for_pointer(
                                     &tab_rows,
-                                    &title_refs,
-                                    &state.config,
-                                    dock_scale as f32,
-                                    *popup_width as f32,
-                                    *popup_height as f32,
-                                    *local_x,
-                                    *local_y,
-                                    renderer,
+                                    crate::app::window_list::PopupRowPointerContext {
+                                        row_titles: &title_refs,
+                                        config: &state.config,
+                                        scale: dock_scale as f32,
+                                        popup_width: *popup_width as f32,
+                                        popup_height: *popup_height as f32,
+                                        local_pointer: (*local_x, *local_y),
+                                        renderer,
+                                    },
                                 )
                             } else {
                                 None
@@ -648,14 +649,15 @@ pub fn handle_click_events(
                                         crate::app::window_list::audio_stream_mute_for_pointer(
                                             &state.audio_snapshot,
                                             app_id,
-                                            &title_refs,
-                                            &state.config,
-                                            dock_scale as f32,
-                                            *popup_width as f32,
-                                            *popup_height as f32,
-                                            *local_x,
-                                            *local_y,
-                                            renderer,
+                                            crate::app::window_list::PopupRowPointerContext {
+                                                row_titles: &title_refs,
+                                                config: &state.config,
+                                                scale: dock_scale as f32,
+                                                popup_width: *popup_width as f32,
+                                                popup_height: *popup_height as f32,
+                                                local_pointer: (*local_x, *local_y),
+                                                renderer,
+                                            },
                                         )
                                     } else {
                                         None
@@ -682,14 +684,15 @@ pub fn handle_click_events(
                                             crate::app::window_list::audio_stream_slider_for_pointer(
                                                 &state.audio_snapshot,
                                                 app_id,
-                                                &title_refs,
-                                                &state.config,
-                                                dock_scale as f32,
-                                                *popup_width as f32,
-                                                *popup_height as f32,
-                                                *local_x,
-                                                *local_y,
-                                                renderer,
+                                                crate::app::window_list::PopupRowPointerContext {
+                                                    row_titles: &title_refs,
+                                                    config: &state.config,
+                                                    scale: dock_scale as f32,
+                                                    popup_width: *popup_width as f32,
+                                                    popup_height: *popup_height as f32,
+                                                    local_pointer: (*local_x, *local_y),
+                                                    renderer,
+                                                },
                                             )
                                         } else {
                                             None
@@ -726,14 +729,15 @@ pub fn handle_click_events(
                                     if let Some(tab) =
                                         crate::app::window_list::browser_tab_slider_for_pointer(
                                             &tab_rows,
-                                            &title_refs,
-                                            &state.config,
-                                            dock_scale as f32,
-                                            *popup_width as f32,
-                                            *popup_height as f32,
-                                            *local_x,
-                                            *local_y,
-                                            renderer,
+                                            crate::app::window_list::PopupRowPointerContext {
+                                                row_titles: &title_refs,
+                                                config: &state.config,
+                                                scale: dock_scale as f32,
+                                                popup_width: *popup_width as f32,
+                                                popup_height: *popup_height as f32,
+                                                local_pointer: (*local_x, *local_y),
+                                                renderer,
+                                            },
                                         )
                                     {
                                         let volume =
@@ -1184,13 +1188,15 @@ pub fn handle_click_events(
                             width: state.config.context_menu_width as i32,
                             height: rows_height,
                         },
-                        anchor_x,
-                        anchor_y,
-                        phys_width,
-                        phys_dock_height,
-                        1,
-                        dock_scale as f32,
-                        &state.config.anchor,
+                        PopupPlacement {
+                            anchor_x,
+                            anchor_y,
+                            dock_width: phys_width,
+                            dock_height: phys_dock_height,
+                            item_count: 1,
+                            scale_factor: dock_scale as f32,
+                            anchor: state.config.anchor.clone(),
+                        },
                     );
                     let menu_x = geom.x;
                     let menu_y = geom.y;
@@ -1354,13 +1360,15 @@ pub fn handle_click_events(
                                             height: rows_logical_height
                                                 + PopupGeometry::WINDOW_LIST_FRAME_HEIGHT,
                                         },
-                                        anchor_x,
-                                        anchor_y,
-                                        phys_width,
-                                        phys_dock_height,
-                                        1,
-                                        dock_scale as f32,
-                                        &state.config.anchor,
+                                        PopupPlacement {
+                                            anchor_x,
+                                            anchor_y,
+                                            dock_width: phys_width,
+                                            dock_height: phys_dock_height,
+                                            item_count: 1,
+                                            scale_factor: dock_scale as f32,
+                                            anchor: state.config.anchor.clone(),
+                                        },
                                     );
                                     let mw =
                                         (geom.logical_width as f64 * dock_scale).round() as i32;
@@ -1436,17 +1444,18 @@ pub fn handle_click_events(
                                         let is_on_close_box = ptr_phys_x >= close_box_x_start;
 
                                         match browser_tab_click_action(button, is_on_close_box) {
-                                            Some(BrowserTabClickAction::Close) => {
+                                            Some(BrowserTabClickAction::Close)
                                                 if send_browser_tab_command(
                                                     state,
                                                     tab,
                                                     BrowserTabCommand::CloseTab {
                                                         tab_id: tab.tab_id,
                                                     },
-                                                ) {
-                                                    should_close_window_list = false;
-                                                }
+                                                ) =>
+                                            {
+                                                should_close_window_list = false;
                                             }
+                                            Some(BrowserTabClickAction::Close) => {}
                                             Some(BrowserTabClickAction::Activate) => {
                                                 send_browser_tab_command(
                                                     state,

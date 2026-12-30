@@ -732,7 +732,7 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
         );
         let controls = header.buttons.len() + header.controls.len();
         let control_width = if controls > 0 {
-            header.dimensions.height.min(28.0).max(1.0)
+            super::generic_window::header_control_width(header.dimensions.height)
         } else {
             0.0
         };
@@ -1114,7 +1114,7 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
                 value.x as f64 + 5.0,
                 (value.y + value.height * 0.67) as f64,
                 (value.height * 0.45).clamp(8.0, 18.0) as f64,
-                button.label_color.unwrap_or_else(|| {
+                button.label_color.unwrap_or({
                     if enabled {
                         self.theme.text
                     } else {
@@ -1503,12 +1503,14 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
             self.menu_item(
                 item,
                 &menu.active_item,
-                x,
-                row_y,
-                menu.dimensions.width,
-                row_height,
-                0,
-                context,
+                PopupMenuItemLayout {
+                    x,
+                    y: row_y,
+                    width: menu.dimensions.width,
+                    height: row_height,
+                    depth: 0,
+                    parent: context,
+                },
             );
             row_y += row_height;
         }
@@ -1519,13 +1521,16 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
         &mut self,
         item: &PopupMenuItem,
         active: &Option<String>,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        depth: usize,
-        parent: RenderContext,
+        layout: PopupMenuItemLayout,
     ) {
+        let PopupMenuItemLayout {
+            x,
+            y,
+            width,
+            height,
+            depth,
+            parent,
+        } = layout;
         if depth >= MAX_POPUP_MENU_DEPTH {
             return;
         }
@@ -1566,17 +1571,15 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
             value,
             selected,
         );
-        if item.checked.is_some() {
-            if item.checked == Some(true) {
-                self.text(
-                    "✓",
-                    value.x as f64 + 4.0,
-                    y + height * 0.68,
-                    (height * 0.38).clamp(8.0, 16.0),
-                    self.theme.accent,
-                    context.opacity,
-                );
-            }
+        if item.checked.is_some() && item.checked == Some(true) {
+            self.text(
+                "✓",
+                value.x as f64 + 4.0,
+                y + height * 0.68,
+                (height * 0.38).clamp(8.0, 16.0),
+                self.theme.accent,
+                context.opacity,
+            );
         }
         self.text(
             &item.label,
@@ -1628,16 +1631,28 @@ impl<F: FnMut(&str) -> Option<TextureId>> CommandBuilder<'_, F> {
                 self.menu_item(
                     child,
                     active,
-                    x,
-                    y + index as f64 * height,
-                    width,
-                    height,
-                    depth + 1,
-                    context,
+                    PopupMenuItemLayout {
+                        x,
+                        y: y + index as f64 * height,
+                        width,
+                        height,
+                        depth: depth + 1,
+                        parent: context,
+                    },
                 );
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PopupMenuItemLayout {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    depth: usize,
+    parent: RenderContext,
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -1827,7 +1842,7 @@ mod tests {
         let mut row = TableRow::new("row", 40.0, 12.0);
         row.cells.push("app".to_owned());
         table.rows.push(row);
-        section.elements.push(WindowElement::Table(table));
+        section.elements.push(WindowElement::Table(Box::new(table)));
         window.sections.push(section);
 
         let commands = build_draw_commands(
@@ -2249,7 +2264,7 @@ mod tests {
         let mut row = TableRow::new("row", 100.0, 20.0);
         row.cells.push("value".to_owned());
         table.rows.push(row);
-        section.elements.push(WindowElement::Table(table));
+        section.elements.push(WindowElement::Table(Box::new(table)));
         window.sections.push(section);
 
         let theme = GuiTheme::default();

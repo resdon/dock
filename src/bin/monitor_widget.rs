@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -424,14 +424,14 @@ impl MonitorWidget {
         }
         self.sync_visible_app_icons();
         let window = monitor_window(
-            &self.snapshot,
-            self.requested_sort,
-            self.requested_direction,
-            self.scroll_offset,
-            self.hovered_row.as_deref(),
-            self.hovered_column,
-            self.hovered_close,
-            self.pressed_close,
+            MonitorWindowState::new(
+                &self.snapshot,
+                self.requested_sort,
+                self.requested_direction,
+            )
+            .with_scroll_offset(self.scroll_offset)
+            .with_hover(self.hovered_row.as_deref(), self.hovered_column)
+            .with_close_state(self.hovered_close, self.pressed_close),
         );
         let theme = monitor_theme();
         let visual = GuiVisualState {
@@ -575,7 +575,7 @@ impl MonitorWidget {
     }
 
     fn apply_due_sort(&mut self) {
-        if !self.sort_pending || !self.sort_due_at.is_some_and(|due| Instant::now() >= due) {
+        if !self.sort_pending || self.sort_due_at.is_none_or(|due| Instant::now() < due) {
             return;
         }
         self.active_sort = self.requested_sort;
@@ -688,27 +688,76 @@ fn drain_monitor_updates(
     widget: &mut MonitorWidget,
 ) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(snapshot) => latest = Some(snapshot),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(snapshot) = receiver.try_recv() {
+        latest = Some(snapshot);
     }
     if let Some(snapshot) = latest {
         widget.apply_snapshot(snapshot);
     }
 }
 
-fn monitor_window(
-    snapshot: &SystemMonitorSnapshot,
+struct MonitorWindowState<'a> {
+    snapshot: &'a SystemMonitorSnapshot,
     sort: SortColumn,
     direction: SortDirection,
     scroll_offset: f64,
-    hovered_application: Option<&str>,
+    hovered_application: Option<&'a str>,
     hovered_column: Option<SortColumn>,
     hovered_close: bool,
     pressed_close: bool,
-) -> GuiWindow {
+}
+
+impl<'a> MonitorWindowState<'a> {
+    fn new(
+        snapshot: &'a SystemMonitorSnapshot,
+        sort: SortColumn,
+        direction: SortDirection,
+    ) -> Self {
+        Self {
+            snapshot,
+            sort,
+            direction,
+            scroll_offset: 0.0,
+            hovered_application: None,
+            hovered_column: None,
+            hovered_close: false,
+            pressed_close: false,
+        }
+    }
+
+    fn with_scroll_offset(mut self, scroll_offset: f64) -> Self {
+        self.scroll_offset = scroll_offset;
+        self
+    }
+
+    fn with_hover(
+        mut self,
+        hovered_application: Option<&'a str>,
+        hovered_column: Option<SortColumn>,
+    ) -> Self {
+        self.hovered_application = hovered_application;
+        self.hovered_column = hovered_column;
+        self
+    }
+
+    fn with_close_state(mut self, hovered_close: bool, pressed_close: bool) -> Self {
+        self.hovered_close = hovered_close;
+        self.pressed_close = pressed_close;
+        self
+    }
+}
+
+fn monitor_window(state: MonitorWindowState<'_>) -> GuiWindow {
+    let MonitorWindowState {
+        snapshot,
+        sort,
+        direction,
+        scroll_offset,
+        hovered_application,
+        hovered_column,
+        hovered_close,
+        pressed_close,
+    } = state;
     let dimensions = WindowDimensions::new(PANEL_WIDTH as f64, PANEL_HEIGHT as f64);
     let mut window =
         GuiWindow::new(Point::new(0.0, 0.0), dimensions).with_corner_radius(PANEL_CORNER_RADIUS);
@@ -820,7 +869,7 @@ fn monitor_window(
         row.properties.enabled = true;
         table.rows.push(row);
     }
-    section.elements.push(WindowElement::Table(table));
+    section.elements.push(WindowElement::Table(Box::new(table)));
     for (row_index, application) in visible_applications(&snapshot.applications, scroll_offset)
         .iter()
         .enumerate()
@@ -859,6 +908,15 @@ fn monitor_window(
     append_footer(&mut section, &snapshot.host);
     window.sections.push(section);
     window
+}
+
+#[cfg(test)]
+fn default_monitor_window(snapshot: &SystemMonitorSnapshot) -> GuiWindow {
+    monitor_window(MonitorWindowState::new(
+        snapshot,
+        SortColumn::Ram,
+        SortDirection::Descending,
+    ))
 }
 
 fn visible_applications(
@@ -997,17 +1055,17 @@ fn termination_targets(process_ids: &[u32], monitor_pid: u32) -> Vec<u32> {
 }
 
 fn monitor_theme() -> GuiTheme {
-    let mut theme = GuiTheme::default();
-    theme.window = wgpu_api::Color::rgba(0.055, 0.067, 0.086, 0.0);
-    theme.surface = wgpu_api::Color::rgba(0.105, 0.13, 0.17, 0.0);
-    theme.text = wgpu_api::Color::rgba(0.91, 0.94, 0.98, 1.0);
-    theme.muted_text = wgpu_api::Color::rgba(0.58, 0.65, 0.73, 1.0);
-    theme.accent = widget_style::light_blue();
-    theme.highlight = wgpu_api::Color::rgba(0.18, 0.25, 0.33, 1.0);
-    theme.selected = wgpu_api::Color::rgba(0.12, 0.20, 0.28, 1.0);
-    theme.button = wgpu_api::Color::rgba(0.48, 0.13, 0.16, 1.0);
-    theme.border = wgpu_api::Color::rgba(0.20, 0.25, 0.32, 0.78);
-    theme
+    GuiTheme {
+        window: wgpu_api::Color::rgba(0.055, 0.067, 0.086, 0.0),
+        surface: wgpu_api::Color::rgba(0.105, 0.13, 0.17, 0.0),
+        text: wgpu_api::Color::rgba(0.91, 0.94, 0.98, 1.0),
+        muted_text: wgpu_api::Color::rgba(0.58, 0.65, 0.73, 1.0),
+        accent: widget_style::light_blue(),
+        highlight: wgpu_api::Color::rgba(0.18, 0.25, 0.33, 1.0),
+        selected: wgpu_api::Color::rgba(0.12, 0.20, 0.28, 1.0),
+        button: wgpu_api::Color::rgba(0.48, 0.13, 0.16, 1.0),
+        border: wgpu_api::Color::rgba(0.20, 0.25, 0.32, 0.78),
+    }
 }
 
 fn append_footer(section: &mut WindowSection<WindowElement<String>>, host: &HostResourceMetrics) {
@@ -1071,7 +1129,7 @@ fn append_footer(section: &mut WindowSection<WindowElement<String>>, host: &Host
         row.cells = values[row_index * 3..row_index * 3 + 3].to_vec();
         stats.rows.push(row);
     }
-    section.elements.push(WindowElement::Table(stats));
+    section.elements.push(WindowElement::Table(Box::new(stats)));
 }
 
 fn monitor_panel_background_pixels() -> Vec<u8> {
@@ -1712,16 +1770,16 @@ mod tests {
     use super::widget_style;
     use super::{
         app_icon_texture_key, application_row_at, apply_monitor_widget_style, close_button_at,
-        column_at, compose_app_icon_cell_pixels, estimated_icon_text_gap, format_bytes,
-        format_compact_bytes, format_compact_rate, format_percent, format_rate, format_temperature,
-        kill_button_at, kill_button_id, kill_button_rect, maximum_scroll,
+        column_at, compose_app_icon_cell_pixels, default_monitor_window, estimated_icon_text_gap,
+        format_bytes, format_compact_bytes, format_compact_rate, format_percent, format_rate,
+        format_temperature, kill_button_at, kill_button_id, kill_button_rect, maximum_scroll,
         monitor_panel_background_pixels, monitor_theme, monitor_window, scrollbar_geometry,
-        sort_applications, termination_targets, visible_applications, SortColumn, SortDirection,
-        TableBorderSides, WindowBorderStyle, APP_ICON_LABEL_INDENT, APP_ICON_TEXT_GAP, COLUMNS,
-        FOOTER_ROW_HEIGHT, FOOTER_ROW_SPACING, FOOTER_TOP, PANEL_CORNER_RADIUS, PANEL_HEIGHT,
-        PANEL_WIDTH, TABLE_HEADER_HEIGHT, TABLE_HEIGHT, TABLE_ID, TABLE_ROW_HEIGHT,
-        TABLE_ROW_VIEWPORT, TABLE_SCROLLBAR_WIDTH, TABLE_WIDTH, TABLE_X, TABLE_Y,
-        VISIBLE_APPLICATION_ROWS,
+        sort_applications, termination_targets, visible_applications, MonitorWindowState,
+        SortColumn, SortDirection, TableBorderSides, WindowBorderStyle, APP_ICON_LABEL_INDENT,
+        APP_ICON_TEXT_GAP, COLUMNS, FOOTER_ROW_HEIGHT, FOOTER_ROW_SPACING, FOOTER_TOP,
+        PANEL_CORNER_RADIUS, PANEL_HEIGHT, PANEL_WIDTH, TABLE_HEADER_HEIGHT, TABLE_HEIGHT,
+        TABLE_ID, TABLE_ROW_HEIGHT, TABLE_ROW_VIEWPORT, TABLE_SCROLLBAR_WIDTH, TABLE_WIDTH,
+        TABLE_X, TABLE_Y, VISIBLE_APPLICATION_ROWS,
     };
     use library::services::system_monitor::{
         HostResourceMetrics, MonitoredApplication, SystemMonitorSnapshot,
@@ -1752,8 +1810,8 @@ mod tests {
                 < 0.01
         );
         assert!(TABLE_X + TABLE_WIDTH <= PANEL_WIDTH as f64);
-        assert!(TABLE_Y + TABLE_HEIGHT < FOOTER_TOP);
-        assert!(TABLE_ROW_VIEWPORT > TABLE_HEADER_HEIGHT);
+        assert_eq!(FOOTER_TOP - (TABLE_Y + TABLE_HEIGHT), 12.0);
+        assert_eq!(TABLE_ROW_VIEWPORT, 140.0);
         assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (440, 284));
         assert_eq!(VISIBLE_APPLICATION_ROWS, 5);
         assert_eq!(
@@ -1898,16 +1956,7 @@ mod tests {
             applications: vec![application(1, "first", 0.0, 0)],
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let button = window.sections[0]
             .elements
             .iter()
@@ -1960,14 +2009,8 @@ mod tests {
             ..SystemMonitorSnapshot::default()
         };
         let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            Some("app-1"),
-            None,
-            false,
-            false,
+            MonitorWindowState::new(&snapshot, SortColumn::Ram, SortDirection::Descending)
+                .with_hover(Some("app-1"), None),
         );
         let process_table = window.sections[0]
             .elements
@@ -2062,16 +2105,7 @@ mod tests {
                 ..application(9, "browser", 3.5, 2048)
             }],
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let elements = &window.sections[0].elements;
         let table = elements
             .iter()
@@ -2149,16 +2183,7 @@ mod tests {
             applications: vec![application(1, "RustRover", 0.0, 0)],
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let table = window.sections[0]
             .elements
             .iter()
@@ -2177,16 +2202,7 @@ mod tests {
     #[test]
     fn monitor_panel_has_rounded_corners_and_separated_process_and_stats_tables() {
         let snapshot = SystemMonitorSnapshot::default();
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         assert_eq!(window.corner_radius, 12.0);
 
         let tables = window.sections[0]
@@ -2267,16 +2283,7 @@ mod tests {
                 .collect(),
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let tables = window.sections[0]
             .elements
             .iter()
@@ -2329,16 +2336,7 @@ mod tests {
             applications: vec![application],
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let table = window.sections[0]
             .elements
             .iter()
@@ -2357,16 +2355,7 @@ mod tests {
             applications: vec![application(1, "Firefox", 0.0, 1024)],
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let table = window.sections[0]
             .elements
             .iter()
@@ -2413,16 +2402,7 @@ mod tests {
 
     #[test]
     fn host_stats_footer_has_no_horizontal_separators() {
-        let window = monitor_window(
-            &SystemMonitorSnapshot::default(),
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&SystemMonitorSnapshot::default());
         let stats = window.sections[0]
             .elements
             .iter()
@@ -2484,7 +2464,7 @@ mod tests {
         assert_eq!(VISIBLE_APPLICATION_ROWS, 5);
         assert_eq!(maximum_scroll(VISIBLE_APPLICATION_ROWS), 0.0);
         assert!(maximum_scroll(VISIBLE_APPLICATION_ROWS + 1) > 0.0);
-        assert!(TABLE_ROW_HEIGHT > 0.0);
+        assert_eq!(TABLE_ROW_HEIGHT, 28.0);
     }
 
     #[test]
@@ -2507,16 +2487,7 @@ mod tests {
             applications,
             ..SystemMonitorSnapshot::default()
         };
-        let window = monitor_window(
-            &snapshot,
-            SortColumn::Ram,
-            SortDirection::Descending,
-            0.0,
-            None,
-            None,
-            false,
-            false,
-        );
+        let window = default_monitor_window(&snapshot);
         let elements = &window.sections[0].elements;
         assert_eq!(
             elements

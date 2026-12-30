@@ -69,7 +69,7 @@ impl Stopwatch {
     pub fn stop(&self) {
         if let Some(start) = self.start.borrow_mut().take() {
             let mut elapsed = self.elapsed.borrow_mut();
-            *elapsed = *elapsed + start.elapsed();
+            *elapsed += start.elapsed();
         }
     }
 
@@ -83,7 +83,7 @@ impl Stopwatch {
     pub fn elapsed(&self) -> Duration {
         let mut total = *self.elapsed.borrow();
         if let Some(start) = *self.start.borrow() {
-            total = total + start.elapsed();
+            total += start.elapsed();
         }
         total
     }

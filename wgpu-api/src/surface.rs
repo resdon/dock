@@ -20,9 +20,10 @@ impl SurfaceId {
 }
 
 /// Pixel format for a surface.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum SurfaceFormat {
     /// 8-bit per channel: B, G, R, A (BGRA8888).
+    #[default]
     Bgra8,
     /// 8-bit per channel: R, G, B, A (RGBA8888).
     Rgba8,
@@ -32,12 +33,6 @@ pub enum SurfaceFormat {
     Rgba32Float,
     /// High dynamic range (alias for Rgba16Float).
     Hdr,
-}
-
-impl Default for SurfaceFormat {
-    fn default() -> Self {
-        Self::Bgra8
-    }
 }
 
 /// Descriptor for creating a surface.

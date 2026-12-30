@@ -685,8 +685,7 @@ fn desktop_exec_matcher(exec: &str) -> Option<DesktopLaunchMatcher> {
             let app_id = tokens
                 .iter()
                 .skip(run_index + 1)
-                .filter(|token| !token.starts_with('-') && !token.starts_with('%'))
-                .last()?
+                .rfind(|token| !token.starts_with('-') && !token.starts_with('%'))?
                 .to_lowercase();
             return Some(DesktopLaunchMatcher::FlatpakId(app_id));
         }
@@ -841,7 +840,7 @@ fn process_snapshot(
             {
                 direct_applications.insert(process_id, application.clone());
                 if let Some(group_key) = read_process_group_key(process_id) {
-                    associate_group_application(&mut group_applications, group_key, &application);
+                    associate_group_application(&mut group_applications, group_key, application);
                 }
             }
         }
@@ -1264,7 +1263,8 @@ fn process_io_rates(
         previous.remove(&pid);
         return (0, 0);
     };
-    let rates = previous
+
+    previous
         .insert(pid, (read_bytes, write_bytes, now))
         .map(|(old_read, old_write, old_at)| {
             let elapsed = now.saturating_duration_since(old_at).as_secs_f64();
@@ -1273,8 +1273,7 @@ fn process_io_rates(
                 rate_bytes(write_bytes.saturating_sub(old_write), elapsed),
             )
         })
-        .unwrap_or_default();
-    rates
+        .unwrap_or_default()
 }
 
 fn read_process_io(pid: u32) -> Option<(u64, u64)> {
@@ -2375,7 +2374,7 @@ mod tests {
 8 1 sda1 1 0 50 0 1 0 70 0\n\
 7 0 loop0 1 0 999 0 1 0 999 0\n\
 259 0 nvme0n1 1 0 300 0 1 0 400 0\n";
-        let partition_ids = vec![(8, 1)];
+        let partition_ids = [(8, 1)];
         let totals = parse_diskstats(diskstats, |major, minor| {
             partition_ids.contains(&(major, minor))
         });

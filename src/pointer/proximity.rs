@@ -2,7 +2,7 @@
 //!
 //! Determines whether the pointer is near the dock edge for auto-show.
 
-use crate::geometry::popup::{PopupGeometry, PopupType};
+use crate::geometry::popup::{PopupGeometry, PopupPlacement, PopupType};
 use crate::handlers::dock::get_windows_for_app;
 use crate::AppState;
 
@@ -171,13 +171,15 @@ pub fn pointer_between_icon_and_window(
     };
     let geom = PopupGeometry::compute_bounds_for_anchor(
         PopupType::WindowList,
-        anchor_x,
-        anchor_y,
-        phys_width,
-        phys_height,
-        windows.len() as i32,
-        dock_scale,
-        &state.config.anchor,
+        PopupPlacement {
+            anchor_x,
+            anchor_y,
+            dock_width: phys_width,
+            dock_height: phys_height,
+            item_count: windows.len() as i32,
+            scale_factor: dock_scale,
+            anchor: state.config.anchor.clone(),
+        },
     );
 
     let (pointer_x, pointer_y) = if vertical {

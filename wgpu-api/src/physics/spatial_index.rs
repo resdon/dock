@@ -169,7 +169,7 @@ impl SpatialHash {
 
         let mut cell_keys = Vec::new();
         for &key in &cells {
-            let cell = self.grid.entry(key).or_insert_with(GridCell::new);
+            let cell = self.grid.entry(key).or_default();
             cell.add(body.id);
             cell_keys.push(key);
         }
@@ -226,7 +226,7 @@ impl SpatialHash {
         let mut pairs = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
-        for (_, cell) in &self.grid {
+        for cell in self.grid.values() {
             let bodies = &cell.bodies;
             for i in 0..bodies.len() {
                 for j in (i + 1)..bodies.len() {

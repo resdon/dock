@@ -8,7 +8,7 @@ pub enum MediaEvent {
     LinkWindow {
         app_id: Option<AppId>,
         window_id: WindowId,
-        link: MediaWindowLink,
+        link: Box<MediaWindowLink>,
     },
     ClearWindow {
         window_id: WindowId,

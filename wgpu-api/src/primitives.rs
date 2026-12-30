@@ -131,7 +131,7 @@ impl Path {
             return;
         }
 
-        const KAPPA: f32 = 0.5522847498307936;
+        const KAPPA: f32 = 0.552_284_8;
         self.move_to(cx + rx, cy);
 
         for quadrant in 0..4 {
@@ -411,18 +411,13 @@ pub enum DashPattern {
 }
 
 /// Fill rule for determining the interior of a path.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum FillRule {
     /// Nonzero winding number rule.
+    #[default]
     Nonzero,
     /// Even-odd rule.
     EvenOdd,
-}
-
-impl Default for FillRule {
-    fn default() -> Self {
-        Self::Nonzero
-    }
 }
 
 /// Fill style for a path (solid color or gradient).
@@ -526,7 +521,7 @@ mod tests {
 
         match &path.commands[1] {
             PathCommand::CubicBezierTo { cp1, cp2, end } => {
-                let kappa = 0.5522847498307936;
+                let kappa = 0.552_284_8;
                 assert!((cp1.y - (40.0 * kappa)).abs() < 1e-4);
                 assert!((cp2.x - (100.0 * kappa)).abs() < 1e-4);
                 assert!((end.x).abs() < 1e-4);

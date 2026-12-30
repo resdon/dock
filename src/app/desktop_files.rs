@@ -1118,7 +1118,7 @@ fn move_slot(items: &mut [DesktopFile], source_slot: usize, target_slot: usize) 
 
 /// Map surface-local logical coordinates to a row-major grid cell.
 pub fn slot_at(x: f64, y: f64) -> Option<usize> {
-    slot_at_dimensions(x, y, GRID_WIDTH as u32, GRID_HEIGHT as u32)
+    slot_at_dimensions(x, y, GRID_WIDTH, GRID_HEIGHT)
 }
 
 /// Map surface-local coordinates to a cell in a fitted grid.
@@ -2292,9 +2292,13 @@ Icon=another-wrong-icon
             dragging: false,
         };
 
-        assert!(
-            selected_paths_in_rect(&[item.clone()], &selection, GRID_WIDTH, GRID_HEIGHT).is_empty()
-        );
+        assert!(selected_paths_in_rect(
+            std::slice::from_ref(&item),
+            &selection,
+            GRID_WIDTH,
+            GRID_HEIGHT
+        )
+        .is_empty());
         let mut active_selection = selection;
         active_selection.dragging = true;
         assert!(selected_paths_in_rect(&[item], &active_selection, 0, GRID_HEIGHT).is_empty());
@@ -2316,11 +2320,25 @@ Icon=another-wrong-icon
         };
 
         assert_eq!(
-            clicked_file_path(&[file.clone()], &press, 11.0, 11.0, GRID_WIDTH, GRID_HEIGHT),
+            clicked_file_path(
+                std::slice::from_ref(&file),
+                &press,
+                11.0,
+                11.0,
+                GRID_WIDTH,
+                GRID_HEIGHT,
+            ),
             Some(file.path.clone())
         );
         assert_eq!(
-            clicked_file_path(&[file.clone()], &press, 30.0, 11.0, GRID_WIDTH, GRID_HEIGHT),
+            clicked_file_path(
+                std::slice::from_ref(&file),
+                &press,
+                30.0,
+                11.0,
+                GRID_WIDTH,
+                GRID_HEIGHT,
+            ),
             None
         );
 

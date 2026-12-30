@@ -193,13 +193,10 @@ fn find_appid_by_manifest(
                         };
 
                         if let Some(score) = score {
-                            if best_match
-                                .as_ref()
-                                .map_or(true, |(best_score, best_appid)| {
-                                    score > *best_score
-                                        || (score == *best_score && appid_val < *best_appid)
-                                })
-                            {
+                            if best_match.as_ref().is_none_or(|(best_score, best_appid)| {
+                                score > *best_score
+                                    || (score == *best_score && appid_val < *best_appid)
+                            }) {
                                 best_match = Some((score, appid_val));
                             }
                         }

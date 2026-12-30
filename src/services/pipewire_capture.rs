@@ -90,6 +90,18 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa::pod::Pod;
 
+/// A copied PipeWire frame with negotiated dimensions, pixel format, and bytes.
+pub type PipewireFrame = Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>;
+
+/// Cached RGBA conversion, keyed by source generation and conversion geometry.
+pub type CachedRgbaFrame = Option<(u64, u32, u32, f32, u32, u32, Arc<[u8]>)>;
+
+/// Negotiated frame dimensions and PipeWire pixel format.
+pub type NegotiatedVideoFormat = Option<(u32, u32, pw::spa::param::video::VideoFormat)>;
+
+type CapturedWindowStream = (OwnedFd, u32, String, Option<(u32, u32)>);
+type CaptureWindowResults = (Vec<CapturedWindowStream>, Option<String>);
+
 /// Frame data from a single PipeWire capture stream.
 ///
 /// Each captured window has one `StreamFrameData` instance, updated by its
@@ -108,12 +120,12 @@ pub struct StreamFrameData {
     /// `get_active_frame()` clones a reference count instead of the entire
     /// pixel array (~8MB for 1080p). This eliminates the allocation hotspot
     /// that caused massive memory churn on every render frame.
-    pub frame: Arc<Mutex<Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>>>,
+    pub frame: Arc<Mutex<PipewireFrame>>,
     /// Bounded RGBA snapshot used while this stream is inactive. It is seeded
     /// from the first usable buffer, refreshed at most once per second while
     /// the window-list popup is open or closed, and refreshed when the selected
     /// stream is deselected, without retaining full-resolution PipeWire payloads.
-    preview_snapshot: Arc<Mutex<Option<(u32, u32, pw::spa::param::video::VideoFormat, Arc<[u8]>)>>>,
+    preview_snapshot: Arc<Mutex<PipewireFrame>>,
     /// Dimensions of the latest successfully copied frame, packed as width in
     /// the upper 32 bits and height in the lower 32 bits. This small value is
     /// retained for the stream lifetime so a cached GPU preview can be laid
@@ -151,10 +163,10 @@ pub struct StreamFrameData {
     /// Cache entry tuple: (gen, src_w, src_h, scale, out_w, out_h, rgba).
     /// Source dimensions and scale are stored separately from output dimensions
     /// so that downscaled frames still hit the cache correctly.
-    pub cached_rgba: Arc<parking_lot::Mutex<Option<(u64, u32, u32, f32, u32, u32, Arc<[u8]>)>>>,
+    pub cached_rgba: Arc<parking_lot::Mutex<CachedRgbaFrame>>,
     /// Negotiated video format: (width, height, format), set once during
     /// format negotiation when the stream receives its first `ParamType::Format` event.
-    pub format_info: Arc<Mutex<Option<(u32, u32, pw::spa::param::video::VideoFormat)>>>,
+    pub format_info: Arc<Mutex<NegotiatedVideoFormat>>,
     /// Set to `true` after format negotiation completes and the stream is activated.
     /// Used by `init_capture_service` to wait for all streams to be ready.
     pub ready: Arc<AtomicBool>,
@@ -396,6 +408,12 @@ pub struct PipewireCaptureService {
     /// Eventfd used to wake the Wayland event loop when a selected preview frame
     /// is published. Shared with stream workers for the service lifetime.
     frame_ready_notifier: Option<Arc<FrameReadyNotifier>>,
+}
+
+impl Default for PipewireCaptureService {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PipewireCaptureService {
@@ -749,8 +767,7 @@ impl PipewireCaptureService {
                     if let Some(wid) = stream
                         .window_id
                         .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-                        .map(|g| *g)
-                        .flatten()
+                        .and_then(|g| *g)
                     {
                         if wid == window_id {
                             if let Some(mut wid_lock) =
@@ -1169,16 +1186,13 @@ impl PipewireCaptureService {
             .map(|guard| (*guard).clone())?;
 
         match frame_data {
-            Some((w, h, fmt, bytes)) => {
-                // Only BGRx and BGRA can be uploaded directly as Bgra8UnormSrgb
-                match fmt {
-                    pw::spa::param::video::VideoFormat::BGRx
-                    | pw::spa::param::video::VideoFormat::BGRA => Some((w, h, bytes)),
-                    // For other formats (RGBA, RGB), fall back to conversion
-                    _ => None,
-                }
-            }
-            None => None,
+            Some((
+                w,
+                h,
+                pw::spa::param::video::VideoFormat::BGRx | pw::spa::param::video::VideoFormat::BGRA,
+                bytes,
+            )) => Some((w, h, bytes)),
+            _ => None,
         }
     }
 
@@ -1211,12 +1225,13 @@ impl PipewireCaptureService {
         let frame_data = stream.frame.try_lock().and_then(|guard| (*guard).clone());
 
         match frame_data {
-            Some((w, h, fmt, bytes)) => match fmt {
-                pw::spa::param::video::VideoFormat::BGRx
-                | pw::spa::param::video::VideoFormat::BGRA => Some((w, h, bytes)),
-                _ => None,
-            },
-            None => None,
+            Some((
+                w,
+                h,
+                pw::spa::param::video::VideoFormat::BGRx | pw::spa::param::video::VideoFormat::BGRA,
+                bytes,
+            )) => Some((w, h, bytes)),
+            _ => None,
         }
     }
 
@@ -1499,7 +1514,7 @@ impl PipewireCaptureService {
                         let end = (i + 3..=i + 6).find(|&j| chars[j] == '}');
                         if let Some(brace_end) = end {
                             let hex_str: String = chars[i + 3..brace_end].iter().collect();
-                            if let Some(code) = u32::from_str_radix(&hex_str, 16).ok() {
+                            if let Ok(code) = u32::from_str_radix(&hex_str, 16) {
                                 if let Some(ch) = char::from_u32(code) {
                                     result.push(ch);
                                     i = brace_end + 1;
@@ -1554,8 +1569,8 @@ impl PipewireCaptureService {
                 }
             }
         }
-        let normalized = Self::normalize_title(title);
-        normalized
+
+        Self::normalize_title(title)
     }
 
     /// Find the PipeWire stream index that matches a Wayland window title.
@@ -1616,8 +1631,7 @@ impl PipewireCaptureService {
             let stream_wid = stream
                 .window_id
                 .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-                .map(|g| *g)
-                .flatten();
+                .and_then(|g| *g);
             if let Some(sw) = stream_wid {
                 if let Some(query_wid) = window_id {
                     // Only skip if bound to a DIFFERENT window
@@ -1815,7 +1829,7 @@ pub async fn init_capture_service(
         .map(|g| g.clone())
         .unwrap_or_default();
     // Capture all windows
-    let (results, new_restore_token) = match capture_windows_range(
+    let (results, new_restore_token) = capture_windows_range(
         connection,
         desktop,
         0,
@@ -1824,10 +1838,7 @@ pub async fn init_capture_service(
         None,
     )
     .await
-    {
-        Ok(r) => r,
-        Err(_e) => (Vec::new(), None),
-    };
+    .unwrap_or_default();
 
     // Update the in-memory restore token from the portal response
     if let Some(ref token) = new_restore_token {
@@ -1898,11 +1909,10 @@ pub async fn init_capture_service(
             let ids = service
                 .window_ids
                 .try_lock_for(std::time::Duration::from_millis(50))
-                .map(|map| {
+                .and_then(|map| {
                     let clean_title = PipewireCaptureService::strip_portal_hash(&title);
                     map.get(&clean_title).cloned()
-                })
-                .flatten();
+                });
             let matched_ids = ids.as_ref().and_then(|v| {
                 let bindings = service
                     .bindings
@@ -2499,14 +2509,8 @@ async fn capture_windows_range(
     end_idx: usize,
     restore_token: Option<String>,
     known_count: Option<usize>,
-) -> Result<
-    (
-        Vec<(OwnedFd, u32, String, Option<(u32, u32)>)>,
-        Option<String>,
-    ),
-    Box<dyn std::error::Error>,
-> {
-    let mut results: Vec<(OwnedFd, u32, String, Option<(u32, u32)>)> = Vec::new();
+) -> Result<CaptureWindowResults, Box<dyn std::error::Error>> {
+    let mut results: Vec<CapturedWindowStream> = Vec::new();
     let mut latest_restore_token: Option<String> = None;
 
     // Use the known window count from the chooser file if available, avoiding a
@@ -2536,7 +2540,10 @@ async fn capture_windows_range(
         } else {
             None
         };
-        if let Err(_) = select_sources(connection, desktop, &session, token_for_this).await {
+        if select_sources(connection, desktop, &session, token_for_this)
+            .await
+            .is_err()
+        {
             continue;
         }
 
@@ -2872,7 +2879,18 @@ fn spawn_stream_thread(
                                     // upload and RGBA conversion paths both see packed rows.
                                     let Some((frame_width, frame_height, bytes)) =
                                         copy_tightly_packed_frame(
-                                            samples, offset, size, stride, w, h, fmt, crop,
+                                            samples,
+                                            PipewireChunkInfo {
+                                                offset,
+                                                size,
+                                                stride,
+                                            },
+                                            PipewireVideoInfo {
+                                                width: w,
+                                                height: h,
+                                                format: fmt,
+                                                crop,
+                                            },
                                         )
                                     else {
                                         return;
@@ -2937,11 +2955,11 @@ fn spawn_stream_thread(
                                     // The generation is stored in a local variable inside the lock,
                                     // then the reader-side check compares pre-read and post-read
                                     // values for consistency.
-                                    let _publish_cpu_scope =
-                                        crate::services::cpu_profiler::scope(
-                                            crate::services::cpu_profiler::Phase::PipewireFramePublish,
-                                        );
                                     let new_gen = {
+                                        let _publish_cpu_scope =
+                                            crate::services::cpu_profiler::scope(
+                                                crate::services::cpu_profiler::Phase::PipewireFramePublish,
+                                            );
                                         // If we can't get the frame lock, skip this frame
                                         let result =
                                             frame_data_for_process.try_lock().map(|mut guard| {
@@ -2995,7 +3013,6 @@ fn spawn_stream_thread(
                                             }
                                         }
                                     }
-                                    drop(_publish_cpu_scope);
                                     frames_in_fps_window += 1;
                                     let elapsed = fps_window_start.elapsed();
                                     if elapsed >= std::time::Duration::from_secs(2) {
@@ -3442,8 +3459,7 @@ pub async fn start_monitor_inner(
                     .try_lock_for(std::time::Duration::from_millis(
                         PipewireCaptureService::LOCK_TIMEOUT_MS,
                     ))
-                    .map(|g| *g)
-                    .flatten();
+                    .and_then(|g| *g);
                 if let Some(wid_val) = wid {
                     if valid_window_ids.contains(&wid_val) {
                         bound_kept.insert(i);
@@ -3544,8 +3560,7 @@ pub async fn start_monitor_inner(
                     .try_lock_for(std::time::Duration::from_millis(
                         PipewireCaptureService::LOCK_TIMEOUT_MS,
                     ))
-                    .map(|g| *g)
-                    .flatten();
+                    .and_then(|g| *g);
                 if let Some(wid_val) = wid {
                     if !valid_window_ids.contains(&wid_val) {
                         if let Some(mut window_id_lock) =
@@ -3585,8 +3600,7 @@ pub async fn start_monitor_inner(
                     .try_lock_for(std::time::Duration::from_millis(
                         PipewireCaptureService::LOCK_TIMEOUT_MS,
                     ))
-                    .map(|g| *g)
-                    .flatten();
+                    .and_then(|g| *g);
                 if let Some(sid_val) = sid {
                     bindings.insert(sid_val, i);
                 }
@@ -3880,7 +3894,7 @@ pub async fn start_monitor_inner(
                 ))
                 .and_then(|g| g.clone());
             if let Some(current_restore_token) = current_restore_token {
-                for (_idx, portal_idx) in to_capture.into_iter().enumerate() {
+                for portal_idx in to_capture.into_iter() {
                     if let Ok((new_streams, _new_token)) = capture_windows_range(
                         &connection,
                         &desktop,
@@ -3978,7 +3992,7 @@ pub async fn start_monitor_inner(
                                             }
                                             // The effective index among unbound IDs is:
                                             // unbound_same_before - bound_same_title (clamped to 0)
-                                            let effective_idx = (unbound_same_before as i32 - bound_same_title as i32).max(0) as usize;
+                                            let effective_idx = (unbound_same_before - bound_same_title as i32).max(0) as usize;
                                             ids.iter()
                                                 .filter(|id| !bound_ids.contains(id))
                                                 .nth(effective_idx)
@@ -4243,7 +4257,7 @@ pub async fn start_monitor_inner(
                             token.clone()
                         };
                     let mut retry_added = 0;
-                    for (_idx, portal_idx) in retry_to_capture.into_iter().enumerate() {
+                    for portal_idx in retry_to_capture.into_iter() {
                         if let Ok((new_streams, _new_token)) = capture_windows_range(
                             &connection,
                             &desktop,
@@ -4318,10 +4332,7 @@ pub async fn start_monitor_inner(
                                         if ids.len() <= 1 {
                                             ids.iter().find(|id| !bound_ids.contains(id)).copied()
                                         } else {
-                                            ids.iter()
-                                                .filter(|id| !bound_ids.contains(id))
-                                                .next()
-                                                .copied()
+                                            ids.iter().find(|id| !bound_ids.contains(id)).copied()
                                         }
                                     } else {
                                         // Title matching failed — leave unbound.
@@ -4787,16 +4798,35 @@ fn make_preview_snapshot(
 /// uploads and CPU conversion expect rows to be contiguous, so padded rows are
 /// compacted while already-packed frames retain a single-copy fast path. After
 /// applying valid crop metadata, fully black edge rows and columns are removed.
-fn copy_tightly_packed_frame(
-    samples: &[u8],
+struct PipewireChunkInfo {
     offset: usize,
     size: usize,
     stride: i32,
+}
+
+struct PipewireVideoInfo {
     width: u32,
     height: u32,
     format: pw::spa::param::video::VideoFormat,
     crop: Option<(i32, i32, u32, u32)>,
+}
+
+fn copy_tightly_packed_frame(
+    samples: &[u8],
+    chunk: PipewireChunkInfo,
+    video: PipewireVideoInfo,
 ) -> Option<(u32, u32, Arc<[u8]>)> {
+    let PipewireChunkInfo {
+        offset,
+        size,
+        stride,
+    } = chunk;
+    let PipewireVideoInfo {
+        width,
+        height,
+        format,
+        crop,
+    } = video;
     let _cpu_scope = crate::services::cpu_profiler::scope(
         crate::services::cpu_profiler::Phase::PipewireFrameCopy,
     );
@@ -5018,6 +5048,29 @@ mod tests {
             mainloop_quit: Arc::new(Mutex::new(None)),
             node_id,
         })
+    }
+
+    #[test]
+    fn no_last_resort_fallback_does_not_assign_an_unrelated_stream() {
+        let service = PipewireCaptureService::new();
+        let mut stream = test_stream_frame_data(1);
+        {
+            let stream_data =
+                Arc::get_mut(&mut stream).expect("test stream should be uniquely owned");
+            stream_data.title = "Microsoft Edge video".to_owned();
+            stream_data.app_id = Some("microsoft-edge".to_owned());
+        }
+        service.stream_frames.lock().push(stream);
+
+        assert_eq!(
+            service.find_stream_by_title(
+                "PCManFM-Qt file browser",
+                &[],
+                None,
+                &Some("pcmanfm-qt".to_owned()),
+            ),
+            None
+        );
     }
 
     #[test]
@@ -5252,13 +5305,17 @@ mod tests {
 
         let packed = copy_tightly_packed_frame(
             &frame,
-            2,
-            frame.len() - 2,
-            12,
-            2,
-            2,
-            pw::spa::param::video::VideoFormat::BGRx,
-            None,
+            PipewireChunkInfo {
+                offset: 2,
+                size: frame.len() - 2,
+                stride: 12,
+            },
+            PipewireVideoInfo {
+                width: 2,
+                height: 2,
+                format: pw::spa::param::video::VideoFormat::BGRx,
+                crop: None,
+            },
         )
         .expect("valid offset and padded rows should be compacted");
         let (width, height, packed) = packed;
@@ -5283,13 +5340,17 @@ mod tests {
 
         assert!(copy_tightly_packed_frame(
             &frame,
-            0,
-            19,
-            12,
-            2,
-            2,
-            pw::spa::param::video::VideoFormat::BGRx,
-            None,
+            PipewireChunkInfo {
+                offset: 0,
+                size: 19,
+                stride: 12,
+            },
+            PipewireVideoInfo {
+                width: 2,
+                height: 2,
+                format: pw::spa::param::video::VideoFormat::BGRx,
+                crop: None,
+            },
         )
         .is_none());
     }
@@ -5304,13 +5365,17 @@ mod tests {
 
         let (width, height, packed) = copy_tightly_packed_frame(
             &frame,
-            2,
-            frame.len() - 2,
-            16,
-            3,
-            3,
-            pw::spa::param::video::VideoFormat::BGRx,
-            Some((1, 1, 2, 2)),
+            PipewireChunkInfo {
+                offset: 2,
+                size: frame.len() - 2,
+                stride: 16,
+            },
+            PipewireVideoInfo {
+                width: 3,
+                height: 3,
+                format: pw::spa::param::video::VideoFormat::BGRx,
+                crop: Some((1, 1, 2, 2)),
+            },
         )
         .expect("valid crop metadata should select the visible image");
 
@@ -5335,13 +5400,17 @@ mod tests {
 
         let (cropped_width, cropped_height, cropped) = copy_tightly_packed_frame(
             &frame,
-            0,
-            frame.len(),
-            (width * 4) as i32,
-            width as u32,
-            height as u32,
-            pw::spa::param::video::VideoFormat::BGRA,
-            None,
+            PipewireChunkInfo {
+                offset: 0,
+                size: frame.len(),
+                stride: (width * 4) as i32,
+            },
+            PipewireVideoInfo {
+                width: width as u32,
+                height: height as u32,
+                format: pw::spa::param::video::VideoFormat::BGRA,
+                crop: None,
+            },
         )
         .expect("valid frame should be copied");
 
@@ -5363,13 +5432,17 @@ mod tests {
 
         let (cropped_width, cropped_height, cropped) = copy_tightly_packed_frame(
             &frame,
-            0,
-            frame.len(),
-            (width * 3) as i32,
-            width as u32,
-            height as u32,
-            pw::spa::param::video::VideoFormat::RGB,
-            None,
+            PipewireChunkInfo {
+                offset: 0,
+                size: frame.len(),
+                stride: (width * 3) as i32,
+            },
+            PipewireVideoInfo {
+                width: width as u32,
+                height: height as u32,
+                format: pw::spa::param::video::VideoFormat::RGB,
+                crop: None,
+            },
         )
         .expect("valid RGB frame should be copied");
 
@@ -5383,13 +5456,17 @@ mod tests {
 
         let (width, height, packed) = copy_tightly_packed_frame(
             &frame,
-            0,
-            frame.len(),
-            16,
-            4,
-            1,
-            pw::spa::param::video::VideoFormat::BGRA,
-            None,
+            PipewireChunkInfo {
+                offset: 0,
+                size: frame.len(),
+                stride: 16,
+            },
+            PipewireVideoInfo {
+                width: 4,
+                height: 1,
+                format: pw::spa::param::video::VideoFormat::BGRA,
+                crop: None,
+            },
         )
         .expect("valid black frame should be copied");
 
@@ -5403,13 +5480,17 @@ mod tests {
 
         let (width, height, packed) = copy_tightly_packed_frame(
             &frame,
-            0,
-            frame.len(),
-            8,
-            2,
-            2,
-            pw::spa::param::video::VideoFormat::BGRx,
-            Some((-1, 0, 1, 1)),
+            PipewireChunkInfo {
+                offset: 0,
+                size: frame.len(),
+                stride: 8,
+            },
+            PipewireVideoInfo {
+                width: 2,
+                height: 2,
+                format: pw::spa::param::video::VideoFormat::BGRx,
+                crop: Some((-1, 0, 1, 1)),
+            },
         )
         .expect("invalid crop metadata should leave the full frame intact");
 

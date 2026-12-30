@@ -213,9 +213,10 @@ fn append_sdf_shape(
 }
 
 /// GPU backend to use.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum RendererBackend {
     /// Automatically select the best available backend.
+    #[default]
     Auto,
     /// Vulkan (Linux, Windows).
     Vulkan,
@@ -229,12 +230,6 @@ pub enum RendererBackend {
     WebGpu,
     /// Null backend (no GPU, for testing).
     Null,
-}
-
-impl Default for RendererBackend {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// Configuration for creating a Renderer.
@@ -284,18 +279,13 @@ impl Default for RendererConfig {
 }
 
 /// Power preference for GPU adapter selection.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum PowerPreference {
     /// Prefer a high-performance GPU (e.g., discrete GPU).
+    #[default]
     HighPerformance,
     /// Prefer a low-power GPU (e.g., integrated GPU).
     LowPower,
-}
-
-impl Default for PowerPreference {
-    fn default() -> Self {
-        Self::HighPerformance
-    }
 }
 
 /// Statistics about the renderer.
@@ -906,7 +896,7 @@ impl Renderer {
         let surface = self
             .surfaces
             .get(&surface_id)
-            .ok_or_else(|| RenderError::SurfaceNotFound(surface_id))?;
+            .ok_or(RenderError::SurfaceNotFound(surface_id))?;
 
         let size = Size::new(surface.config.width as f32, surface.config.height as f32);
         let scale_factor = surface.config.scale_factor;
@@ -954,10 +944,8 @@ impl Renderer {
             let clip_rect = if let NodeContent::Group(group) = &node.content {
                 if group.clip_to_bounds {
                     Some(node.style.bounding_rect())
-                } else if let Some(ref c) = group.clip {
-                    Some(*c)
                 } else {
-                    None
+                    group.clip.as_ref().map(|c| *c)
                 }
             } else {
                 None
@@ -1179,8 +1167,8 @@ impl Renderer {
             .acquire_surface_frame(surface_id)
             .ok_or_else(|| "Failed to acquire surface frame".to_string())?;
 
-        let width = frame_state.surface_size().width as f32;
-        let height = frame_state.surface_size().height as f32;
+        let width = frame_state.surface_size().width;
+        let height = frame_state.surface_size().height;
         Self::prepare_texture_bind_groups(backend, frame_state.draw_commands());
 
         // Create command encoder
@@ -1935,7 +1923,7 @@ impl Renderer {
             .with_format(crate::texture::TextureFormat::Bgra8UnormSrgb)
             .with_usage(crate::texture::TextureUsage::upload_and_sample());
 
-        let needs_registration = self.textures.get(&texture_id).map_or(true, |texture| {
+        let needs_registration = self.textures.get(&texture_id).is_none_or(|texture| {
             texture.width() != frame.width || texture.height() != frame.height
         });
         if let Some(backend) = self.gpu_backend.as_mut() {

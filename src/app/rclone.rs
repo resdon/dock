@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 use crate::models::{RcloneMount, RcloneSnapshot};
 
+type AboutCapacity = Option<(u64, u64, u64)>;
+type AboutCache = HashMap<String, (Instant, AboutCapacity)>;
+
 /// Monitor rclone FUSE mounts only while the tray panel is open. Reading
 /// mountinfo/statvfs is cheap, but there is no reason to poll while hidden.
 pub fn spawn_rclone_monitor(snapshot_tx: Sender<RcloneSnapshot>, enabled_rx: Receiver<bool>) {
@@ -28,8 +31,7 @@ pub fn spawn_rclone_monitor(snapshot_tx: Sender<RcloneSnapshot>, enabled_rx: Rec
 
                 let mut enabled = true;
                 let mut first_snapshot = true;
-                let mut about_cache: HashMap<String, (Instant, Option<(u64, u64, u64)>)> =
-                    HashMap::new();
+                let mut about_cache = AboutCache::new();
                 while enabled {
                     let mut snapshot = read_rclone_snapshot();
                     // Publish mount names immediately, before any remote quota
@@ -62,10 +64,7 @@ const ABOUT_CACHE_TTL: Duration = Duration::from_secs(60);
 const ABOUT_COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 const RCLONE_UNLIMITED_FALLBACK: u64 = 1u64 << 50; // rclone's documented 1 PiB fallback
 
-fn enrich_rclone_capacities(
-    snapshot: &mut RcloneSnapshot,
-    cache: &mut HashMap<String, (Instant, Option<(u64, u64, u64)>)>,
-) {
+fn enrich_rclone_capacities(snapshot: &mut RcloneSnapshot, cache: &mut AboutCache) {
     cache.retain(|_, (updated, _)| updated.elapsed() < ABOUT_CACHE_TTL);
     for mount in &mut snapshot.mounts {
         if mount.source.is_empty() {
@@ -96,7 +95,7 @@ fn enrich_rclone_capacities(
     }
 }
 
-fn query_rclone_about(remote: &str) -> Option<(u64, u64, u64)> {
+fn query_rclone_about(remote: &str) -> AboutCapacity {
     let mut child = Command::new("rclone")
         .arg("about")
         .arg("--json")

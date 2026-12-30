@@ -160,34 +160,6 @@ fn test_app_id_filtering_logic() {
     assert!(!should_skip_different_app(&None, &None));
 }
 
-/// Test that the "last resort" fallback is removed.
-/// Previously, when there was exactly one unbound stream, it would be assigned
-/// regardless of app. This test documents that behavior should NOT happen.
-#[test]
-fn test_no_last_resort_fallback() {
-    // The fix removes the last resort fallback entirely.
-    // If no title match is found, find_stream_by_title returns None.
-    // This test verifies the expected behavior:
-    //
-    // Scenario: pcmanfm window has no title match, but Edge's stream is unbound.
-    // Expected: pcmanfm gets None (no frame), NOT Edge's stream.
-    //
-    // This is verified by the app_id filtering test above: when app_ids differ,
-    // the stream is skipped. With no last resort fallback, None is returned.
-
-    // Simulate: after all title matching strategies fail, what happens?
-    let title_match_found = false;
-    let has_last_resort_fallback = false; // The fix removes this
-
-    if !title_match_found && !has_last_resort_fallback {
-        // Correct behavior: return None
-        assert!(
-            true,
-            "No last resort fallback — returns None when no title match"
-        );
-    }
-}
-
 /// Test that exact title matching works after portal hash stripping.
 #[test]
 fn test_exact_match_after_hash_strip() {
@@ -249,7 +221,7 @@ fn test_short_title_partial_match_skipped() {
 fn test_duplicate_title_handling() {
     // Simulate: 3 windows with title "dock", 2 streams available
     // The used_streams set prevents the second window from claiming the first's stream
-    let used_streams = vec![0usize];
+    let used_streams = [0usize];
 
     // First window already has stream 0
     // Second window tries to find a stream — stream 0 is excluded

@@ -205,10 +205,10 @@ pub struct PopupSurface {
     /// stream, the texture upload is skipped because the underlying frame hasn't changed.
     ///
     /// Using a HashMap keyed by node_id (instead of stream index) fixes two bugs:
-    /// 1. Frozen frames: switching between windows used the wrong baseline
-    /// 2. Stale cache: stream indices shift when earlier streams are removed,
-    ///    causing cache collisions when a new stream inherits an old index.
-    /// The node_id is stable for the lifetime of a stream, so it never shifts.
+    /// - Frozen frames: switching between windows used the wrong baseline.
+    /// - Stale cache: stream indices shift when earlier streams are removed,
+    ///   causing cache collisions when a new stream inherits an old index.
+    ///   The node_id is stable for the lifetime of a stream, so it never shifts.
     pub last_texture_generation: std::collections::HashMap<u32, u64>,
 }
 
@@ -448,21 +448,39 @@ pub struct DockInstance {
     pub last_dashed_block_network_is_wireless: bool,
 }
 
+/// Compositor and geometry state used to update a dock surface's input region.
+pub struct DockInputRegionUpdate<'a> {
+    /// Compositor used to allocate the Wayland input region.
+    pub compositor_state: &'a smithay_client_toolkit::compositor::CompositorState,
+    /// Whether auto-hide currently hides the dock.
+    pub is_hidden: bool,
+    /// Start of the dock's active icon container in surface coordinates.
+    pub container_start_x: i32,
+    /// Width of the dock's active icon container in surface coordinates.
+    pub container_width: i32,
+    /// Whether an explicit user override hides the dock.
+    pub manually_hidden: bool,
+    /// Edge on which the dock is anchored.
+    pub anchor: &'a crate::config::DockAnchor,
+    /// Wayland queue used to create the input region.
+    pub qh: &'a wayland_client::QueueHandle<AppState>,
+}
+
 impl DockInstance {
     /// Update the clickable input region on the layer surface.
     ///
     /// When hidden, only a thin trigger strip at the edge is clickable.
     /// When visible, the full app row area is clickable.
-    pub fn update_input_region(
-        &self,
-        compositor_state: &smithay_client_toolkit::compositor::CompositorState,
-        is_hidden: bool,
-        container_start_x: i32,
-        container_width: i32,
-        manually_hidden: bool,
-        anchor: &crate::config::DockAnchor,
-        qh: &wayland_client::QueueHandle<AppState>,
-    ) {
+    pub fn update_input_region(&self, update: DockInputRegionUpdate<'_>) {
+        let DockInputRegionUpdate {
+            compositor_state,
+            is_hidden,
+            container_start_x,
+            container_width,
+            manually_hidden,
+            anchor,
+            qh,
+        } = update;
         let surface = self.surface.wl_surface();
 
         if manually_hidden {

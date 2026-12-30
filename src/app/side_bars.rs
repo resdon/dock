@@ -10,13 +10,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use wayland_client::Proxy;
 
 use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface, shm::slot::SlotPool,
+    compositor::CompositorState, shell::WaylandSurface, shm::slot::SlotPool,
 };
 use wayland_client::QueueHandle;
 
 use crate::models::SystemBarSnapshot;
 use crate::state::AppState;
 use crate::types::{DockInstance, PopupSurface};
+
+use super::draw::RenderResources;
 
 // Tray layout constants
 pub const TRAY_ICON_SIZE: i32 = 24;
@@ -260,18 +262,22 @@ fn set_interactive_region(
 /// date/time block. It grows vertically in two-column rows as more SNI items arrive.
 pub fn draw_left_tray_bar(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    pool: &mut SlotPool,
-    compositor: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     items: &[crate::models::TrayItem],
     config: &crate::config::DockConfig,
     visible: bool,
     alpha: f32,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        slot_pool: pool,
+        compositor_state: compositor,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     let parent_surface = dock.surface.wl_surface().clone();
     let surface_created = dock.tray_bar.is_none();
     if !ensure_surface(
@@ -332,16 +338,18 @@ pub fn draw_left_tray_bar(
     // The tray is a small, mostly static surface. Prefer the SHM path so its
     // visibility does not depend on GPU/DMA-BUF rendering succeeding.
     let shm_error = match render_left_tray_shm(
-        pool,
         bar,
-        qh,
-        compositor,
-        items,
-        visible,
-        alpha,
-        scale,
-        phys_width,
-        phys_height,
+        LeftTrayShmFrame {
+            pool,
+            qh,
+            compositor,
+            items,
+            visible,
+            alpha,
+            scale,
+            physical_width: phys_width,
+            physical_height: phys_height,
+        },
     ) {
         Ok(()) => {
             LAST_LEFT_TRAY_FAILURE_STAGE.store(0, Ordering::Relaxed);
@@ -524,18 +532,30 @@ pub fn draw_left_tray_bar(
     }
 }
 
-fn render_left_tray_shm(
-    pool: &mut SlotPool,
-    bar: &mut PopupSurface,
-    qh: &QueueHandle<AppState>,
-    compositor: &CompositorState,
-    items: &[crate::models::TrayItem],
+struct LeftTrayShmFrame<'a> {
+    pool: &'a mut SlotPool,
+    qh: &'a QueueHandle<AppState>,
+    compositor: &'a CompositorState,
+    items: &'a [crate::models::TrayItem],
     visible: bool,
     alpha: f32,
     scale: f64,
     physical_width: i32,
     physical_height: i32,
-) -> Result<(), String> {
+}
+
+fn render_left_tray_shm(bar: &mut PopupSurface, frame: LeftTrayShmFrame<'_>) -> Result<(), String> {
+    let LeftTrayShmFrame {
+        pool,
+        qh,
+        compositor,
+        items,
+        visible,
+        alpha,
+        scale,
+        physical_width,
+        physical_height,
+    } = frame;
     let width = usize::try_from(physical_width).map_err(|error| error.to_string())?;
     let height = usize::try_from(physical_height).map_err(|error| error.to_string())?;
     let pixel_len = width
@@ -719,17 +739,20 @@ fn blend_rgba_over_bgra(destination: &mut [u8], source: &[u8], opacity: f32) {
 /// its empty input region lets pointer input pass through to the desktop.
 pub fn draw_bottom_system_bar(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _pool: &mut SlotPool,
-    compositor: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     snapshot: &SystemBarSnapshot,
     visible: bool,
     alpha: f32,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state: compositor,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     let parent_surface = dock.surface.wl_surface().clone();
     if !ensure_surface(
         &mut dock.system_status_bar,

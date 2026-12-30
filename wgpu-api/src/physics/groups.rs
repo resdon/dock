@@ -32,10 +32,11 @@ impl From<u64> for GroupId {
 }
 
 /// Behavior mode for a group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GroupBehavior {
     /// Members attract to rest positions and repel each other.
     /// Default dock icon behavior.
+    #[default]
     DockIcons,
     /// Members move together as a rigid unit.
     Rigid,
@@ -43,12 +44,6 @@ pub enum GroupBehavior {
     Chain,
     /// Members freely interact with no group constraints.
     Free,
-}
-
-impl Default for GroupBehavior {
-    fn default() -> Self {
-        Self::DockIcons
-    }
 }
 
 /// Configuration for a body group.

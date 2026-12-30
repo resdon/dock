@@ -446,9 +446,10 @@ pub enum SpreadMode {
 }
 
 /// Blend mode for compositing operations.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum BlendMode {
     /// Standard alpha blending (source over destination).
+    #[default]
     SourceOver,
     /// No blending; source replaces destination.
     SourceIn,
@@ -486,12 +487,6 @@ pub enum BlendMode {
     Additive,
     /// Subtractive blending.
     Subtractive,
-}
-
-impl Default for BlendMode {
-    fn default() -> Self {
-        Self::SourceOver
-    }
 }
 
 #[cfg(test)]

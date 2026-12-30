@@ -169,9 +169,6 @@ pub async fn start_status_notifier_listener(
     let (registration_tx, mut registration_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
     let (connection, using_local_watcher) = if fdo_owner || kde_owner {
-        if fdo_owner && kde_owner {
-        } else if fdo_owner {
-        }
         (initial_connection, false)
     } else {
         drop(dbus);

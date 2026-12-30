@@ -1289,7 +1289,7 @@ impl VideoFitMode {
 /// intrinsics for better performance.
 pub fn convert_bgfx_to_rgba(data: &[u8]) -> Vec<u8> {
     let len = data.len();
-    if len % 4 != 0 {
+    if !len.is_multiple_of(4) {
         return data.to_vec();
     }
 
@@ -1306,7 +1306,7 @@ pub fn convert_bgfx_to_rgba(data: &[u8]) -> Vec<u8> {
 /// Convert BGRA data to RGBA.
 pub fn convert_bgra_to_rgba(data: &[u8]) -> Vec<u8> {
     let len = data.len();
-    if len % 4 != 0 {
+    if !len.is_multiple_of(4) {
         return data.to_vec();
     }
 
@@ -1323,11 +1323,11 @@ pub fn convert_bgra_to_rgba(data: &[u8]) -> Vec<u8> {
 /// Convert RGB data to RGBA.
 pub fn convert_rgb_to_rgba(data: &[u8]) -> Vec<u8> {
     let len = data.len();
-    if len % 3 != 0 {
+    if !len.is_multiple_of(3) {
         return data.to_vec();
     }
 
-    let mut out = Vec::with_capacity((len / 3 * 4) as usize);
+    let mut out = Vec::with_capacity(len / 3 * 4);
     for chunk in data.chunks_exact(3) {
         out.push(chunk[0]); // R
         out.push(chunk[1]); // G

@@ -162,7 +162,7 @@ impl NetworkSampler {
     fn sample(&mut self) -> NetworkSnapshot {
         let route = default_route();
         let route_interface = route.as_ref().map(|route| route.interface.clone());
-        let interface = route_interface.clone().or_else(|| find_up_interface());
+        let interface = route_interface.clone().or_else(find_up_interface);
         let Some(interface) = interface else {
             self.previous_interface = None;
             self.previous_counters = None;

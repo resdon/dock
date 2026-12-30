@@ -10,20 +10,15 @@ use crate::physics::{BodyId, PhysicsBody};
 use crate::scene::{Node, NodeContent, NodeStyle};
 
 /// Projection mode for physics-to-scene mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProjectionMode {
     /// Direct mapping: body position = node position.
     Direct,
     /// Offset mapping: body position + offset = node position.
     Offset,
     /// Center mapping: body position is the center of the node.
+    #[default]
     Center,
-}
-
-impl Default for ProjectionMode {
-    fn default() -> Self {
-        Self::Center
-    }
 }
 
 /// Configuration for physics-to-scene projection.

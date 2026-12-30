@@ -3,14 +3,11 @@
 //! Paginated list of top processes sorted by CPU or memory usage.
 //! Renders via wgpu GPU using DrawCommands and DMA-BUF.
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
-};
-use wayland_client::{Proxy, QueueHandle};
+use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::Proxy;
 
-use super::draw::DrawFrameData;
-use crate::models::{ProcessSnapshot, ProcessSort, SystemBarSnapshot, TrayItem};
-use crate::state::AppState;
+use super::draw::{DrawFrameData, RenderResources};
+use crate::models::{ProcessSnapshot, ProcessSort};
 use crate::types::{DockInstance, PopupSurface};
 
 // Layout constants for process popup
@@ -44,23 +41,40 @@ fn button_center_x(index: usize) -> i32 {
     BUTTON_XS.get(index).copied().unwrap_or(0) + BUTTON_SIZE / 2
 }
 
+/// Open state and layout metadata for the process panel.
+pub struct ProcessPopupState {
+    /// Whether the panel is currently visible.
+    pub is_open: bool,
+    /// Sort order selected for the process list.
+    pub sort: ProcessSort,
+    /// Current page in the process list.
+    pub page: usize,
+    /// Number of tray items used when positioning the panel.
+    pub tray_item_count: usize,
+}
+
 pub fn draw_process_popup(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
     frame: &DrawFrameData<'_>,
-    _pool: &mut smithay_client_toolkit::shm::slot::SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
-    is_open: bool,
+    resources: RenderResources<'_>,
     snapshot: &ProcessSnapshot,
-    sort: ProcessSort,
-    page: usize,
-    _tray_items: &[TrayItem],
-    _system_bar: &SystemBarSnapshot,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
+    state: ProcessPopupState,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
+    let ProcessPopupState {
+        is_open,
+        sort,
+        page,
+        tray_item_count,
+    } = state;
     if !is_open {
         if let Some(popup) = dock.process_popup.take() {
             popup.surface.attach(None, 0, 0);
@@ -73,7 +87,7 @@ pub fn draw_process_popup(
     let phys_height = (PROCESS_POPUP_HEIGHT as f64 * scale).round().max(1.0) as i32;
     let (bar_x, bar_y) = widget_bar_position(
         frame.dock_width as i32,
-        _tray_items.len(),
+        tray_item_count,
         frame.surface_height as i32,
     );
     let anchor_x = ((bar_x + button_center_x(1)) as f64 * scale).round() as i32;
@@ -238,7 +252,7 @@ pub fn draw_process_popup(
     }
 
     // Page navigation
-    let total_pages = (snapshot.processes.len() + rows_per_page - 1) / rows_per_page;
+    let total_pages = snapshot.processes.len().div_ceil(rows_per_page);
     if total_pages > 1 {
         let page_text = format!("{}/{}", page + 1, total_pages);
         draw_commands.push(wgpu_api::DrawCommand::Text {

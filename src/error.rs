@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn test_app_result_ok() {
         let result: AppResult<i32> = Ok(42);
-        assert_eq!(result.unwrap(), 42);
+        assert!(matches!(result, Ok(42)));
     }
 
     #[test]
@@ -336,10 +336,8 @@ mod tests {
 
     #[test]
     fn test_log_and_context_err() {
-        let result: Result<i32, anyhow::Error> = log_and_context(
-            Err(std::io::Error::new(std::io::ErrorKind::Other, "fail")),
-            "test context",
-        );
+        let result: Result<i32, anyhow::Error> =
+            log_and_context(Err(std::io::Error::other("fail")), "test context");
         assert!(result.is_err());
     }
 }

@@ -11,18 +11,13 @@
 
 use wayland_client::Proxy;
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, output::OutputState, shell::WaylandSurface,
-    shm::slot::SlotPool,
-};
-use wayland_client::QueueHandle;
+use smithay_client_toolkit::shell::WaylandSurface;
 
 use crate::config::DockConfig;
 use crate::models::{BluetoothAction, BluetoothSnapshot};
-use crate::state::AppState;
 use crate::types::{DockInstance, PopupSurface};
 
-use super::draw::DrawFrameData;
+use super::draw::RenderResources;
 
 /// Width of the Bluetooth popup in logical pixels.
 pub const BLUETOOTH_POPUP_WIDTH: i32 = 402;
@@ -72,21 +67,21 @@ pub const PAIRED_LIST_Y: i32 = 111;
 /// renders via wgpu GPU (DrawCommand list), and commits via DMA-BUF.
 pub fn draw_bluetooth_popup(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _frame: &DrawFrameData<'_>,
-    _pool: &mut SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
-    output_state: &OutputState,
-    _renderer: &(),
+    resources: RenderResources<'_>,
     is_open: bool,
     snapshot: &BluetoothSnapshot,
-    _tray_item_count: usize,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
     config: &DockConfig,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        output_state,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     if !is_open {
         if let Some(popup) = dock.bluetooth_popup.take() {
             popup.surface.attach(None, 0, 0);

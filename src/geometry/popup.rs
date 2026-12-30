@@ -2,6 +2,8 @@
 //!
 //! Legacy constants for popup dimensions — use config values instead.
 
+use crate::config::DockAnchor;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupType {
     ContextMenu,
@@ -17,6 +19,25 @@ pub struct SurfaceGeometry {
     pub phys_height: i32,
     pub logical_width: i32,
     pub logical_height: i32,
+}
+
+/// Input values used to place a popup relative to its dock edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PopupPlacement {
+    /// Horizontal anchor in physical pixels.
+    pub anchor_x: i32,
+    /// Vertical anchor in physical pixels.
+    pub anchor_y: i32,
+    /// Dock surface width in physical pixels.
+    pub dock_width: i32,
+    /// Dock surface height in physical pixels.
+    pub dock_height: i32,
+    /// Number of popup rows/items used to derive its height.
+    pub item_count: i32,
+    /// Logical-to-physical output scale.
+    pub scale_factor: f32,
+    /// Dock edge from which the popup opens.
+    pub anchor: DockAnchor,
 }
 
 pub struct PopupGeometry;
@@ -42,27 +63,32 @@ impl PopupGeometry {
     ) -> SurfaceGeometry {
         Self::compute_bounds_for_anchor(
             popup_type,
-            anchor_x,
-            anchor_y,
-            dock_width,
-            _dock_height,
-            item_count,
-            scale_factor,
-            &crate::config::DockAnchor::Bottom,
+            PopupPlacement {
+                anchor_x,
+                anchor_y,
+                dock_width,
+                dock_height: _dock_height,
+                item_count,
+                scale_factor,
+                anchor: DockAnchor::Bottom,
+            },
         )
     }
 
     /// Computes popup bounds relative to a dock edge, opening out from that edge.
     pub fn compute_bounds_for_anchor(
         popup_type: PopupType,
-        anchor_x: i32,
-        anchor_y: i32,
-        dock_width: i32,
-        dock_height: i32,
-        item_count: i32,
-        scale_factor: f32,
-        anchor: &crate::config::DockAnchor,
+        placement: PopupPlacement,
     ) -> SurfaceGeometry {
+        let PopupPlacement {
+            anchor_x,
+            anchor_y,
+            dock_width,
+            dock_height,
+            item_count,
+            scale_factor,
+            anchor,
+        } = placement;
         let (base_width, item_height, extra_height) = match popup_type {
             PopupType::ContextMenu => (Self::BASE_MENU_WIDTH, Self::BASE_ITEM_HEIGHT, 0),
             // WindowList includes the PipeWire capture frame height at the top
@@ -86,17 +112,15 @@ impl PopupGeometry {
         let logical_height = (phys_h as f64 / scale).round() as i32;
 
         let menu_y = match anchor {
-            crate::config::DockAnchor::Bottom => anchor_y - phys_h,
-            crate::config::DockAnchor::Top => anchor_y + dock_height,
-            crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => {
-                anchor_y - phys_h / 2
-            }
+            DockAnchor::Bottom => anchor_y - phys_h,
+            DockAnchor::Top => anchor_y + dock_height,
+            DockAnchor::Left | DockAnchor::Right => anchor_y - phys_h / 2,
         };
 
         let menu_x = match anchor {
-            crate::config::DockAnchor::Left => dock_width,
-            crate::config::DockAnchor::Right => -phys_w,
-            crate::config::DockAnchor::Bottom | crate::config::DockAnchor::Top => {
+            DockAnchor::Left => dock_width,
+            DockAnchor::Right => -phys_w,
+            DockAnchor::Bottom | DockAnchor::Top => {
                 // App menus stay inside the main surface. A negative anchor denotes
                 // the left-side SNI box, so allow its menu to extend outside the parent.
                 let max_x = (dock_width - phys_w).max(0);
@@ -121,7 +145,7 @@ impl PopupGeometry {
 
 #[cfg(test)]
 mod tests {
-    use super::{PopupGeometry, PopupType};
+    use super::{PopupGeometry, PopupPlacement, PopupType};
     use crate::config::DockAnchor;
 
     #[test]
@@ -133,49 +157,57 @@ mod tests {
 
         let top = PopupGeometry::compute_bounds_for_anchor(
             popup,
-            80,
-            0,
-            300,
-            60,
-            1,
-            1.0,
-            &DockAnchor::Top,
+            PopupPlacement {
+                anchor_x: 80,
+                anchor_y: 0,
+                dock_width: 300,
+                dock_height: 60,
+                item_count: 1,
+                scale_factor: 1.0,
+                anchor: DockAnchor::Top,
+            },
         );
         assert_eq!((top.x, top.y), (20, 60));
 
         let bottom = PopupGeometry::compute_bounds_for_anchor(
             popup,
-            80,
-            0,
-            300,
-            60,
-            1,
-            1.0,
-            &DockAnchor::Bottom,
+            PopupPlacement {
+                anchor_x: 80,
+                anchor_y: 0,
+                dock_width: 300,
+                dock_height: 60,
+                item_count: 1,
+                scale_factor: 1.0,
+                anchor: DockAnchor::Bottom,
+            },
         );
         assert_eq!((bottom.x, bottom.y), (20, -40));
 
         let left = PopupGeometry::compute_bounds_for_anchor(
             popup,
-            0,
-            100,
-            60,
-            300,
-            1,
-            1.0,
-            &DockAnchor::Left,
+            PopupPlacement {
+                anchor_x: 0,
+                anchor_y: 100,
+                dock_width: 60,
+                dock_height: 300,
+                item_count: 1,
+                scale_factor: 1.0,
+                anchor: DockAnchor::Left,
+            },
         );
         assert_eq!((left.x, left.y), (60, 80));
 
         let right = PopupGeometry::compute_bounds_for_anchor(
             popup,
-            0,
-            100,
-            60,
-            300,
-            1,
-            1.0,
-            &DockAnchor::Right,
+            PopupPlacement {
+                anchor_x: 0,
+                anchor_y: 100,
+                dock_width: 60,
+                dock_height: 300,
+                item_count: 1,
+                scale_factor: 1.0,
+                anchor: DockAnchor::Right,
+            },
         );
         assert_eq!((right.x, right.y), (-120, 80));
     }
@@ -184,13 +216,15 @@ mod tests {
     fn top_anchored_window_list_starts_below_the_dock_surface() {
         let popup = PopupGeometry::compute_bounds_for_anchor(
             PopupType::WindowList,
-            120,
-            0,
-            400,
-            60,
-            2,
-            1.0,
-            &DockAnchor::Top,
+            PopupPlacement {
+                anchor_x: 120,
+                anchor_y: 0,
+                dock_width: 400,
+                dock_height: 60,
+                item_count: 2,
+                scale_factor: 1.0,
+                anchor: DockAnchor::Top,
+            },
         );
 
         assert_eq!(popup.y, 60);

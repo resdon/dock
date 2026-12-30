@@ -52,18 +52,13 @@ use crate::physics::{BodyId, CollisionShape, PhysicsBody};
 // ---------------------------------------------------------------------------
 
 /// The axis along which dock items are arranged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockAxis {
     /// Items arranged horizontally (left to right).
+    #[default]
     Horizontal,
     /// Items arranged vertically (top to bottom).
     Vertical,
-}
-
-impl Default for DockAxis {
-    fn default() -> Self {
-        Self::Horizontal
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -404,14 +399,10 @@ impl Dock {
         };
 
         let dragged_body = drag.body_id;
-        let dragged_slot = match self
+        let dragged_slot = self
             .items
             .iter()
-            .position(|item| item.body_id == dragged_body)
-        {
-            Some(slot) => slot,
-            None => return None,
-        };
+            .position(|item| item.body_id == dragged_body)?;
 
         // Project pointer onto the dock axis
         let pointer_1d = match self.config.axis {
@@ -858,7 +849,7 @@ mod tests {
 
         assert!(dock.remove_item(b));
         assert_eq!(dock.len(), 2);
-        assert!(!dock.get_item(b).is_some());
+        assert!(dock.get_item(b).is_none());
     }
 
     #[test]

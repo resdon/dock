@@ -409,7 +409,7 @@ impl CohesionField {
                 Vector2D::new(dx * strength, dy * strength)
             })
             .collect();
-        for (body, force) in bodies.iter_mut().zip(forces.into_iter()) {
+        for (body, force) in bodies.iter_mut().zip(forces) {
             body.apply_force(force, dt);
         }
     }

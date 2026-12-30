@@ -29,10 +29,11 @@ use std::collections::HashMap;
 ///
 /// Start with grayscale for small UI text. Add SDF only if you discover
 /// a real need for scaling text significantly without rerasterizing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RasterizationMode {
     /// Grayscale alpha bitmap — straightforward and suitable for small UI text.
     /// Each pixel stores an alpha value (0.0–1.0).
+    #[default]
     Grayscale,
     /// Sub-pixel anti-aliased bitmap — uses RGB channels for horizontal
     /// sub-pixel positioning. Better for LCD displays at fixed sizes.
@@ -44,12 +45,6 @@ pub enum RasterizationMode {
     /// Multi-channel Signed Distance Field — improved SDF with better
     /// corner handling. Uses RGBA channels for distance fields.
     Msdf,
-}
-
-impl Default for RasterizationMode {
-    fn default() -> Self {
-        Self::Grayscale
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +103,44 @@ impl GlyphInfo {
     /// Check if this glyph is a zero-width space or similar invisible glyph.
     pub fn is_zero_width(&self) -> bool {
         self.width == 0.0 && self.height == 0.0
+    }
+}
+
+/// Rasterized bitmap dimensions and layout metrics for a glyph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphMetrics {
+    /// Glyph bitmap width in pixels.
+    pub width: u32,
+    /// Glyph bitmap height in pixels.
+    pub height: u32,
+    /// Horizontal advance in logical pixels.
+    pub advance_x: f32,
+    /// Vertical advance in logical pixels (typically 0 for horizontal text).
+    pub advance_y: f32,
+    /// Horizontal bearing offset from the pen position.
+    pub bearing_x: f32,
+    /// Vertical bearing offset from the baseline (negative = above baseline).
+    pub bearing_y: f32,
+}
+
+impl GlyphMetrics {
+    /// Create glyph bitmap dimensions and layout metrics.
+    pub const fn new(
+        width: u32,
+        height: u32,
+        advance_x: f32,
+        advance_y: f32,
+        bearing_x: f32,
+        bearing_y: f32,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            advance_x,
+            advance_y,
+            bearing_x,
+            bearing_y,
+        }
     }
 }
 
@@ -433,10 +466,8 @@ impl GlyphAtlas {
         }
 
         // Check if we need to expand the atlas
-        if self.cursor.y + height as f32 > self.size.height as f32 {
-            if !self.expand() {
-                return None;
-            }
+        if self.cursor.y + height as f32 > self.size.height && !self.expand() {
+            return None;
         }
 
         let x = self.cursor.x as u32;
@@ -490,32 +521,23 @@ impl GlyphAtlas {
     }
 
     /// Cache a glyph and return its info.
-    pub fn cache_glyph(
-        &mut self,
-        key: GlyphCacheKey,
-        width: u32,
-        height: u32,
-        advance_x: f32,
-        advance_y: f32,
-        bearing_x: f32,
-        bearing_y: f32,
-    ) -> Option<GlyphInfo> {
+    pub fn cache_glyph(&mut self, key: GlyphCacheKey, metrics: GlyphMetrics) -> Option<GlyphInfo> {
         // Check cache first
         if let Some(info) = self.cache.get(&key) {
             return Some(*info);
         }
 
         // Allocate space in the atlas
-        let region = self.allocate(width, height)?;
+        let region = self.allocate(metrics.width, metrics.height)?;
 
         let info = GlyphInfo::new(
             region,
-            advance_x,
-            advance_y,
-            bearing_x,
-            bearing_y,
-            width as f32,
-            height as f32,
+            metrics.advance_x,
+            metrics.advance_y,
+            metrics.bearing_x,
+            metrics.bearing_y,
+            metrics.width as f32,
+            metrics.height as f32,
         );
         self.cache.insert(key, info);
         Some(info)
@@ -622,12 +644,7 @@ impl GlyphCache {
         font_id: u32,
         glyph_id: u16,
         font_size: f32,
-        advance_x: f32,
-        advance_y: f32,
-        bearing_x: f32,
-        bearing_y: f32,
-        glyph_width: u32,
-        glyph_height: u32,
+        metrics: GlyphMetrics,
     ) -> Option<GlyphInfo> {
         let size = Size::new(
             (font_size * self.scale_factor).max(1.0),
@@ -642,23 +659,15 @@ impl GlyphCache {
         }
 
         // Check VRAM budget before allocating
-        let estimated_vram =
-            self.atlas.estimate_vram_mb() + (glyph_width * glyph_height) as f32 / (1024.0 * 1024.0);
+        let estimated_vram = self.atlas.estimate_vram_mb()
+            + (metrics.width * metrics.height) as f32 / (1024.0 * 1024.0);
         if estimated_vram > self.max_vram_mb {
             // In a real implementation, evict least-recently-used glyphs
             log::warn!("Glyph cache VRAM budget exceeded, consider increasing max_vram_mb");
         }
 
         // Allocate in atlas
-        self.atlas.cache_glyph(
-            key,
-            glyph_width,
-            glyph_height,
-            advance_x,
-            advance_y,
-            bearing_x,
-            bearing_y,
-        )
+        self.atlas.cache_glyph(key, metrics)
     }
 
     /// Get the underlying atlas.
@@ -763,11 +772,12 @@ mod tests {
         let mut atlas = GlyphAtlas::new(256);
         let key = GlyphCacheKey::new(1, 65, Size::new(16.0, 16.0), RasterizationMode::Grayscale);
 
-        let info = atlas.cache_glyph(key, 16, 16, 10.0, 0.0, 2.0, 12.0);
+        let metrics = GlyphMetrics::new(16, 16, 10.0, 0.0, 2.0, 12.0);
+        let info = atlas.cache_glyph(key, metrics);
         assert!(info.is_some());
 
         // Second call with the same key should return the cached info
-        let info2 = atlas.cache_glyph(key, 16, 16, 10.0, 0.0, 2.0, 12.0);
+        let info2 = atlas.cache_glyph(key, metrics);
         assert!(info2.is_some());
         assert_eq!(
             info.unwrap().texture_region.pixel_min,
@@ -789,7 +799,8 @@ mod tests {
     #[test]
     fn test_glyph_cache_allocate() {
         let mut cache = GlyphCache::new();
-        let info = cache.get_or_allocate(1, 65, 16.0, 10.0, 0.0, 2.0, 12.0, 16, 16);
+        let metrics = GlyphMetrics::new(16, 16, 10.0, 0.0, 2.0, 12.0);
+        let info = cache.get_or_allocate(1, 65, 16.0, metrics);
         assert!(info.is_some());
     }
 

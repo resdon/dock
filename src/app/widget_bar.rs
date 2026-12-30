@@ -4,14 +4,12 @@
 
 use wayland_client::Proxy;
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface, shm::slot::SlotPool,
-};
-use wayland_client::QueueHandle;
+use smithay_client_toolkit::shell::WaylandSurface;
 
 use crate::models::BluetoothSnapshot;
-use crate::state::AppState;
 use crate::types::{DockInstance, PopupSurface};
+
+use super::draw::RenderResources;
 
 // Widget bar layout constants
 const WIDGET_BAR_WIDTH: i32 = 76;
@@ -44,18 +42,21 @@ fn widget_bar_position(
 /// the tray app box.
 pub fn draw_status_widget_bar(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _pool: &mut SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     bluetooth: &BluetoothSnapshot,
     tray_item_count: usize,
     visible: bool,
     alpha: f32,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     if dock.status_widget_bar.is_none() {
         let surface = compositor_state.create_surface(qh);
         let parent_surface = dock.surface.wl_surface().clone();

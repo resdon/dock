@@ -951,7 +951,7 @@ impl SystemResourceLimits {
             // Format: "0-7" or "0,1,2,3"
             let threads = content
                 .split('-')
-                .last()
+                .next_back()
                 .and_then(|s| s.parse::<u32>().ok())
                 .map(|n| n + 1)
                 .unwrap_or(1);
@@ -1588,7 +1588,7 @@ impl ResourceMonitor {
 
         self.frame_stats.update_fps(frame_time_ms);
 
-        if self.frame_counter % self.snapshot_interval == 0 {
+        if self.frame_counter.is_multiple_of(self.snapshot_interval) {
             let snapshot = self.take_snapshot();
             self.history.record(&snapshot);
         }
@@ -2150,7 +2150,7 @@ mod tests {
         }
 
         // Should have recorded ~2 snapshots (frames 5 and 10)
-        assert!(monitor.history.len() >= 1);
+        assert!(!monitor.history.is_empty());
     }
 
     #[test]

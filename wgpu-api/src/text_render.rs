@@ -14,7 +14,6 @@ use glyphon::{
 };
 use std::collections::HashSet;
 use std::sync::Arc;
-use wgpu;
 
 fn text_item_batches<T>(items: &[T]) -> impl Iterator<Item = &[T]> {
     std::iter::once(items)
@@ -353,7 +352,6 @@ mod tests {
     #[test]
     fn test_font_system_loads_fonts() {
         let _font_system = FontSystem::new();
-        assert!(true);
     }
 
     #[test]

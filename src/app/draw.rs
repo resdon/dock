@@ -37,6 +37,26 @@ pub struct DrawFrameData<'a> {
     pub config: &'a DockConfig,
 }
 
+/// Wayland and GPU resources shared by dock-owned surfaces during a frame.
+pub struct RenderResources<'a> {
+    /// Queue handle used to create Wayland objects.
+    pub qh: &'a QueueHandle<AppState>,
+    /// Optional renderer available for GPU-backed surface updates.
+    pub gpu_context: Option<&'a mut wgpu_api::Renderer>,
+    /// DMA-BUF state used to export renderer textures to Wayland.
+    pub dmabuf_state: &'a smithay_client_toolkit::dmabuf::DmabufState,
+    /// Reusable texture pool owned by the Dock state.
+    pub dmabuf_pool: &'a crate::render::dmabuf_export::DmabufPool,
+    /// Shared-memory buffer allocator owned by the Dock state.
+    pub slot_pool: &'a mut smithay_client_toolkit::shm::slot::SlotPool,
+    /// Compositor state used to create child surfaces.
+    pub compositor_state: &'a smithay_client_toolkit::compositor::CompositorState,
+    /// Optional subcompositor needed to position popup surfaces.
+    pub subcompositor: Option<&'a wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    /// Output registry used for surface placement and dimensions.
+    pub output_state: &'a smithay_client_toolkit::output::OutputState,
+}
+
 impl AppState {
     pub fn draw(&mut self, qh: &QueueHandle<Self>, render_dock: bool) {
         let _cpu_scope = crate::services::cpu_profiler::scope(
@@ -132,49 +152,54 @@ impl AppState {
             // so they can reuse pooled DMABUF textures instead of allocating new ones.
             window_list::draw_window_list_popup(
                 dock_instance,
-                qh,
                 &frame,
-                &mut self.pool,
-                &self.compositor_state,
-                self.subcompositor.as_ref(),
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 &self.interaction,
                 &self.window_list_state,
                 self.pipewire_capture.as_ref(),
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
             );
             context_menu::draw_context_menu_popup(
                 dock_instance,
-                qh,
                 &frame,
-                &mut self.pool,
-                &self.compositor_state,
-                self.subcompositor.as_ref(),
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 &self.menu_state,
                 &self.interaction,
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
             );
             // audio_popup::draw_audio_popup(...);
             // Bluetooth popup — the BT icon on the dashed block opens a subsurface popup.
             // Render the Bluetooth popup through the wgpu GPU path.
             bluetooth_popup::draw_bluetooth_popup(
                 dock_instance,
-                qh,
-                &frame,
-                &mut self.pool,
-                &self.compositor_state,
-                self.subcompositor.as_ref(),
-                &self.output_state,
-                &(),
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 self.bluetooth_panel_open,
                 &self.bluetooth_snapshot,
-                self.tray_items.len(),
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
                 &self.config,
             );
             // rclone_popup::draw_rclone_popup(...);
@@ -186,32 +211,30 @@ impl AppState {
             if render_dock || first_buffer {
                 dock::draw_main_dock(
                     dock_instance,
-                    qh,
                     &frame,
-                    &self.compositor_state,
-                    self.subcompositor.as_ref(),
-                    &mut self.hide_state,
-                    self.dock_manually_hidden,
-                    &self.icon_cache,
-                    &self.pending_icon_searches,
-                    &self.badges,
-                    self.is_dragging,
-                    self.dragged_app_id.as_ref(),
-                    &self.interaction,
-                    &self.tray_items,
-                    &self.system_bar,
-                    &self.bluetooth_snapshot,
-                    &mut self.sys_scanner,
-                    false,
-                    self.gpu_context.as_mut(),
-                    &self.dmabuf_state,
-                    &self.dmabuf_pool,
-                    is_animating,
-                    scale_int,
-                    self.bounce_app_id.take().as_ref(),
-                    self.click_app_id.take().as_ref(),
-                    self.minimize_app_id.take().as_ref(),
-                    &self.config,
+                    dock::MainDockRenderState {
+                        manually_hidden: self.dock_manually_hidden,
+                        icon_cache: &self.icon_cache,
+                        badges: &self.badges,
+                        is_dragging: self.is_dragging,
+                        dragged_app_id: self.dragged_app_id.as_ref(),
+                        interaction: &self.interaction,
+                        is_animating,
+                        scale_int,
+                        bounce_app_id: self.bounce_app_id.take(),
+                        click_app_id: self.click_app_id.take(),
+                        minimize_app_id: self.minimize_app_id.take(),
+                    },
+                    RenderResources {
+                        qh,
+                        gpu_context: self.gpu_context.as_mut(),
+                        dmabuf_state: &self.dmabuf_state,
+                        dmabuf_pool: &self.dmabuf_pool,
+                        slot_pool: &mut self.pool,
+                        compositor_state: &self.compositor_state,
+                        subcompositor: self.subcompositor.as_ref(),
+                        output_state: &self.output_state,
+                    },
                 );
                 // Verify pending focus action and trigger click animation if succeeded
                 if let Some(ref app_id) = self.pending_focus_app_id {
@@ -233,26 +256,37 @@ impl AppState {
             // Dashed block — separate layer surface to the left of the dock
             super::dashed_block::draw_dashed_block(
                 dock_instance,
-                qh,
-                &mut self.pool,
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 dock_alpha,
                 &self.config,
                 &self.system_bar,
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
             );
 
             // Process-discovered background applications sit to the left of the keyboard block.
             super::running_apps_block::draw_running_apps_block(
                 dock_instance,
-                qh,
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 &self.background_apps,
                 dock_alpha,
                 &self.config,
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
             );
 
             // Desktop-file grid at the lower-left screen corner.
@@ -274,13 +308,18 @@ impl AppState {
             // Date/time block — separate layer surface to the right of the dock
             super::date_time_block::draw_date_time_block(
                 dock_instance,
-                qh,
-                &mut self.pool,
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 dock_alpha,
                 &self.config,
-                self.gpu_context.as_mut(),
-                &self.dmabuf_state,
-                &self.dmabuf_pool,
             );
 
             dock_instance.status_strip_rendered = true;

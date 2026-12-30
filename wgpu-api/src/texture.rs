@@ -20,11 +20,12 @@ impl TextureId {
 }
 
 /// Pixel format for GPU textures.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextureFormat {
     /// 8-bit per channel: R, G, B, A (unorm).
     Rgba8Unorm,
     /// 8-bit per channel: B, G, R, A (unorm sRGB).
+    #[default]
     Bgra8UnormSrgb,
     /// 8-bit per channel: R, G, B, A (unorm sRGB).
     Rgba8UnormSrgb,
@@ -36,12 +37,6 @@ pub enum TextureFormat {
     Depth32Float,
     /// Depth/stencil format with 8-bit stencil.
     Depth24PlusStencil8,
-}
-
-impl Default for TextureFormat {
-    fn default() -> Self {
-        Self::Bgra8UnormSrgb
-    }
 }
 
 /// Filtering mode for texture sampling.

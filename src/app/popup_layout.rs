@@ -130,9 +130,8 @@ pub(crate) fn window_list_font_size(config: &DockConfig) -> f32 {
 pub(crate) fn window_list_text_width(config: &DockConfig) -> f32 {
     let close_controls =
         config.popup_close_button_size as f32 + config.popup_close_button_margin as f32 + 4.0;
-    let available_width =
-        (config.popup_width as f32 - config.popup_text_padding as f32 - close_controls).max(1.0);
-    available_width
+
+    (config.popup_width as f32 - config.popup_text_padding as f32 - close_controls).max(1.0)
 }
 
 pub(crate) fn window_list_rows(titles: &[&str], config: &DockConfig) -> Vec<WrappedPopupRow> {

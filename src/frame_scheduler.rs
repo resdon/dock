@@ -116,7 +116,11 @@ impl FrameScheduler {
 
     /// Create a new frame scheduler with a custom maximum FPS.
     pub fn with_max_fps(max_fps: f64) -> Self {
-        let max_fps = max_fps.max(1.0).min(240.0);
+        let max_fps = if max_fps.is_nan() {
+            1.0
+        } else {
+            max_fps.clamp(1.0, 240.0)
+        };
         let frame_interval = Duration::from_secs_f64(1.0 / max_fps);
         Self {
             max_fps,

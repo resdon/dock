@@ -1036,13 +1036,15 @@ impl AppState {
         }
 
         for (id, output) in &self.system_registry.outputs {
-            let mut live = LiveOutputState::default();
-            live.output_id = Some(id.clone());
-            live.connected = output.status.enabled;
-            live.scale_factor = output.scale_factor;
-            live.width = output.geometry.width;
-            live.height = output.geometry.height;
-            live.refresh_hz = output.refresh_rate_hz;
+            let live = LiveOutputState {
+                output_id: Some(id.clone()),
+                connected: output.status.enabled,
+                scale_factor: output.scale_factor,
+                width: output.geometry.width,
+                height: output.geometry.height,
+                refresh_hz: output.refresh_rate_hz,
+                ..LiveOutputState::default()
+            };
             self.outputs.insert(id.clone(), live);
         }
 

@@ -118,6 +118,28 @@ struct GridAppearance {
     selection_fill_alpha: u8,
 }
 
+struct PixelBuffer<'a> {
+    pixels: &'a mut [u8],
+    width: usize,
+    height: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PixelRect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Clone, Copy)]
+struct CellTextLayout {
+    rect: PixelRect,
+    label_y: usize,
+    label_scale: usize,
+    content_scale: usize,
+}
+
 impl GridAppearance {
     fn from_config(config: &DockConfig) -> Self {
         Self {
@@ -186,18 +208,16 @@ fn color_cache_key(color: (u8, u8, u8)) -> u32 {
 }
 
 fn draw_vertical_line(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     x: usize,
     thickness: usize,
     color: (u8, u8, u8),
     alpha: u8,
 ) {
-    for line_x in x..x.saturating_add(thickness).min(width) {
-        for y in 0..height {
-            let offset = (y * width + line_x) * 4;
-            pixels[offset..offset + 4].copy_from_slice(&[
+    for line_x in x..x.saturating_add(thickness).min(buffer.width) {
+        for y in 0..buffer.height {
+            let offset = (y * buffer.width + line_x) * 4;
+            buffer.pixels[offset..offset + 4].copy_from_slice(&[
                 premultiply(color.2, alpha),
                 premultiply(color.1, alpha),
                 premultiply(color.0, alpha),
@@ -208,18 +228,16 @@ fn draw_vertical_line(
 }
 
 fn draw_horizontal_line(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     y: usize,
     thickness: usize,
     color: (u8, u8, u8),
     alpha: u8,
 ) {
-    for line_y in y..y.saturating_add(thickness).min(height) {
-        for x in 0..width {
-            let offset = (line_y * width + x) * 4;
-            pixels[offset..offset + 4].copy_from_slice(&[
+    for line_y in y..y.saturating_add(thickness).min(buffer.height) {
+        for x in 0..buffer.width {
+            let offset = (line_y * buffer.width + x) * 4;
+            buffer.pixels[offset..offset + 4].copy_from_slice(&[
                 premultiply(color.2, alpha),
                 premultiply(color.1, alpha),
                 premultiply(color.0, alpha),
@@ -265,7 +283,12 @@ fn render_grid_pixels_with_appearance(
     if width == 0 || height == 0 || pixels.len() < required_len {
         return;
     }
-    pixels[..required_len].fill(0);
+    let mut buffer = PixelBuffer {
+        pixels: &mut pixels[..required_len],
+        width,
+        height,
+    };
+    buffer.pixels.fill(0);
 
     let content_scale = grid_content_scale(width, height, buffer_scale);
     let dragging = interaction.drag.is_some_and(|drag| drag.dragging)
@@ -282,9 +305,7 @@ fn render_grid_pixels_with_appearance(
                 boundary.saturating_sub(thickness / 2)
             };
             draw_vertical_line(
-                pixels,
-                width,
-                height,
+                &mut buffer,
                 x,
                 thickness,
                 appearance.line_color,
@@ -299,9 +320,7 @@ fn render_grid_pixels_with_appearance(
                 boundary.saturating_sub(thickness / 2)
             };
             draw_horizontal_line(
-                pixels,
-                width,
-                height,
+                &mut buffer,
                 y,
                 thickness,
                 appearance.line_color,
@@ -319,15 +338,13 @@ fn render_grid_pixels_with_appearance(
             .selected_paths
             .is_some_and(|selected| selected.contains(&file.path))
         {
-            draw_selected_cell(pixels, width, height, file.slot, content_scale);
+            draw_selected_cell(&mut buffer, file.slot, content_scale);
         }
         let rename = interaction
             .rename
             .filter(|rename| rename.path.as_path() == file.path.as_path());
         draw_file(
-            pixels,
-            width,
-            height,
+            &mut buffer,
             content_scale,
             appearance.icon_size,
             file,
@@ -339,14 +356,7 @@ fn render_grid_pixels_with_appearance(
         .creation
         .filter(|creation| creation.slot < GRID_CAPACITY)
     {
-        draw_creation(
-            pixels,
-            width,
-            height,
-            content_scale,
-            appearance.icon_size,
-            creation,
-        );
+        draw_creation(&mut buffer, content_scale, appearance.icon_size, creation);
     }
     if let Some(drag) = interaction.drag.filter(|drag| drag.dragging) {
         let target_slot = drag.target_slot.filter(|slot| *slot < GRID_CAPACITY);
@@ -369,14 +379,7 @@ fn render_grid_pixels_with_appearance(
                 if let Some(file) = files.iter().find(|file| file.path == *path) {
                     if let Some(destination) = translated_slot(file.slot, anchor_slot, target_slot)
                     {
-                        draw_cell_highlight(
-                            pixels,
-                            width,
-                            height,
-                            destination,
-                            content_scale,
-                            appearance,
-                        );
+                        draw_cell_highlight(&mut buffer, destination, content_scale, appearance);
                     }
                 }
             }
@@ -386,27 +389,22 @@ fn render_grid_pixels_with_appearance(
             .any(|path| files.iter().any(|file| file.path == *path))
         {
             if let Some(slot) = drag.target_slot.filter(|slot| *slot < GRID_CAPACITY) {
-                draw_cell_highlight(pixels, width, height, slot, content_scale, appearance);
+                draw_cell_highlight(&mut buffer, slot, content_scale, appearance);
             }
         }
         if let Some(file) = files.iter().find(|file| file.path == drag.path) {
             draw_drag_thumbnail(
-                pixels,
-                width,
-                height,
+                &mut buffer,
                 buffer_scale,
                 content_scale,
                 file,
-                drag.cursor_x,
-                drag.cursor_y,
+                (drag.cursor_x, drag.cursor_y),
             );
         }
     }
     if let Some(selection) = interaction.selection.filter(|selection| selection.dragging) {
         draw_selection_box(
-            pixels,
-            width,
-            height,
+            &mut buffer,
             buffer_scale,
             content_scale,
             selection,
@@ -414,7 +412,7 @@ fn render_grid_pixels_with_appearance(
         );
     }
     if let Some(menu) = interaction.context_menu {
-        draw_context_menu(pixels, width, height, buffer_scale, content_scale, menu);
+        draw_context_menu(&mut buffer, buffer_scale, content_scale, menu);
     }
 }
 
@@ -437,9 +435,7 @@ fn blend_pixel(pixels: &mut [u8], width: usize, x: usize, y: usize, color: (u8, 
 }
 
 fn draw_file(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     scale: f64,
     icon_size: usize,
     file: &DesktopFile,
@@ -448,10 +444,10 @@ fn draw_file(
 ) {
     let columns = file.slot % GRID_COLUMNS;
     let rows = file.slot / GRID_COLUMNS;
-    let cell_x = width * columns / GRID_COLUMNS;
-    let cell_y = height * rows / GRID_ROWS;
-    let cell_width = width * (columns + 1) / GRID_COLUMNS - cell_x;
-    let cell_height = height * (rows + 1) / GRID_ROWS - cell_y;
+    let cell_x = buffer.width * columns / GRID_COLUMNS;
+    let cell_y = buffer.height * rows / GRID_ROWS;
+    let cell_width = buffer.width * (columns + 1) / GRID_COLUMNS - cell_x;
+    let cell_height = buffer.height * (rows + 1) / GRID_ROWS - cell_y;
     let scale = scale.round().max(1.0) as usize;
     let mut layout = file_cell_layout_with_icon_size(cell_width, cell_height, scale, icon_size);
     if rename.is_some() {
@@ -465,22 +461,32 @@ fn draw_file(
     let icon_y = cell_y + layout.icon_y_offset;
 
     if layout.icon_size > 0 {
-        draw_file_icon(pixels, width, icon_x, icon_y, layout.icon_size, file, 255);
+        draw_file_icon(
+            buffer.pixels,
+            buffer.width,
+            icon_x,
+            icon_y,
+            layout.icon_size,
+            file,
+            255,
+        );
     }
 
     let label_y = cell_y + layout.icon_y_offset + layout.icon_size + layout.label_gap;
     if let Some(rename) = rename {
         draw_inline_rename(
-            pixels,
-            width,
-            height,
-            cell_x,
-            cell_y,
-            cell_width,
-            cell_height,
-            label_y,
-            layout.label_scale,
-            scale,
+            buffer,
+            CellTextLayout {
+                rect: PixelRect {
+                    x: cell_x,
+                    y: cell_y,
+                    width: cell_width,
+                    height: cell_height,
+                },
+                label_y,
+                label_scale: layout.label_scale,
+                content_scale: scale,
+            },
             rename,
         );
     } else {
@@ -497,13 +503,13 @@ fn draw_file(
                 .saturating_add(chars_per_line)
                 .min(label_characters.len());
             draw_label_line(
-                pixels,
-                width,
-                height,
-                cell_x,
-                cell_y,
-                cell_width,
-                cell_height,
+                buffer,
+                PixelRect {
+                    x: cell_x,
+                    y: cell_y,
+                    width: cell_width,
+                    height: cell_height,
+                },
                 label_y + line * 5 * layout.label_scale,
                 layout.label_scale,
                 &label_characters[line_start..line_end],
@@ -513,48 +519,25 @@ fn draw_file(
 }
 
 fn draw_inline_rename(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    cell_x: usize,
-    cell_y: usize,
-    cell_width: usize,
-    cell_height: usize,
-    label_y: usize,
-    label_scale: usize,
-    content_scale: usize,
+    buffer: &mut PixelBuffer<'_>,
+    layout: CellTextLayout,
     rename: &DesktopFileRename,
 ) {
-    draw_inline_text_entry(
-        pixels,
-        width,
-        height,
-        cell_x,
-        cell_y,
-        cell_width,
-        cell_height,
-        label_y,
-        label_scale,
-        content_scale,
-        &rename.name,
-        rename.error,
-    );
+    draw_inline_text_entry(buffer, layout, &rename.name, rename.error);
 }
 
 fn draw_creation(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     scale: f64,
     icon_size: usize,
     creation: &DesktopFileCreation,
 ) {
     let columns = creation.slot % GRID_COLUMNS;
     let rows = creation.slot / GRID_COLUMNS;
-    let cell_x = width * columns / GRID_COLUMNS;
-    let cell_y = height * rows / GRID_ROWS;
-    let cell_width = width * (columns + 1) / GRID_COLUMNS - cell_x;
-    let cell_height = height * (rows + 1) / GRID_ROWS - cell_y;
+    let cell_x = buffer.width * columns / GRID_COLUMNS;
+    let cell_y = buffer.height * rows / GRID_ROWS;
+    let cell_width = buffer.width * (columns + 1) / GRID_COLUMNS - cell_x;
+    let cell_height = buffer.height * (rows + 1) / GRID_ROWS - cell_y;
     let scale = scale.round().max(1.0) as usize;
     let layout = file_cell_layout_with_icon_size(cell_width, cell_height, scale, icon_size);
     let label_y = cell_y + layout.icon_y_offset + layout.icon_size + layout.label_gap;
@@ -564,37 +547,43 @@ fn draw_creation(
         &creation.value
     };
     draw_inline_text_entry(
-        pixels,
-        width,
-        height,
-        cell_x,
-        cell_y,
-        cell_width,
-        cell_height,
-        label_y,
-        layout.label_scale,
-        scale,
+        buffer,
+        CellTextLayout {
+            rect: PixelRect {
+                x: cell_x,
+                y: cell_y,
+                width: cell_width,
+                height: cell_height,
+            },
+            label_y,
+            label_scale: layout.label_scale,
+            content_scale: scale,
+        },
         value,
         creation.error,
     );
 }
 
 fn draw_inline_text_entry(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    cell_x: usize,
-    cell_y: usize,
-    cell_width: usize,
-    cell_height: usize,
-    label_y: usize,
-    label_scale: usize,
-    content_scale: usize,
+    buffer: &mut PixelBuffer<'_>,
+    layout: CellTextLayout,
     value: &str,
     error: Option<&str>,
 ) {
+    let CellTextLayout {
+        rect,
+        label_y,
+        label_scale,
+        content_scale,
+    } = layout;
+    let PixelRect {
+        x: cell_x,
+        y: cell_y,
+        width: cell_width,
+        height: cell_height,
+    } = rect;
     let label_height = 2 * 5 * label_scale;
-    let cell_bottom = cell_y.saturating_add(cell_height).min(height);
+    let cell_bottom = cell_y.saturating_add(cell_height).min(buffer.height);
     let available_height = cell_bottom.saturating_sub(label_y);
     let entry_height = label_height
         .saturating_add(content_scale)
@@ -603,13 +592,13 @@ fn draw_inline_text_entry(
         return;
     }
     fill_rect(
-        pixels,
-        width,
-        height,
-        cell_x,
-        label_y,
-        cell_width,
-        entry_height,
+        buffer,
+        PixelRect {
+            x: cell_x,
+            y: label_y,
+            width: cell_width,
+            height: entry_height,
+        },
         (18, 22, 30, 224),
     );
 
@@ -637,13 +626,8 @@ fn draw_inline_text_entry(
             .saturating_sub(label_scale);
         let text_x = cell_x + cell_width.saturating_sub(text_width) / 2;
         draw_label_line(
-            pixels,
-            width,
-            height,
-            cell_x,
-            cell_y,
-            cell_width,
-            cell_height,
+            buffer,
+            rect,
             label_y + line * 5 * label_scale,
             label_scale,
             &line_chars,
@@ -666,26 +650,26 @@ fn draw_inline_text_entry(
     };
     let inset = content_scale.min(cell_width / 2);
     fill_rect(
-        pixels,
-        width,
-        height,
-        cell_x + inset,
-        entry_line_y,
-        cell_width.saturating_sub(inset * 2),
-        line_thickness,
+        buffer,
+        PixelRect {
+            x: cell_x + inset,
+            y: entry_line_y,
+            width: cell_width.saturating_sub(inset * 2),
+            height: line_thickness,
+        },
         line_color,
     );
 
     let cursor_width = label_scale.min(cell_x.saturating_add(cell_width).saturating_sub(cursor_x));
     let cursor_y = label_y + cursor_line * 5 * label_scale + label_scale;
     fill_rect(
-        pixels,
-        width,
-        height,
-        cursor_x,
-        cursor_y,
-        cursor_width,
-        (3 * label_scale).min(entry_line_y.saturating_sub(cursor_y)),
+        buffer,
+        PixelRect {
+            x: cursor_x,
+            y: cursor_y,
+            width: cursor_width,
+            height: (3 * label_scale).min(entry_line_y.saturating_sub(cursor_y)),
+        },
         (255, 255, 255, 255),
     );
 }
@@ -764,15 +748,13 @@ fn draw_fallback_icon(
 }
 
 fn draw_drag_thumbnail(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     buffer_scale: f64,
     content_scale: f64,
     file: &DesktopFile,
-    cursor_x: f64,
-    cursor_y: f64,
+    cursor: (f64, f64),
 ) {
+    let (cursor_x, cursor_y) = cursor;
     if !buffer_scale.is_finite()
         || !content_scale.is_finite()
         || !cursor_x.is_finite()
@@ -782,28 +764,28 @@ fn draw_drag_thumbnail(
     }
     let buffer_scale = buffer_scale.round().max(1.0) as usize;
     let content_scale = content_scale.round().max(1.0) as usize;
-    let cell_size = (width / GRID_COLUMNS).min(height / GRID_ROWS);
+    let cell_size = (buffer.width / GRID_COLUMNS).min(buffer.height / GRID_ROWS);
     let max_cell_size = cell_size.saturating_mul(3) / 4;
     let size = (DRAG_THUMBNAIL_LOGICAL_SIZE * content_scale)
         .min(max_cell_size)
-        .min(width)
-        .min(height);
+        .min(buffer.width)
+        .min(buffer.height);
     if size < 3 {
         return;
     }
     let center_x = (cursor_x * buffer_scale as f64).round() as isize;
     let center_y = (cursor_y * buffer_scale as f64).round() as isize;
-    let left =
-        (center_x - size as isize / 2).clamp(0, width.saturating_sub(size) as isize) as usize;
-    let top =
-        (center_y - size as isize / 2).clamp(0, height.saturating_sub(size) as isize) as usize;
+    let left = (center_x - size as isize / 2).clamp(0, buffer.width.saturating_sub(size) as isize)
+        as usize;
+    let top = (center_y - size as isize / 2).clamp(0, buffer.height.saturating_sub(size) as isize)
+        as usize;
 
     for y in 0..size {
         for x in 0..size {
             let border = x == 0 || y == 0 || x + 1 == size || y + 1 == size;
             blend_pixel(
-                pixels,
-                width,
+                buffer.pixels,
+                buffer.width,
                 left + x,
                 top + y,
                 if border {
@@ -815,26 +797,31 @@ fn draw_drag_thumbnail(
         }
     }
     let icon_size = size - 4;
-    draw_file_icon(pixels, width, left + 2, top + 2, icon_size, file, 230);
+    draw_file_icon(
+        buffer.pixels,
+        buffer.width,
+        left + 2,
+        top + 2,
+        icon_size,
+        file,
+        230,
+    );
 }
 
-fn fill_rect(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    rect_width: usize,
-    rect_height: usize,
-    color: (u8, u8, u8, u8),
-) {
+fn fill_rect(buffer: &mut PixelBuffer<'_>, rect: PixelRect, color: (u8, u8, u8, u8)) {
+    let PixelRect {
+        x,
+        y,
+        width: rect_width,
+        height: rect_height,
+    } = rect;
     if color.3 == 0 {
         return;
     }
-    let right = x.saturating_add(rect_width).min(width);
-    let bottom = y.saturating_add(rect_height).min(height);
-    let left = x.min(width);
-    let top = y.min(height);
+    let right = x.saturating_add(rect_width).min(buffer.width);
+    let bottom = y.saturating_add(rect_height).min(buffer.height);
+    let left = x.min(buffer.width);
+    let top = y.min(buffer.height);
     if left >= right || top >= bottom {
         return;
     }
@@ -852,10 +839,10 @@ fn fill_rect(
     ];
 
     for row in top..bottom {
-        let row_start = row * width * 4;
+        let row_start = row * buffer.width * 4;
         let start = row_start + left * 4;
-        let end = (row_start + right * 4).min(pixels.len());
-        let Some(row_pixels) = pixels.get_mut(start..end) else {
+        let end = (row_start + right * 4).min(buffer.pixels.len());
+        let Some(row_pixels) = buffer.pixels.get_mut(start..end) else {
             continue;
         };
 
@@ -873,33 +860,31 @@ fn fill_rect(
     }
 }
 
-fn draw_selected_cell(pixels: &mut [u8], width: usize, height: usize, slot: usize, scale: f64) {
+fn draw_selected_cell(buffer: &mut PixelBuffer<'_>, slot: usize, scale: f64) {
     if slot >= GRID_CAPACITY {
         return;
     }
     let column = slot % GRID_COLUMNS;
     let row = slot / GRID_COLUMNS;
-    let x = width * column / GRID_COLUMNS;
-    let y = height * row / GRID_ROWS;
-    let cell_width = width * (column + 1) / GRID_COLUMNS - x;
-    let cell_height = height * (row + 1) / GRID_ROWS - y;
+    let x = buffer.width * column / GRID_COLUMNS;
+    let y = buffer.height * row / GRID_ROWS;
+    let cell_width = buffer.width * (column + 1) / GRID_COLUMNS - x;
+    let cell_height = buffer.height * (row + 1) / GRID_ROWS - y;
     let inset = scale.round().max(1.0) as usize;
     fill_rect(
-        pixels,
-        width,
-        height,
-        x.saturating_add(inset),
-        y.saturating_add(inset),
-        cell_width.saturating_sub(inset.saturating_mul(2)),
-        cell_height.saturating_sub(inset.saturating_mul(2)),
+        buffer,
+        PixelRect {
+            x: x.saturating_add(inset),
+            y: y.saturating_add(inset),
+            width: cell_width.saturating_sub(inset.saturating_mul(2)),
+            height: cell_height.saturating_sub(inset.saturating_mul(2)),
+        },
         (55, 125, 210, 72),
     );
 }
 
 fn draw_selection_box(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     buffer_scale: f64,
     content_scale: f64,
     selection: &DesktopFileSelection,
@@ -917,29 +902,29 @@ fn draw_selection_box(
     let buffer_scale = buffer_scale.round().max(1.0);
     let left = (selection.start_x.min(selection.cursor_x) * buffer_scale)
         .floor()
-        .clamp(0.0, width as f64) as usize;
+        .clamp(0.0, buffer.width as f64) as usize;
     let top = (selection.start_y.min(selection.cursor_y) * buffer_scale)
         .floor()
-        .clamp(0.0, height as f64) as usize;
+        .clamp(0.0, buffer.height as f64) as usize;
     let right = (selection.start_x.max(selection.cursor_x) * buffer_scale)
         .ceil()
-        .clamp(0.0, width as f64) as usize;
+        .clamp(0.0, buffer.width as f64) as usize;
     let bottom = (selection.start_y.max(selection.cursor_y) * buffer_scale)
         .ceil()
-        .clamp(0.0, height as f64) as usize;
+        .clamp(0.0, buffer.height as f64) as usize;
     if left >= right || top >= bottom {
         return;
     }
 
     if appearance.selection_fill_alpha > 0 {
         fill_rect(
-            pixels,
-            width,
-            height,
-            left,
-            top,
-            right - left,
-            bottom - top,
+            buffer,
+            PixelRect {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            },
             (
                 appearance.selection_fill_color.0,
                 appearance.selection_fill_color.1,
@@ -949,16 +934,18 @@ fn draw_selection_box(
         );
     }
     draw_dashed_rect_border(
-        pixels,
-        width,
-        height,
-        left,
-        top,
-        right,
-        bottom,
-        scaled_rectangle_size(appearance.rectangle_border_thickness, content_scale),
-        scaled_rectangle_size(appearance.rectangle_dash_length, content_scale),
-        scaled_rectangle_size(appearance.rectangle_dash_gap, content_scale),
+        buffer,
+        PixelRect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        },
+        DashedRectangleStyle {
+            thickness: scaled_rectangle_size(appearance.rectangle_border_thickness, content_scale),
+            dash_length: scaled_rectangle_size(appearance.rectangle_dash_length, content_scale),
+            gap_length: scaled_rectangle_size(appearance.rectangle_dash_gap, content_scale),
+        },
         (
             appearance.selection_border_color.0,
             appearance.selection_border_color.1,
@@ -972,19 +959,31 @@ fn scaled_rectangle_size(value: usize, scale: f64) -> usize {
     (value as f64 * scale.round().max(1.0)).round().max(1.0) as usize
 }
 
-fn draw_dashed_rect_border(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    left: usize,
-    top: usize,
-    right: usize,
-    bottom: usize,
+struct DashedRectangleStyle {
     thickness: usize,
     dash_length: usize,
     gap_length: usize,
+}
+
+fn draw_dashed_rect_border(
+    buffer: &mut PixelBuffer<'_>,
+    rect: PixelRect,
+    style: DashedRectangleStyle,
     color: (u8, u8, u8, u8),
 ) {
+    let PixelRect {
+        x: left,
+        y: top,
+        width,
+        height,
+    } = rect;
+    let right = left.saturating_add(width);
+    let bottom = top.saturating_add(height);
+    let DashedRectangleStyle {
+        thickness,
+        dash_length,
+        gap_length,
+    } = style;
     if left >= right || top >= bottom || thickness == 0 || color.3 == 0 {
         return;
     }
@@ -994,26 +993,26 @@ fn draw_dashed_rect_border(
     let dash_length = dash_length.max(1);
     let step = dash_length.saturating_add(gap_length.max(1));
     draw_dashed_horizontal(
-        pixels,
-        width,
-        height,
-        left,
-        top,
-        right - left,
-        thickness,
+        buffer,
+        PixelRect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: thickness,
+        },
         step,
         dash_length,
         color,
     );
     if bottom - top >= thickness.saturating_mul(2) {
         draw_dashed_horizontal(
-            pixels,
-            width,
-            height,
-            left,
-            bottom - thickness,
-            right - left,
-            thickness,
+            buffer,
+            PixelRect {
+                x: left,
+                y: bottom - thickness,
+                width: right - left,
+                height: thickness,
+            },
             step,
             dash_length,
             color,
@@ -1022,26 +1021,26 @@ fn draw_dashed_rect_border(
     let vertical_length = (bottom - top).saturating_sub(thickness.saturating_mul(2));
     if vertical_length > 0 {
         draw_dashed_vertical(
-            pixels,
-            width,
-            height,
-            left,
-            top + thickness,
-            vertical_length,
-            thickness,
+            buffer,
+            PixelRect {
+                x: left,
+                y: top + thickness,
+                width: thickness,
+                height: vertical_length,
+            },
             step,
             dash_length,
             color,
         );
         if right - left >= thickness.saturating_mul(2) {
             draw_dashed_vertical(
-                pixels,
-                width,
-                height,
-                right - thickness,
-                top + thickness,
-                vertical_length,
-                thickness,
+                buffer,
+                PixelRect {
+                    x: right - thickness,
+                    y: top + thickness,
+                    width: thickness,
+                    height: vertical_length,
+                },
                 step,
                 dash_length,
                 color,
@@ -1051,28 +1050,29 @@ fn draw_dashed_rect_border(
 }
 
 fn draw_dashed_horizontal(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    length: usize,
-    thickness: usize,
+    buffer: &mut PixelBuffer<'_>,
+    rect: PixelRect,
     step: usize,
     dash_length: usize,
     color: (u8, u8, u8, u8),
 ) {
+    let PixelRect {
+        x,
+        y,
+        width: length,
+        height: thickness,
+    } = rect;
     let mut offset = 0;
     while offset < length {
         let segment_length = dash_length.min(length - offset);
         fill_rect(
-            pixels,
-            width,
-            height,
-            x.saturating_add(offset),
-            y,
-            segment_length,
-            thickness,
+            buffer,
+            PixelRect {
+                x: x.saturating_add(offset),
+                y,
+                width: segment_length,
+                height: thickness,
+            },
             color,
         );
         offset = offset.saturating_add(step);
@@ -1080,28 +1080,29 @@ fn draw_dashed_horizontal(
 }
 
 fn draw_dashed_vertical(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    length: usize,
-    thickness: usize,
+    buffer: &mut PixelBuffer<'_>,
+    rect: PixelRect,
     step: usize,
     dash_length: usize,
     color: (u8, u8, u8, u8),
 ) {
+    let PixelRect {
+        x,
+        y,
+        width: thickness,
+        height: length,
+    } = rect;
     let mut offset = 0;
     while offset < length {
         let segment_length = dash_length.min(length - offset);
         fill_rect(
-            pixels,
-            width,
-            height,
-            x,
-            y.saturating_add(offset),
-            thickness,
-            segment_length,
+            buffer,
+            PixelRect {
+                x,
+                y: y.saturating_add(offset),
+                width: thickness,
+                height: segment_length,
+            },
             color,
         );
         offset = offset.saturating_add(step);
@@ -1109,9 +1110,7 @@ fn draw_dashed_vertical(
 }
 
 fn draw_context_menu(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     buffer_scale: f64,
     content_scale: f64,
     menu: &DesktopFileContextMenu,
@@ -1129,67 +1128,67 @@ fn draw_context_menu(
     let menu_height = row_height.saturating_mul(menu.row_count());
 
     fill_rect(
-        pixels,
-        width,
-        height,
-        left,
-        top,
-        menu_width,
-        menu_height,
+        buffer,
+        PixelRect {
+            x: left,
+            y: top,
+            width: menu_width,
+            height: menu_height,
+        },
         (24, 27, 34, 238),
     );
     if let Some(row) = menu.hovered_row.filter(|row| *row < menu.row_count()) {
         fill_rect(
-            pixels,
-            width,
-            height,
-            left + content_scale,
-            top + row * row_height,
-            menu_width.saturating_sub(content_scale * 2),
-            row_height,
+            buffer,
+            PixelRect {
+                x: left + content_scale,
+                y: top + row * row_height,
+                width: menu_width.saturating_sub(content_scale * 2),
+                height: row_height,
+            },
             (72, 86, 108, 230),
         );
     }
 
     let border = (164, 174, 193, 255);
     fill_rect(
-        pixels,
-        width,
-        height,
-        left,
-        top,
-        menu_width,
-        content_scale,
+        buffer,
+        PixelRect {
+            x: left,
+            y: top,
+            width: menu_width,
+            height: content_scale,
+        },
         border,
     );
     fill_rect(
-        pixels,
-        width,
-        height,
-        left,
-        top + menu_height.saturating_sub(content_scale),
-        menu_width,
-        content_scale,
+        buffer,
+        PixelRect {
+            x: left,
+            y: top + menu_height.saturating_sub(content_scale),
+            width: menu_width,
+            height: content_scale,
+        },
         border,
     );
     fill_rect(
-        pixels,
-        width,
-        height,
-        left,
-        top,
-        content_scale,
-        menu_height,
+        buffer,
+        PixelRect {
+            x: left,
+            y: top,
+            width: content_scale,
+            height: menu_height,
+        },
         border,
     );
     fill_rect(
-        pixels,
-        width,
-        height,
-        left + menu_width.saturating_sub(content_scale),
-        top,
-        content_scale,
-        menu_height,
+        buffer,
+        PixelRect {
+            x: left + menu_width.saturating_sub(content_scale),
+            y: top,
+            width: content_scale,
+            height: menu_height,
+        },
         border,
     );
 
@@ -1200,13 +1199,13 @@ fn draw_context_menu(
         let characters = label.chars().collect::<Vec<_>>();
         let cell_top = top + row * row_height;
         draw_label_line(
-            pixels,
-            width,
-            height,
-            left + content_scale * 2,
-            cell_top,
-            menu_width.saturating_sub(content_scale * 4),
-            row_height,
+            buffer,
+            PixelRect {
+                x: left + content_scale * 2,
+                y: cell_top,
+                width: menu_width.saturating_sub(content_scale * 4),
+                height: row_height,
+            },
             cell_top + (row_height.saturating_sub(content_scale * 5)) / 2,
             content_scale,
             &characters,
@@ -1215,17 +1214,18 @@ fn draw_context_menu(
 }
 
 fn draw_label_line(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    cell_x: usize,
-    cell_y: usize,
-    cell_width: usize,
-    cell_height: usize,
+    buffer: &mut PixelBuffer<'_>,
+    rect: PixelRect,
     y: usize,
     scale: usize,
     text: &[char],
 ) {
+    let PixelRect {
+        x: cell_x,
+        y: cell_y,
+        width: cell_width,
+        height: cell_height,
+    } = rect;
     let glyph_width = 3 * scale;
     let glyph_gap = scale;
     let text_width = text
@@ -1247,15 +1247,21 @@ fn draw_label_line(
                         let py = y + glyph_y * scale + dy;
                         if px < cell_x + cell_width
                             && py < cell_y + cell_height
-                            && px < width
-                            && py < height
+                            && px < buffer.width
+                            && py < buffer.height
                         {
-                            if px + 1 < (cell_x + cell_width).min(width)
-                                && py + 1 < (cell_y + cell_height).min(height)
+                            if px + 1 < (cell_x + cell_width).min(buffer.width)
+                                && py + 1 < (cell_y + cell_height).min(buffer.height)
                             {
-                                blend_pixel(pixels, width, px + 1, py + 1, (0, 0, 0, 180));
+                                blend_pixel(
+                                    buffer.pixels,
+                                    buffer.width,
+                                    px + 1,
+                                    py + 1,
+                                    (0, 0, 0, 180),
+                                );
                             }
-                            blend_pixel(pixels, width, px, py, (255, 255, 255, 255));
+                            blend_pixel(buffer.pixels, buffer.width, px, py, (255, 255, 255, 255));
                         }
                     }
                 }
@@ -1366,33 +1372,33 @@ fn glyph_rows(character: char) -> [u8; 5] {
 }
 
 fn draw_cell_highlight(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    buffer: &mut PixelBuffer<'_>,
     slot: usize,
     scale: f64,
     appearance: GridAppearance,
 ) {
     let column = slot % GRID_COLUMNS;
     let row = slot / GRID_COLUMNS;
-    let x0 = width * column / GRID_COLUMNS;
-    let x1 = width * (column + 1) / GRID_COLUMNS;
-    let y0 = height * row / GRID_ROWS;
-    let y1 = height * (row + 1) / GRID_ROWS;
+    let x0 = buffer.width * column / GRID_COLUMNS;
+    let x1 = buffer.width * (column + 1) / GRID_COLUMNS;
+    let y0 = buffer.height * row / GRID_ROWS;
+    let y1 = buffer.height * (row + 1) / GRID_ROWS;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
     draw_dashed_rect_border(
-        pixels,
-        width,
-        height,
-        x0,
-        y0,
-        x1,
-        y1,
-        scaled_rectangle_size(appearance.rectangle_border_thickness, scale),
-        scaled_rectangle_size(appearance.rectangle_dash_length, scale),
-        scaled_rectangle_size(appearance.rectangle_dash_gap, scale),
+        buffer,
+        PixelRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        },
+        DashedRectangleStyle {
+            thickness: scaled_rectangle_size(appearance.rectangle_border_thickness, scale),
+            dash_length: scaled_rectangle_size(appearance.rectangle_dash_length, scale),
+            gap_length: scaled_rectangle_size(appearance.rectangle_dash_gap, scale),
+        },
         (
             appearance.drop_border_color.0,
             appearance.drop_border_color.1,
@@ -1487,10 +1493,14 @@ pub fn draw_screen_grid(
     let _ = attach_grid_buffer(
         grid,
         pool,
-        physical_width,
-        physical_height,
-        buffer_scale,
-        appearance,
+        GridBufferState {
+            physical_width,
+            physical_height,
+            buffer_scale,
+            appearance,
+            cache_style,
+            revision: files.revision,
+        },
         &files.items,
         GridInteraction {
             selected_paths: Some(&files.selected_paths),
@@ -1500,23 +1510,33 @@ pub fn draw_screen_grid(
             rename: files.rename.as_ref(),
             creation: files.creation.as_ref(),
         },
-        cache_style,
-        files.revision,
     );
+}
+
+struct GridBufferState {
+    physical_width: i32,
+    physical_height: i32,
+    buffer_scale: u32,
+    appearance: GridAppearance,
+    cache_style: [u32; 12],
+    revision: u64,
 }
 
 fn attach_grid_buffer(
     grid: &mut crate::types::ScreenGridSurface,
     pool: &mut SlotPool,
-    physical_width: i32,
-    physical_height: i32,
-    buffer_scale: u32,
-    appearance: GridAppearance,
+    state: GridBufferState,
     files: &[DesktopFile],
     interaction: GridInteraction<'_>,
-    cache_style: [u32; 12],
-    revision: u64,
 ) -> bool {
+    let GridBufferState {
+        physical_width,
+        physical_height,
+        buffer_scale,
+        appearance,
+        cache_style,
+        revision,
+    } = state;
     let Ok(width) = usize::try_from(physical_width) else {
         return false;
     };
@@ -1575,7 +1595,8 @@ mod tests {
     use super::{
         file_cell_layout, file_cell_layout_with_icon_size, fill_rect, grid_content_scale,
         output_dimensions, render_grid_pixels, render_grid_pixels_with_appearance, GridAppearance,
-        GridInteraction, GRID_CAPACITY, GRID_COLUMNS, GRID_HEIGHT, GRID_ROWS, GRID_WIDTH,
+        GridInteraction, PixelBuffer, PixelRect, GRID_CAPACITY, GRID_COLUMNS, GRID_HEIGHT,
+        GRID_ROWS, GRID_WIDTH,
     };
     use crate::app::desktop_files::{
         DesktopFile, DesktopFileContextMenu, DesktopFileCreation, DesktopFileCreationKind,
@@ -1678,7 +1699,21 @@ mod tests {
         let mut pixels = vec![0; 3 * 2 * 4];
         pixels[4..8].copy_from_slice(&[10, 20, 30, 128]);
 
-        fill_rect(&mut pixels, 3, 2, 1, 0, 5, 3, (100, 150, 200, 64));
+        let mut buffer = PixelBuffer {
+            pixels: &mut pixels,
+            width: 3,
+            height: 2,
+        };
+        fill_rect(
+            &mut buffer,
+            PixelRect {
+                x: 1,
+                y: 0,
+                width: 5,
+                height: 3,
+            },
+            (100, 150, 200, 64),
+        );
 
         assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
         assert_eq!(&pixels[4..8], &[58, 53, 48, 160]);
@@ -1997,7 +2032,7 @@ mod tests {
             display_name: "notes.txt".to_string(),
             slot: 0,
             icon: Some(DesktopFileIcon {
-                rgba: Arc::from(vec![220, 80, 40, 255].repeat(16 * 16)),
+                rgba: Arc::from([220, 80, 40, 255].repeat(16 * 16)),
                 size: 16,
             }),
             fallback_color: (100, 154, 207),

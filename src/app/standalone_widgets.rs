@@ -286,6 +286,17 @@ mod tests {
     use crate::config::{DockAnchor, DockConfig};
     use std::process::{Command, Stdio};
 
+    fn widget_test_config(anchor: DockAnchor) -> DockConfig {
+        DockConfig {
+            anchor,
+            margin: 10,
+            dashed_block_gap_from_dock: 4,
+            dashed_block_width: 84,
+            dashed_block_height: 56,
+            ..DockConfig::default()
+        }
+    }
+
     #[test]
     fn icons_resolve_to_their_standalone_widget_binaries() {
         assert_eq!(
@@ -384,13 +395,7 @@ mod tests {
 
     #[test]
     fn panels_open_inward_from_the_tray_for_each_dock_anchor() {
-        let mut config = DockConfig::default();
-        config.margin = 10;
-        config.dashed_block_gap_from_dock = 4;
-        config.dashed_block_width = 84;
-        config.dashed_block_height = 56;
-
-        config.anchor = DockAnchor::Bottom;
+        let mut config = widget_test_config(DockAnchor::Bottom);
         assert_eq!(
             popup_position(StandaloneWidget::Network, &config, (72, 48), (1920, 1080)),
             (797, 818)
@@ -417,11 +422,7 @@ mod tests {
 
     #[test]
     fn keyboard_panel_uses_compact_dimensions_for_tray_alignment() {
-        let mut config = DockConfig::default();
-        config.margin = 10;
-        config.dashed_block_gap_from_dock = 4;
-        config.dashed_block_width = 84;
-        config.dashed_block_height = 56;
+        let config = widget_test_config(DockAnchor::Bottom);
 
         assert_eq!(
             popup_position(StandaloneWidget::Keyboard, &config, (72, 48), (1920, 1080),),
@@ -431,13 +432,7 @@ mod tests {
 
     #[test]
     fn mounted_volumes_panel_uses_tray_relative_position_for_each_anchor() {
-        let mut config = DockConfig::default();
-        config.margin = 10;
-        config.dashed_block_gap_from_dock = 4;
-        config.dashed_block_width = 84;
-        config.dashed_block_height = 56;
-
-        config.anchor = DockAnchor::Bottom;
+        let mut config = widget_test_config(DockAnchor::Bottom);
         assert_eq!(
             popup_position(
                 StandaloneWidget::MountedVolumes,
@@ -484,13 +479,7 @@ mod tests {
 
     #[test]
     fn monitor_panel_uses_wide_tray_relative_position_for_each_anchor() {
-        let mut config = DockConfig::default();
-        config.margin = 10;
-        config.dashed_block_gap_from_dock = 4;
-        config.dashed_block_width = 84;
-        config.dashed_block_height = 56;
-
-        config.anchor = DockAnchor::Bottom;
+        let mut config = widget_test_config(DockAnchor::Bottom);
         assert_eq!(
             popup_position(StandaloneWidget::Monitor, &config, (72, 48), (1920, 1080)),
             (658, 726)

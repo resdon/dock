@@ -25,10 +25,10 @@ use super::window::WindowResolver;
 pub enum ResolutionAction {
     None,
     Upsert {
-        window: crate::models::system::WindowRecord,
-        application: ApplicationRecord,
+        window: Box<crate::models::system::WindowRecord>,
+        application: Box<ApplicationRecord>,
         application_confidence: ResolutionConfidence,
-        process: Option<(ProcessRecord, ResolutionConfidence)>,
+        process: Option<Box<(ProcessRecord, ResolutionConfidence)>>,
     },
     Remove {
         window_id: WindowId,
@@ -404,10 +404,10 @@ impl ResolverPipeline {
         }
 
         ResolutionAction::Upsert {
-            window,
-            application,
+            window: Box::new(window),
+            application: Box::new(application),
             application_confidence: app_confidence,
-            process,
+            process: process.map(Box::new),
         }
     }
 }

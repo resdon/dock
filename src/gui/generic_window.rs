@@ -188,7 +188,7 @@ impl TextureStates {
 }
 
 /// Easing function for a declarative animation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum AnimationEasing {
     /// Progress changes linearly with time.
     Linear,
@@ -197,6 +197,7 @@ pub enum AnimationEasing {
     /// Progress decelerates toward rest.
     EaseOut,
     /// Progress accelerates and then decelerates.
+    #[default]
     EaseInOut,
     /// Cubic Bézier control points; x values must be in `[0, 1]`.
     CubicBezier {
@@ -209,12 +210,6 @@ pub enum AnimationEasing {
         /// Second control-point y coordinate.
         y2: f64,
     },
-}
-
-impl Default for AnimationEasing {
-    fn default() -> Self {
-        Self::EaseInOut
-    }
 }
 
 impl AnimationEasing {
@@ -2610,7 +2605,7 @@ fn find_menu_action<'a>(
             && item.behavior.is_visible(true);
         if item.id == id {
             return (enabled && item.kind == PopupMenuItemKind::Action)
-                .then(|| item.action_id.as_deref())
+                .then_some(item.action_id.as_deref())
                 .flatten();
         }
         pending.extend(item.children.iter().rev().map(|child| (child, enabled)));
@@ -2778,11 +2773,19 @@ pub enum WindowElement<Cell = String> {
     /// Interactive button element.
     Button(Button),
     /// Editable text input.
-    TextField(TextField),
+    TextField(Box<TextField>),
     /// Data table with caller-defined cell values.
-    Table(Table<Cell>),
+    Table(Box<Table<Cell>>),
     /// Popup menu model.
     PopupMenu(PopupMenu),
+}
+
+pub(crate) fn header_control_width(height: f64) -> f64 {
+    if height.is_nan() {
+        28.0
+    } else {
+        height.clamp(1.0, 28.0)
+    }
 }
 
 impl<Cell> WindowElement<Cell> {
@@ -3688,7 +3691,7 @@ mod tests {
         );
         section
             .elements
-            .push(WindowElement::TextField(field.clone()));
+            .push(WindowElement::TextField(Box::new(field.clone())));
         assert_eq!(section.elements[0].id(), "search");
 
         field.read_only = true;
@@ -3928,26 +3931,28 @@ mod tests {
 
     #[test]
     fn shared_behavior_covers_textures_animation_layout_data_and_commands() {
-        let mut behavior = ElementBehavior::default();
-        behavior.opacity = 0.75;
-        behavior.visible = Some(true);
-        behavior.enabled = Some(true);
-        behavior.focusable = true;
-        behavior.tab_index = Some(2);
-        behavior.tooltip = Some("Search files".to_owned());
-        behavior.accessibility = AccessibilityMetadata {
-            label: Some("File search".to_owned()),
-            description: Some("Filter the visible files".to_owned()),
-            role: Some("searchbox".to_owned()),
-        };
-        behavior.layout = LayoutPolicy {
-            width: DimensionMode::Percent(0.75),
-            height: DimensionMode::FitContent,
-            min_size: WindowDimensions::new(40.0, 20.0),
-            max_size: Some(WindowDimensions::new(600.0, 240.0)),
-            grow: 1.0,
-            shrink: 0.5,
-            z_index: 3,
+        let mut behavior = ElementBehavior {
+            opacity: 0.75,
+            visible: Some(true),
+            enabled: Some(true),
+            focusable: true,
+            tab_index: Some(2),
+            tooltip: Some("Search files".to_owned()),
+            accessibility: AccessibilityMetadata {
+                label: Some("File search".to_owned()),
+                description: Some("Filter the visible files".to_owned()),
+                role: Some("searchbox".to_owned()),
+            },
+            layout: LayoutPolicy {
+                width: DimensionMode::Percent(0.75),
+                height: DimensionMode::FitContent,
+                min_size: WindowDimensions::new(40.0, 20.0),
+                max_size: Some(WindowDimensions::new(600.0, 240.0)),
+                grow: 1.0,
+                shrink: 0.5,
+                z_index: 3,
+            },
+            ..ElementBehavior::default()
         };
         behavior.textures.hovered = Some(CustomTexture::new("search-hover"));
         behavior.animations.push(AnimationSpec::new(
@@ -4000,11 +4005,11 @@ mod tests {
         assert!(!behavior.is_visible(false));
         assert!(!behavior.is_enabled(false));
 
-        let mut element: WindowElement = WindowElement::TextField(TextField::new(
+        let mut element: WindowElement = WindowElement::TextField(Box::new(TextField::new(
             "search-field",
             Point::new(0.0, 0.0),
             WindowDimensions::new(180.0, 28.0),
-        ));
+        )));
         *element.behavior_mut() = behavior;
         assert!(element.is_valid());
         assert_eq!(

@@ -1274,15 +1274,17 @@ pub fn estimate_texture_memory(config: &TextureConfig) -> u64 {
 pub fn estimate_draw_calls(commands: &[Command]) -> usize {
     commands
         .iter()
-        .filter(|cmd| match cmd {
-            Command::Clear(_) => false,
-            Command::PushTransform(_) => false,
-            Command::PopTransform => false,
-            Command::SetBlendMode(_) => false,
-            Command::SetOpacity(_) => false,
-            Command::Clip { .. } => false,
-            Command::ResetClip => false,
-            _ => true,
+        .filter(|cmd| {
+            !matches!(
+                cmd,
+                Command::Clear(_)
+                    | Command::PushTransform(_)
+                    | Command::PopTransform
+                    | Command::SetBlendMode(_)
+                    | Command::SetOpacity(_)
+                    | Command::Clip { .. }
+                    | Command::ResetClip
+            )
         })
         .count()
 }

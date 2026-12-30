@@ -263,7 +263,7 @@ impl GifDecoder {
             let frame_data = ImageData::from_rgba(f_width as u32, f_height as u32, pixel_data);
 
             // Save previous canvas for RestoreToPrevious
-            if frames.len() > 0 {
+            if !frames.is_empty() {
                 previous_canvas = Some(canvas.clone());
             }
 
@@ -496,10 +496,10 @@ impl GifAnimation {
                 .unwrap_or(100);
 
             if accumulated_ms + delay > self.elapsed_ms {
-                if (i as u32) != self.decoder.current_frame_index() {
-                    self.decoder.set_frame(i as u32);
+                if i != self.decoder.current_frame_index() {
+                    self.decoder.set_frame(i);
                 }
-                return (i as u32) != old_frame;
+                return i != old_frame;
             }
             accumulated_ms += delay;
         }
@@ -640,7 +640,7 @@ impl GifAnimation {
 
 /// Composite a frame onto a canvas buffer.
 fn composite_frame(
-    canvas: &mut Vec<u8>,
+    canvas: &mut [u8],
     canvas_width: usize,
     canvas_height: usize,
     frame: &ImageData,
@@ -679,7 +679,7 @@ fn composite_frame(
 
 /// Clear a rectangular region to transparent black.
 fn clear_rect(
-    canvas: &mut Vec<u8>,
+    canvas: &mut [u8],
     canvas_width: usize,
     canvas_height: usize,
     x: usize,
@@ -862,7 +862,7 @@ mod tests {
 
         composite_frame(&mut canvas, canvas_width, canvas_width, &frame, 1, 1);
         // Check that the composite area has non-zero values (red pixel at position 1,1)
-        let idx = (1 * canvas_width + 1) * 4;
+        let idx = (canvas_width + 1) * 4;
         assert_eq!(canvas[idx], 255); // Red channel
     }
 

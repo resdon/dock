@@ -10,7 +10,7 @@ use std::sync::Arc;
 use wayland_client::backend::ObjectId;
 use wayland_client::QueueHandle;
 
-use crate::geometry::popup::{PopupGeometry, PopupType};
+use crate::geometry::popup::{PopupGeometry, PopupPlacement, PopupType};
 
 fn migrate_steam_game_pin(pinned_apps: &mut Vec<String>, source_pin: &str, steam_id: &str) -> bool {
     let Some(source_index) = pinned_apps
@@ -177,13 +177,15 @@ impl AppState {
         };
         let geom = PopupGeometry::compute_bounds_for_anchor(
             PopupType::WindowList,
-            anchor_x,
-            anchor_y,
-            dock_width,
-            dock_height,
-            item_count,
-            scale,
-            &self.config.anchor,
+            PopupPlacement {
+                anchor_x,
+                anchor_y,
+                dock_width,
+                dock_height,
+                item_count,
+                scale_factor: scale,
+                anchor: self.config.anchor.clone(),
+            },
         );
         (geom.x, geom.y, geom.phys_width, geom.phys_height)
     }
@@ -230,13 +232,15 @@ impl AppState {
         let item_count = self.menu_state.items.len() as i32;
         let geom = PopupGeometry::compute_bounds_for_anchor(
             PopupType::ContextMenu,
-            anchor_x,
-            anchor_y,
-            dock_width,
-            dock_height,
-            item_count,
-            scale,
-            &self.config.anchor,
+            PopupPlacement {
+                anchor_x,
+                anchor_y,
+                dock_width,
+                dock_height,
+                item_count,
+                scale_factor: scale,
+                anchor: self.config.anchor.clone(),
+            },
         );
         (geom.x, geom.y, geom.phys_width, geom.phys_height)
     }

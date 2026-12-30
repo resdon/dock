@@ -183,8 +183,10 @@ mod tests {
 
     #[test]
     fn test_target_frame_duration() {
-        let mut info = FrameInfo::default();
-        info.target_fps = 30.0;
+        let info = FrameInfo {
+            target_fps: 30.0,
+            ..FrameInfo::default()
+        };
         assert!((info.target_frame_duration() - 1.0 / 30.0).abs() < f64::EPSILON);
     }
 }

@@ -20,18 +20,13 @@
 
 use wayland_client::Proxy;
 
-use smithay_client_toolkit::dmabuf::DmabufState;
-use smithay_client_toolkit::{
-    compositor::CompositorState, shell::WaylandSurface, shm::slot::SlotPool,
-};
-use wayland_client::QueueHandle;
+use smithay_client_toolkit::shell::WaylandSurface;
 
 use crate::config::{DockConfig, PopupBorderStyle};
 use crate::models::system::{AppId, WindowId};
 use crate::models::{AudioSnapshot, AudioStream, MAX_STREAM_VOLUME};
 use crate::services::browser_tabs::{BrowserTab, BrowserTabsBridge};
 use crate::services::pipewire_capture::PipewireCaptureService;
-use crate::state::AppState;
 
 /// PipeWire capture frame data for the window list popup.
 ///
@@ -49,7 +44,7 @@ pub struct CaptureFrameData {
 use crate::state::WindowState;
 use crate::types::{DockInstance, PopupSurface, WindowListState};
 
-use super::draw::DrawFrameData;
+use super::draw::{DrawFrameData, RenderResources};
 use super::popup_layout::{
     include_shaped_line_count, row_index_at_y, total_row_height, window_list_font_size,
     window_list_rows, window_list_text_width, WrappedPopupRow,
@@ -82,18 +77,21 @@ const WINDOW_LIST_AUDIO_MUTED_TEXTURE: &str = "window-list-audio-muted";
 /// * `pipewire_capture` - Optional PipeWire capture service for streams
 pub fn draw_window_list_popup(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
     frame: &DrawFrameData<'_>,
-    _pool: &mut SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     interaction: &crate::types::InteractionState,
     window_list_state: &WindowListState,
     pipewire_capture: Option<&std::sync::Arc<PipewireCaptureService>>,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     let show_window_list = window_list_state.is_open;
     if show_window_list {
         if let Some(target_app_id) = &window_list_state.target_app_id {
@@ -805,8 +803,7 @@ pub fn draw_window_list_popup(
                     // drawn. When switching hovered rows, the highlight was delayed by the time
                     // it took to acquire mutex locks, convert the frame to RGBA, and upload the
                     // texture to the GPU — causing a visible 1-second lag on hover.
-                    for i in 0..item_count {
-                        let row = &popup_rows[i];
+                    for (i, row) in popup_rows.iter().take(item_count).enumerate() {
                         let logical_row_bottom = logical_row_top + row.height;
                         let item_top = rows_area_y + (logical_row_top as f32 * scale).round();
                         let item_bottom = rows_area_y + (logical_row_bottom as f32 * scale).round();
@@ -937,16 +934,18 @@ pub fn draw_window_list_popup(
                                 append_window_list_audio_control(
                                     &mut draw_commands,
                                     stream,
-                                    config,
-                                    width,
-                                    control_bottom,
-                                    scale,
-                                    text_color,
-                                    popup_font_family,
+                                    AudioControlStyle {
+                                        config,
+                                        popup_width: width,
+                                        item_bottom: control_bottom,
+                                        scale,
+                                        text_color,
+                                        font_family: popup_font_family,
+                                        unmuted_icon: audio_unmuted_icon,
+                                        muted_icon: audio_muted_icon,
+                                    },
                                     control_index,
                                     audio_control_count,
-                                    audio_unmuted_icon,
-                                    audio_muted_icon,
                                 );
                             }
                         }
@@ -954,14 +953,16 @@ pub fn draw_window_list_popup(
                             append_browser_tab_audio_control(
                                 &mut draw_commands,
                                 tab,
-                                config,
-                                width,
-                                item_bottom,
-                                scale,
-                                text_color,
-                                popup_font_family,
-                                audio_unmuted_icon,
-                                audio_muted_icon,
+                                AudioControlStyle {
+                                    config,
+                                    popup_width: width,
+                                    item_bottom,
+                                    scale,
+                                    text_color,
+                                    font_family: popup_font_family,
+                                    unmuted_icon: audio_unmuted_icon,
+                                    muted_icon: audio_muted_icon,
+                                },
                             );
                         }
 
@@ -1739,7 +1740,7 @@ fn should_log_pipewire_preview_debug(category: &'static str, signature: u64) -> 
     let now = std::time::Instant::now();
     let should_log = last_logs
         .get(category)
-        .map_or(true, |(last_time, last_signature)| {
+        .is_none_or(|(last_time, last_signature)| {
             *last_signature != signature
                 || now.duration_since(*last_time) >= std::time::Duration::from_secs(2)
         });
@@ -2053,10 +2054,10 @@ pub(crate) fn window_list_rows_for_display(
     config: &DockConfig,
     scale: f32,
     audio_control_count: usize,
-    mut renderer: Option<&mut wgpu_api::Renderer>,
+    renderer: Option<&mut wgpu_api::Renderer>,
 ) -> Vec<WrappedPopupRow> {
     let mut rows = window_list_rows(row_titles, config);
-    if let Some(renderer) = renderer.as_deref_mut() {
+    if let Some(renderer) = renderer {
         let font_family = super::popup_font::register(renderer);
         let font_size = window_list_font_size(config) * scale;
         let text_width = window_list_text_width(config) * scale;
@@ -2121,18 +2122,30 @@ pub(crate) fn browser_tab_mute_icon_bounds(width: f32, config: &DockConfig) -> (
     audio_mute_icon_bounds(width, config)
 }
 
+pub(crate) struct PopupRowPointerContext<'a> {
+    pub(crate) row_titles: &'a [&'a str],
+    pub(crate) config: &'a DockConfig,
+    pub(crate) scale: f32,
+    pub(crate) popup_width: f32,
+    pub(crate) popup_height: f32,
+    pub(crate) local_pointer: (f64, f64),
+    pub(crate) renderer: Option<&'a mut wgpu_api::Renderer>,
+}
+
 pub(crate) fn audio_stream_slider_for_pointer(
     snapshot: &AudioSnapshot,
     app_id: &str,
-    row_titles: &[&str],
-    config: &DockConfig,
-    scale: f32,
-    popup_width: f32,
-    popup_height: f32,
-    local_x: f64,
-    local_y: f64,
-    renderer: Option<&mut wgpu_api::Renderer>,
+    context: PopupRowPointerContext<'_>,
 ) -> Option<u32> {
+    let PopupRowPointerContext {
+        row_titles,
+        config,
+        scale,
+        popup_width,
+        popup_height,
+        local_pointer: (local_x, local_y),
+        renderer,
+    } = context;
     let control_count = audio_stream_count_for_application(snapshot, app_id);
     if control_count == 0 {
         return None;
@@ -2171,15 +2184,17 @@ pub(crate) fn audio_stream_slider_for_pointer(
 pub(crate) fn audio_stream_mute_for_pointer(
     snapshot: &AudioSnapshot,
     app_id: &str,
-    row_titles: &[&str],
-    config: &DockConfig,
-    scale: f32,
-    popup_width: f32,
-    popup_height: f32,
-    local_x: f64,
-    local_y: f64,
-    renderer: Option<&mut wgpu_api::Renderer>,
+    context: PopupRowPointerContext<'_>,
 ) -> Option<(u32, bool)> {
+    let PopupRowPointerContext {
+        row_titles,
+        config,
+        scale,
+        popup_width,
+        popup_height,
+        local_pointer: (local_x, local_y),
+        renderer,
+    } = context;
     let control_count = audio_stream_count_for_application(snapshot, app_id);
     if control_count == 0 {
         return None;
@@ -2213,15 +2228,17 @@ pub(crate) fn audio_stream_mute_for_pointer(
 
 pub(crate) fn browser_tab_slider_for_pointer(
     tabs: &[BrowserTab],
-    row_titles: &[&str],
-    config: &DockConfig,
-    scale: f32,
-    popup_width: f32,
-    popup_height: f32,
-    local_x: f64,
-    local_y: f64,
-    renderer: Option<&mut wgpu_api::Renderer>,
+    context: PopupRowPointerContext<'_>,
 ) -> Option<BrowserTab> {
+    let PopupRowPointerContext {
+        row_titles,
+        config,
+        scale,
+        popup_width,
+        popup_height,
+        local_pointer: (local_x, local_y),
+        renderer,
+    } = context;
     if tabs.len() != row_titles.len() {
         return None;
     }
@@ -2249,15 +2266,17 @@ pub(crate) fn browser_tab_slider_for_pointer(
 
 pub(crate) fn browser_tab_mute_for_pointer(
     tabs: &[BrowserTab],
-    row_titles: &[&str],
-    config: &DockConfig,
-    scale: f32,
-    popup_width: f32,
-    popup_height: f32,
-    local_x: f64,
-    local_y: f64,
-    renderer: Option<&mut wgpu_api::Renderer>,
+    context: PopupRowPointerContext<'_>,
 ) -> Option<(BrowserTab, bool)> {
+    let PopupRowPointerContext {
+        row_titles,
+        config,
+        scale,
+        popup_width,
+        popup_height,
+        local_pointer: (local_x, local_y),
+        renderer,
+    } = context;
     if tabs.len() != row_titles.len() {
         return None;
     }
@@ -2307,20 +2326,34 @@ pub(crate) fn browser_tab_slider_volume(
     }
 }
 
-fn append_window_list_audio_control(
-    draw_commands: &mut Vec<wgpu_api::DrawCommand>,
-    stream: &AudioStream,
-    config: &DockConfig,
+struct AudioControlStyle<'a> {
+    config: &'a DockConfig,
     popup_width: f32,
     item_bottom: f32,
     scale: f32,
     text_color: (u8, u8, u8),
-    font_family: Option<&str>,
-    control_index: usize,
-    control_count: usize,
+    font_family: Option<&'a str>,
     unmuted_icon: Option<wgpu_api::TextureId>,
     muted_icon: Option<wgpu_api::TextureId>,
+}
+
+fn append_window_list_audio_control(
+    draw_commands: &mut Vec<wgpu_api::DrawCommand>,
+    stream: &AudioStream,
+    style: AudioControlStyle<'_>,
+    control_index: usize,
+    control_count: usize,
 ) {
+    let AudioControlStyle {
+        config,
+        popup_width,
+        item_bottom,
+        scale,
+        text_color,
+        font_family,
+        unmuted_icon,
+        muted_icon,
+    } = style;
     let (track_left, track_right) = audio_stream_track_bounds(config.popup_width as f32, config);
     let track_left = track_left * scale;
     let track_right = track_right.min(popup_width / scale) * scale;
@@ -2443,15 +2476,18 @@ fn append_window_list_audio_control(
 fn append_browser_tab_audio_control(
     draw_commands: &mut Vec<wgpu_api::DrawCommand>,
     tab: &BrowserTab,
-    config: &DockConfig,
-    popup_width: f32,
-    item_bottom: f32,
-    scale: f32,
-    text_color: (u8, u8, u8),
-    font_family: Option<&str>,
-    unmuted_icon: Option<wgpu_api::TextureId>,
-    muted_icon: Option<wgpu_api::TextureId>,
+    style: AudioControlStyle<'_>,
 ) {
+    let AudioControlStyle {
+        config,
+        popup_width,
+        item_bottom,
+        scale,
+        text_color,
+        font_family,
+        unmuted_icon,
+        muted_icon,
+    } = style;
     let (track_left, track_right) =
         browser_tab_slider_track_bounds(config.popup_width as f32, config);
     let track_left = track_left * scale;
@@ -2586,7 +2622,8 @@ mod tests {
         reserve_audio_control_space, select_preview_texture, should_log_preview_aspect_mismatch,
         should_log_window_list_warning, should_upload_preview_frame,
         should_warn_preview_aspect_mismatch, window_list_rows_for_display,
-        window_list_title_text_command, WrappedPopupRow, WINDOW_LIST_AUDIO_CONTROL_HEIGHT,
+        window_list_title_text_command, AudioControlStyle, PopupRowPointerContext, WrappedPopupRow,
+        WINDOW_LIST_AUDIO_CONTROL_HEIGHT,
     };
     use crate::app::popup_layout::total_row_height;
     use crate::config::{DockConfig, PopupBorderStyle};
@@ -2603,6 +2640,24 @@ mod tests {
                 muted: false,
             }],
             ..AudioSnapshot::default()
+        }
+    }
+
+    fn pointer_context<'a>(
+        row_titles: &'a [&'a str],
+        config: &'a DockConfig,
+        popup_width: f32,
+        popup_height: f32,
+        local_pointer: (f64, f64),
+    ) -> PopupRowPointerContext<'a> {
+        PopupRowPointerContext {
+            row_titles,
+            config,
+            scale: 1.0,
+            popup_width,
+            popup_height,
+            local_pointer,
+            renderer: None,
         }
     }
 
@@ -2649,14 +2704,13 @@ mod tests {
             audio_stream_slider_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                track_middle,
-                slider_y,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (track_middle, slider_y),
+                ),
             ),
             Some(77)
         );
@@ -2664,14 +2718,16 @@ mod tests {
             audio_stream_slider_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                track_middle,
-                slider_y - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        track_middle,
+                        slider_y - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                    ),
+                ),
             ),
             None
         );
@@ -2762,14 +2818,16 @@ mod tests {
             audio_stream_slider_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                f64::from((track_left + track_right) / 2.0),
-                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        f64::from((track_left + track_right) / 2.0),
+                        f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                    ),
+                ),
             ),
             Some(88),
             "the lower slider should control the second matching stream"
@@ -2778,14 +2836,16 @@ mod tests {
             audio_stream_slider_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                f64::from((track_left + track_right) / 2.0),
-                f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        f64::from((track_left + track_right) / 2.0),
+                        f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                    ),
+                ),
             ),
             Some(77),
             "the upper slider should control the first matching stream"
@@ -2797,14 +2857,16 @@ mod tests {
             audio_stream_mute_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                mute_x,
-                f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        mute_x,
+                        f64::from(popup_height) - 1.5 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64,
+                    ),
+                ),
             ),
             Some((77, true)),
             "the upper mute icon should mute only the first matching stream"
@@ -2813,14 +2875,16 @@ mod tests {
             audio_stream_mute_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                mute_x,
-                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        mute_x,
+                        f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                    ),
+                ),
             ),
             Some((88, false)),
             "the lower mute icon should unmute only the second matching stream"
@@ -2829,14 +2893,16 @@ mod tests {
             audio_stream_slider_for_pointer(
                 &snapshot,
                 "firefox.desktop",
-                &titles,
-                &config,
-                1.0,
-                config.popup_width as f32,
-                popup_height,
-                mute_x,
-                f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
-                None,
+                pointer_context(
+                    &titles,
+                    &config,
+                    config.popup_width as f32,
+                    popup_height,
+                    (
+                        mute_x,
+                        f64::from(popup_height) - WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0,
+                    ),
+                ),
             ),
             None,
             "a mute-icon click must not be interpreted as a slider drag"
@@ -2880,16 +2946,18 @@ mod tests {
         append_window_list_audio_control(
             &mut commands,
             &stream,
-            &config,
-            config.popup_width as f32,
-            100.0,
-            1.0,
-            (255, 255, 255),
-            Some("Final Draft"),
+            AudioControlStyle {
+                config: &config,
+                popup_width: config.popup_width as f32,
+                item_bottom: 100.0,
+                scale: 1.0,
+                text_color: (255, 255, 255),
+                font_family: Some("Final Draft"),
+                unmuted_icon: Some(wgpu_api::TextureId::new(1)),
+                muted_icon: Some(wgpu_api::TextureId::new(2)),
+            },
             0,
             1,
-            Some(wgpu_api::TextureId::new(1)),
-            Some(wgpu_api::TextureId::new(2)),
         );
         assert!(commands.iter().any(|command| matches!(
             command,
@@ -2920,16 +2988,18 @@ mod tests {
         append_window_list_audio_control(
             &mut commands,
             &stream,
-            &config,
-            config.popup_width as f32,
-            100.0,
-            1.0,
-            (255, 255, 255),
-            Some("Final Draft"),
+            AudioControlStyle {
+                config: &config,
+                popup_width: config.popup_width as f32,
+                item_bottom: 100.0,
+                scale: 1.0,
+                text_color: (255, 255, 255),
+                font_family: Some("Final Draft"),
+                unmuted_icon: None,
+                muted_icon: None,
+            },
             1,
             2,
-            None,
-            None,
         );
         assert!(commands.iter().any(|command| matches!(
             command,

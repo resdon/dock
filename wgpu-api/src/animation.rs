@@ -202,20 +202,15 @@ impl AnimationValue {
 }
 
 /// Repetition behavior for animations.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum AnimationRepeat {
     /// Run once and stop.
+    #[default]
     Once,
     /// Repeat indefinitely.
     Infinite,
     /// Repeat a specific number of times.
     Count(usize),
-}
-
-impl Default for AnimationRepeat {
-    fn default() -> Self {
-        Self::Once
-    }
 }
 
 /// An animation definition.
@@ -378,9 +373,12 @@ impl Animation {
             AnimationType::Transform { start, end } => {
                 // Interpolate matrix elements
                 let mut elements = [0.0f32; 9];
-                for i in 0..9 {
-                    elements[i] = start.matrix.elements[i]
-                        + (end.matrix.elements[i] - start.matrix.elements[i]) * t;
+                for ((element, start), end) in elements
+                    .iter_mut()
+                    .zip(start.matrix.elements.iter())
+                    .zip(end.matrix.elements.iter())
+                {
+                    *element = start + (end - start) * t;
                 }
                 Some(AnimationValue::Transform(Transform {
                     matrix: crate::transform::Matrix3::from_elements(elements),
@@ -756,7 +754,7 @@ impl KeyframeAnimation {
         let duration = self.keyframes.last().map(|k| k.time).unwrap_or(1.0);
 
         if self.loop_animation && duration > 0.0 {
-            t = t % duration;
+            t %= duration;
         }
 
         // Find the surrounding keyframes

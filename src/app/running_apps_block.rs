@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
-};
+use smithay_client_toolkit::{compositor::CompositorState, shell::WaylandSurface};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Proxy, QueueHandle};
 
@@ -21,6 +19,8 @@ use crate::state::AppState;
 use crate::types::{
     DockInstance, RunningAppGridPress, RunningAppsBlockSurface, RUNNING_APP_GRID_CAPACITY,
 };
+
+use super::draw::RenderResources;
 
 /// Logical-pixel width of the collapsed running-app block.
 pub const BLOCK_WIDTH: u32 = 64;
@@ -74,9 +74,9 @@ fn debug_grid_state(state: u8, message: impl FnOnce() -> String) {
     }
 }
 
-fn background_grid_item_keys<'a>(
-    background_apps: &'a [BackgroundApp],
-) -> impl Iterator<Item = &'a str> + Clone {
+fn background_grid_item_keys(
+    background_apps: &[BackgroundApp],
+) -> impl Iterator<Item = &str> + Clone {
     background_apps.iter().map(|app| app.key.as_str())
 }
 
@@ -475,7 +475,7 @@ fn context_menu_anchor(
         .info(&dock.output)
         .and_then(|info| info.logical_size)
         .unwrap_or((1920, 1080));
-    let output_size = (output_size.0 as i32, output_size.1 as i32);
+    let output_size = (output_size.0, output_size.1);
     let (grid_x, grid_y) = grid_surface_origin(
         dock.width as i32,
         dock.height as i32,
@@ -744,14 +744,14 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
                     }
                 }
             }
-            PointerEventKind::Release { button, .. } if button == BTN_RIGHT => {
-                if state.menu_state.waiting_for_initial_release
-                    && state.menu_state.opened_by_button == Some(BTN_RIGHT)
-                {
-                    state.menu_state.waiting_for_initial_release = false;
-                    state.menu_state.just_opened = false;
-                    changed = true;
-                }
+            PointerEventKind::Release { button, .. }
+                if button == BTN_RIGHT
+                    && state.menu_state.waiting_for_initial_release
+                    && state.menu_state.opened_by_button == Some(BTN_RIGHT) =>
+            {
+                state.menu_state.waiting_for_initial_release = false;
+                state.menu_state.just_opened = false;
+                changed = true;
             }
             _ => {}
         }
@@ -760,16 +760,34 @@ pub fn handle_pointer_events(state: &mut AppState, events: &[PointerEvent]) -> b
     changed
 }
 
-fn append_dashed_border(
-    commands: &mut Vec<wgpu_api::DrawCommand>,
+struct GridBorderGeometry {
     origin_x: f32,
     width: f32,
     height: f32,
+}
+
+struct DashedBorderStyle {
     thickness: f32,
     dash_length: f32,
     dash_gap: f32,
+}
+
+fn append_dashed_border(
+    commands: &mut Vec<wgpu_api::DrawCommand>,
+    geometry: GridBorderGeometry,
+    style: DashedBorderStyle,
     color: wgpu_api::Color,
 ) {
+    let GridBorderGeometry {
+        origin_x,
+        width,
+        height,
+    } = geometry;
+    let DashedBorderStyle {
+        thickness,
+        dash_length,
+        dash_gap,
+    } = style;
     let thickness = thickness.max(1.0);
     let dash_length = dash_length.max(1.0);
     let stride = dash_length + dash_gap.max(1.0);
@@ -815,12 +833,16 @@ fn append_grid_border(
     if config.running_apps_block_border_enabled {
         append_dashed_border(
             commands,
-            origin_x,
-            width,
-            height,
-            config.running_apps_block_border_thickness as f32,
-            config.running_apps_block_dash_length as f32,
-            config.running_apps_block_gap_length as f32,
+            GridBorderGeometry {
+                origin_x,
+                width,
+                height,
+            },
+            DashedBorderStyle {
+                thickness: config.running_apps_block_border_thickness as f32,
+                dash_length: config.running_apps_block_dash_length as f32,
+                dash_gap: config.running_apps_block_gap_length as f32,
+            },
             color,
         );
     }
@@ -856,18 +878,30 @@ fn background_app_icon_cache_key(item_key: &str) -> String {
     format!("running-app-grid-process:{item_key}")
 }
 
-fn append_grid_item_icon(
-    renderer: &mut wgpu_api::Renderer,
-    commands: &mut Vec<wgpu_api::DrawCommand>,
-    background_apps: &[BackgroundApp],
-    item_key: &str,
-    slot: usize,
+struct GridItemIconContext<'a> {
+    background_apps: &'a [BackgroundApp],
     expanded: bool,
-    anchor: &DockAnchor,
+    anchor: &'a DockAnchor,
     surface_height: u32,
     alpha: f32,
     refresh_cache: bool,
+}
+
+fn append_grid_item_icon(
+    renderer: &mut wgpu_api::Renderer,
+    commands: &mut Vec<wgpu_api::DrawCommand>,
+    item_key: &str,
+    slot: usize,
+    context: GridItemIconContext<'_>,
 ) {
+    let GridItemIconContext {
+        background_apps,
+        expanded,
+        anchor,
+        surface_height,
+        alpha,
+        refresh_cache,
+    } = context;
     let Some((x, y)) = app_icon_position_for_anchor(slot, expanded, anchor, surface_height) else {
         return;
     };
@@ -910,14 +944,18 @@ fn append_grid_item_icon(
 /// own the GPU resources used to produce its buffer.
 pub fn draw_running_apps_block(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
+    resources: RenderResources<'_>,
     background_apps: &[BackgroundApp],
     alpha: f32,
     config: &DockConfig,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     let Some(block) = dock.running_apps_block_surface.as_mut() else {
         return;
     };
@@ -1005,7 +1043,7 @@ pub fn draw_running_apps_block(
         return;
     }
 
-    let Some(renderer) = gpu_context.as_deref_mut() else {
+    let Some(renderer) = gpu_context else {
         debug_grid_state(GRID_DEBUG_NO_RENDERER, || {
             "not rendered: GPU renderer is unavailable".to_owned()
         });
@@ -1058,14 +1096,16 @@ pub fn draw_running_apps_block(
             append_grid_item_icon(
                 renderer,
                 &mut commands,
-                background_apps,
                 item_key,
                 slot,
-                expanded,
-                &config.anchor,
-                block.height,
-                alpha,
-                refresh_icon_cache,
+                GridItemIconContext {
+                    background_apps,
+                    expanded,
+                    anchor: &config.anchor,
+                    surface_height: block.height,
+                    alpha,
+                    refresh_cache: refresh_icon_cache,
+                },
             );
         }
     }
@@ -1085,14 +1125,16 @@ pub fn draw_running_apps_block(
                 append_grid_item_icon(
                     renderer,
                     &mut commands,
-                    background_apps,
                     item_key,
                     target,
-                    expanded,
-                    &config.anchor,
-                    block.height,
-                    alpha * 0.8,
-                    refresh_icon_cache,
+                    GridItemIconContext {
+                        background_apps,
+                        expanded,
+                        anchor: &config.anchor,
+                        surface_height: block.height,
+                        alpha: alpha * 0.8,
+                        refresh_cache: refresh_icon_cache,
+                    },
                 );
             }
         }

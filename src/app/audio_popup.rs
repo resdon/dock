@@ -3,13 +3,10 @@
 //! Expanded audio mixer popup with volume sliders and device selection.
 //! Renders via wgpu GPU using DrawCommands and DMA-BUF.
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
-};
-use wayland_client::{Proxy, QueueHandle};
+use smithay_client_toolkit::shell::WaylandSurface;
+use wayland_client::Proxy;
 
-use crate::models::{AudioAction, AudioSliderTarget, AudioSnapshot, SystemBarSnapshot, TrayItem};
-use crate::state::AppState;
+use crate::models::{AudioAction, AudioSliderTarget, AudioSnapshot};
 use crate::types::{DockInstance, PopupSurface};
 
 // Layout constants for audio popup hit-testing
@@ -41,23 +38,23 @@ fn player_position() -> (i32, i32) {
     (COMPACT_X, 0)
 }
 
-use super::draw::DrawFrameData;
+use super::draw::RenderResources;
 
 pub fn draw_audio_popup(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _frame: &DrawFrameData<'_>,
-    _pool: &mut smithay_client_toolkit::shm::slot::SlotPool,
-    compositor_state: &CompositorState,
-    subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    resources: RenderResources<'_>,
     is_open: bool,
     snapshot: &AudioSnapshot,
-    _tray_items: &[TrayItem],
-    _system_bar: &SystemBarSnapshot,
-    mut gpu_context: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        compositor_state,
+        subcompositor,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     if !is_open {
         if let Some(popup) = dock.audio_popup.take() {
             popup.surface.attach(None, 0, 0);

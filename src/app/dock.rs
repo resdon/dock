@@ -3,22 +3,15 @@
 //! High-level dock component that coordinates icon layout and state.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 
-use smithay_client_toolkit::{
-    compositor::CompositorState, dmabuf::DmabufState, shell::WaylandSurface,
-};
-use wayland_client::QueueHandle;
-
-use crate::graphics::hide::AutoHideState;
-use crate::state::AppState;
 use crate::types::{DockInstance, DockState, PinItem};
 use crate::Rect;
+use smithay_client_toolkit::shell::WaylandSurface;
 
-use super::draw::DrawFrameData;
+use super::draw::{DrawFrameData, RenderResources};
 
-use crate::models::{BadgeUpdate, BluetoothSnapshot, SystemBarSnapshot, TrayItem};
+use crate::models::BadgeUpdate;
 
 static GPU_BOUNCE_ANIMATIONS: std::sync::OnceLock<parking_lot::Mutex<HashMap<String, u32>>> =
     std::sync::OnceLock::new();
@@ -77,36 +70,59 @@ pub fn tick_gpu_animations() {
     }
 }
 
+/// Per-frame application and interaction state needed to render the main dock row.
+pub struct MainDockRenderState<'a> {
+    /// Whether a manual override has hidden the dock.
+    pub manually_hidden: bool,
+    /// Decoded icon pixels, keyed by application identity.
+    pub icon_cache: &'a HashMap<String, (Arc<[u8]>, u32)>,
+    /// Badges currently associated with pinned applications.
+    pub badges: &'a HashMap<String, BadgeUpdate>,
+    /// Whether an icon drag is currently active.
+    pub is_dragging: bool,
+    /// Application identity currently being dragged, if any.
+    pub dragged_app_id: Option<&'a String>,
+    /// Current pointer and interaction state.
+    pub interaction: &'a crate::types::InteractionState,
+    /// Whether an animation requires a frame update.
+    pub is_animating: bool,
+    /// Integer output scale used for pixel-aligned drawing.
+    pub scale_int: i32,
+    /// Pending bounce animation target.
+    pub bounce_app_id: Option<String>,
+    /// Pending click animation target.
+    pub click_app_id: Option<String>,
+    /// Pending minimize animation target.
+    pub minimize_app_id: Option<String>,
+}
+
 pub fn draw_main_dock(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
     frame: &DrawFrameData<'_>,
-    _compositor_state: &CompositorState,
-    _subcompositor: Option<&wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
-    _hide_state: &mut AutoHideState,
-    manually_hidden: bool,
-    icon_cache: &HashMap<String, (Arc<[u8]>, u32)>,
-    _loading_apps: &HashSet<String>,
-    badges: &HashMap<String, BadgeUpdate>,
-    is_dragging: bool,
-    dragged_app_id: Option<&String>,
-    interaction: &crate::types::InteractionState,
-    _tray_items: &[TrayItem],
-    _system_bar: &SystemBarSnapshot,
-    _bluetooth_snapshot: &BluetoothSnapshot,
-    _sys_scanner: &mut sysinfo::System,
-    _render_status: bool,
-    render_gpu: Option<&mut wgpu_api::Renderer>,
-    dmabuf_state: &DmabufState,
-    // FIX (v1.5.5): DMABUF texture pool for reusing GPU textures across frames.
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
-    is_animating: bool,
-    scale_int: i32,
-    _bounce_app_id: Option<&String>,
-    click_app_id: Option<&String>,
-    minimize_app_id: Option<&String>,
-    config: &crate::config::DockConfig,
+    state: MainDockRenderState<'_>,
+    resources: RenderResources<'_>,
 ) {
+    let RenderResources {
+        qh,
+        gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
+    let MainDockRenderState {
+        manually_hidden,
+        icon_cache,
+        badges,
+        is_dragging,
+        dragged_app_id,
+        interaction,
+        is_animating,
+        scale_int,
+        bounce_app_id,
+        click_app_id,
+        minimize_app_id,
+    } = state;
+    let config = frame.config;
     let _cpu_scope =
         crate::services::cpu_profiler::scope(crate::services::cpu_profiler::Phase::MainDockDraw);
     let dock_scale = dock.scale_factor;
@@ -196,9 +212,9 @@ pub fn draw_main_dock(
         Vec::with_capacity(dock_state.pins.len() * 6 + 1);
 
     // GPU rendering: upload icon textures, build draw commands, and render
-    let gpu_rendered = if let Some(gpu_renderer) = render_gpu {
+    let gpu_rendered = if let Some(gpu_renderer) = gpu_context {
         // Trigger GPU animations
-        if let Some(app_id) = _bounce_app_id {
+        if let Some(app_id) = bounce_app_id.as_ref() {
             if config.bounce_animation {
                 let total_frames = (config.bounce_animation_duration * 60.0) as u32;
                 let mut anims = GPU_BOUNCE_ANIMATIONS
@@ -207,7 +223,7 @@ pub fn draw_main_dock(
                 anims.insert(app_id.clone(), total_frames);
             }
         }
-        if let Some(app_id) = click_app_id {
+        if let Some(app_id) = click_app_id.as_ref() {
             let total_frames = ((config.click_animation_up_duration
                 + config.click_animation_down_duration)
                 * 60.0) as u32;
@@ -216,7 +232,7 @@ pub fn draw_main_dock(
                 .lock();
             anims.insert(app_id.clone(), total_frames);
         }
-        if let Some(app_id) = minimize_app_id {
+        if let Some(app_id) = minimize_app_id.as_ref() {
             let total_frames = (config.minimize_animation_duration * 60.0) as u32;
             let mut anims = GPU_MINIMIZE_ANIMATIONS
                 .get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
@@ -612,7 +628,7 @@ pub fn draw_main_dock(
                             inactive_dash_color.2 as f32 / 255.0,
                         )
                     };
-                    let a = if pin.is_activated { 1.0 } else { 1.0 };
+                    let a = 1.0;
 
                     for d in 0..count {
                         draw_commands.push(wgpu_api::DrawCommand::Rectangle {
@@ -831,7 +847,7 @@ pub fn draw_main_dock(
     }
 }
 
-fn transform_vertical_commands(commands: &mut Vec<wgpu_api::DrawCommand>, surface_width: f32) {
+fn transform_vertical_commands(commands: &mut [wgpu_api::DrawCommand], surface_width: f32) {
     let map_rect = |rect: wgpu_api::Rect| {
         let (x, y, width, height) = super::dock_layout::vertical_rect(
             rect.x,

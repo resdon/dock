@@ -31,25 +31,43 @@ pub const YELLOW_SOFT_RGB: [u8; 3] = [YELLOW_SOFT[0], YELLOW_SOFT[1], YELLOW_SOF
 pub const MUTE_RGB: [u8; 3] = [MUTED.0, MUTED.1, MUTED.2];
 pub const TEXT_MUTED_RGB: [u8; 3] = [MUTED.0, MUTED.1, MUTED.2];
 
+/// Integer geometry of a rounded software-rendered rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundedRect {
+    /// Left coordinate in pixels.
+    pub x: i32,
+    /// Top coordinate in pixels.
+    pub y: i32,
+    /// Rectangle width in pixels.
+    pub width: i32,
+    /// Rectangle height in pixels.
+    pub height: i32,
+    /// Corner radius in pixels.
+    pub radius: i32,
+}
+
 pub fn fill_rounded(
     canvas: &mut [u8],
-    width: i32,
-    height: i32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    radius: i32,
+    canvas_width: i32,
+    canvas_height: i32,
+    rect: RoundedRect,
     color: [u8; 4],
 ) {
-    if width <= 0 || height <= 0 || w <= 0 || h <= 0 {
+    let RoundedRect {
+        x,
+        y,
+        width: w,
+        height: h,
+        radius,
+    } = rect;
+    if canvas_width <= 0 || canvas_height <= 0 || w <= 0 || h <= 0 {
         return;
     }
     let radius = radius.max(0).min(w.min(h) / 2);
     let x0 = x.max(0);
     let y0 = y.max(0);
-    let x1 = (x + w).min(width);
-    let y1 = (y + h).min(height);
+    let x1 = (x + w).min(canvas_width);
+    let y1 = (y + h).min(canvas_height);
     for py in y0..y1 {
         for px in x0..x1 {
             let cx = if px < x + radius {
@@ -74,7 +92,7 @@ pub fn fill_rounded(
             {
                 continue;
             }
-            let i = ((py * width + px) * 4) as usize;
+            let i = ((py * canvas_width + px) * 4) as usize;
             if i + 3 < canvas.len() {
                 canvas[i..i + 4].copy_from_slice(&color);
             }
@@ -84,23 +102,26 @@ pub fn fill_rounded(
 
 pub fn stroke_rounded(
     canvas: &mut [u8],
-    width: i32,
-    height: i32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    radius: i32,
+    canvas_width: i32,
+    canvas_height: i32,
+    rect: RoundedRect,
     thickness: i32,
     color: [u8; 4],
 ) {
+    let RoundedRect {
+        x,
+        y,
+        width: w,
+        height: h,
+        radius,
+    } = rect;
     if w <= 0 || h <= 0 || thickness <= 0 {
         return;
     }
     let outer = radius.max(0).min(w.min(h) / 2);
     let inner = (outer - thickness).max(0);
-    for py in y.max(0)..(y + h).min(height) {
-        for px in x.max(0)..(x + w).min(width) {
+    for py in y.max(0)..(y + h).min(canvas_height) {
+        for px in x.max(0)..(x + w).min(canvas_width) {
             let on_outer = rounded_contains(px - x, py - y, w, h, outer);
             let on_inner = rounded_contains(
                 px - x - thickness,
@@ -110,7 +131,7 @@ pub fn stroke_rounded(
                 inner,
             );
             if on_outer && !on_inner {
-                let i = ((py * width + px) * 4) as usize;
+                let i = ((py * canvas_width + px) * 4) as usize;
                 if i + 3 < canvas.len() {
                     canvas[i..i + 4].copy_from_slice(&color);
                 }

@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -567,17 +567,17 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
         spawn_bluetooth_monitor(bluetooth_tx, bluetooth_action_rx);
     }
 
-    let mut widget = StatusWidget::new(
-        &globals,
-        &qh,
+    let mut widget = StatusWidget::new(StatusWidgetInit {
+        globals: &globals,
+        qh: &qh,
         renderer,
         kind,
-        settings.clone(),
-        keyboard_tx.clone(),
-        Arc::clone(&event_fd),
+        settings: settings.clone(),
+        keyboard_updates_tx: keyboard_tx.clone(),
+        update_event_fd: Arc::clone(&event_fd),
         audio_action_tx,
         bluetooth_action_tx,
-    )?;
+    })?;
     event_queue.roundtrip(&mut widget)?;
     let requested_output_name = widget_placement::requested_output_name();
     let output = match requested_output_name.as_deref() {
@@ -724,18 +724,31 @@ struct StatusWidget {
     closed: bool,
 }
 
+struct StatusWidgetInit<'a> {
+    globals: &'a wayland_client::globals::GlobalList,
+    qh: &'a QueueHandle<StatusWidget>,
+    renderer: wgpu_api::Renderer,
+    kind: StatusWidgetKind,
+    settings: WidgetSettings,
+    keyboard_updates_tx: SyncSender<Option<String>>,
+    update_event_fd: Arc<OwnedFd>,
+    audio_action_tx: mpsc::Sender<AudioAction>,
+    bluetooth_action_tx: tokio::sync::mpsc::UnboundedSender<BluetoothAction>,
+}
+
 impl StatusWidget {
-    fn new(
-        globals: &wayland_client::globals::GlobalList,
-        qh: &QueueHandle<Self>,
-        mut renderer: wgpu_api::Renderer,
-        kind: StatusWidgetKind,
-        settings: WidgetSettings,
-        keyboard_updates_tx: SyncSender<Option<String>>,
-        update_event_fd: Arc<OwnedFd>,
-        audio_action_tx: mpsc::Sender<AudioAction>,
-        bluetooth_action_tx: tokio::sync::mpsc::UnboundedSender<BluetoothAction>,
-    ) -> Result<Self> {
+    fn new(init: StatusWidgetInit<'_>) -> Result<Self> {
+        let StatusWidgetInit {
+            globals,
+            qh,
+            mut renderer,
+            kind,
+            settings,
+            keyboard_updates_tx,
+            update_event_fd,
+            audio_action_tx,
+            bluetooth_action_tx,
+        } = init;
         let registry_state = RegistryState::new(globals);
         let compositor_state =
             CompositorState::bind(globals, qh).context("binding wl_compositor")?;
@@ -1327,11 +1340,8 @@ fn apply_audio_action_to_snapshot(snapshot: &mut AudioSnapshot, action: &AudioAc
 
 fn drain_network_updates(receiver: &Receiver<NetworkSnapshot>, widget: &mut StatusWidget) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(snapshot) => latest = Some(snapshot),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(snapshot) = receiver.try_recv() {
+        latest = Some(snapshot);
     }
     if let Some(snapshot) = latest {
         if widget.network_snapshot != snapshot {
@@ -1343,11 +1353,8 @@ fn drain_network_updates(receiver: &Receiver<NetworkSnapshot>, widget: &mut Stat
 
 fn drain_keyboard_updates(receiver: &Receiver<Option<String>>, widget: &mut StatusWidget) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(layout) => latest = Some(layout),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(layout) = receiver.try_recv() {
+        latest = Some(layout);
     }
     if let Some(layout) = latest {
         if widget.keyboard_layout != layout {
@@ -1359,11 +1366,8 @@ fn drain_keyboard_updates(receiver: &Receiver<Option<String>>, widget: &mut Stat
 
 fn drain_audio_updates(receiver: &Receiver<AudioSnapshot>, widget: &mut StatusWidget) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(snapshot) => latest = Some(snapshot),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(snapshot) = receiver.try_recv() {
+        latest = Some(snapshot);
     }
     if let Some(snapshot) = latest {
         let first_snapshot = !widget.audio_snapshot_ready;
@@ -1381,11 +1385,8 @@ fn is_waiting_for_audio_snapshot(kind: StatusWidgetKind, audio_snapshot_ready: b
 
 fn drain_bluetooth_updates(receiver: &Receiver<BluetoothSnapshot>, widget: &mut StatusWidget) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(snapshot) => latest = Some(snapshot),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(snapshot) = receiver.try_recv() {
+        latest = Some(snapshot);
     }
     if let Some(snapshot) = latest {
         if widget.bluetooth_snapshot != snapshot {
@@ -2127,10 +2128,10 @@ fn bluetooth_window_with_settings(
     window
 }
 
-fn default_audio_device_name<'a>(
-    devices: &'a [library::models::AudioDevice],
+fn default_audio_device_name(
+    devices: &[library::models::AudioDevice],
     default_id: Option<u32>,
-) -> Option<&'a str> {
+) -> Option<&str> {
     devices
         .iter()
         .find(|device| Some(device.id) == default_id)
@@ -2625,16 +2626,17 @@ fn format_rate(bytes_per_second: u64) -> String {
 }
 
 fn status_theme() -> GuiTheme {
-    let mut theme = GuiTheme::default();
-    theme.window = wgpu_api::Color::rgba(0.055, 0.067, 0.086, 0.0);
-    theme.surface = wgpu_api::Color::rgba(0.105, 0.13, 0.17, 0.0);
-    theme.text = wgpu_api::Color::rgba(0.91, 0.94, 0.98, 1.0);
-    theme.muted_text = wgpu_api::Color::rgba(0.67, 0.73, 0.80, 1.0);
-    theme.accent = wgpu_api::Color::rgba(0.32, 0.72, 0.98, 1.0);
-    theme.highlight = wgpu_api::Color::rgba(0.18, 0.25, 0.33, 1.0);
-    theme.selected = wgpu_api::Color::rgba(0.12, 0.20, 0.28, 1.0);
-    theme.border = wgpu_api::Color::rgba(0.20, 0.25, 0.32, 0.78);
-    theme
+    GuiTheme {
+        window: wgpu_api::Color::rgba(0.055, 0.067, 0.086, 0.0),
+        surface: wgpu_api::Color::rgba(0.105, 0.13, 0.17, 0.0),
+        text: wgpu_api::Color::rgba(0.91, 0.94, 0.98, 1.0),
+        muted_text: wgpu_api::Color::rgba(0.67, 0.73, 0.80, 1.0),
+        accent: wgpu_api::Color::rgba(0.32, 0.72, 0.98, 1.0),
+        highlight: wgpu_api::Color::rgba(0.18, 0.25, 0.33, 1.0),
+        selected: wgpu_api::Color::rgba(0.12, 0.20, 0.28, 1.0),
+        border: wgpu_api::Color::rgba(0.20, 0.25, 0.32, 0.78),
+        ..GuiTheme::default()
+    }
 }
 
 fn status_close_button_rect(panel_width: f64) -> (f64, f64, f64, f64) {
@@ -2906,10 +2908,8 @@ fn keyboard_monitor_loop(
     }
 
     terminate_child(&mut child);
-    if helper_failed || stop.load(Ordering::Acquire) {
-        if last_layout.is_some() {
-            send_keyboard_update(&sender, &notify_fd, None);
-        }
+    if (helper_failed || stop.load(Ordering::Acquire)) && last_layout.is_some() {
+        send_keyboard_update(&sender, &notify_fd, None);
     }
 }
 

@@ -11,16 +11,14 @@
 //! live system-bar snapshot.
 //! The block is shown only when `dashed_block_enabled` is true.
 
-use crate::state::AppState;
-use smithay_client_toolkit::{dmabuf::DmabufState, shell::WaylandSurface, shm::slot::SlotPool};
+use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::Proxy;
-use wayland_client::QueueHandle;
 
+use super::draw::RenderResources;
 use crate::app::standalone_widgets::StandaloneWidget;
 use crate::config::DockConfig;
 use crate::models::SystemBarSnapshot;
 use crate::types::DockInstance;
-use wgpu_api::Renderer as WgpuRenderer;
 
 const BLUETOOTH_ICON_SVG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -84,15 +82,18 @@ fn keyboard_flag_bounds(row_start_x: usize, icon_size: usize) -> (usize, usize) 
 ///   background monitor
 pub fn draw_dashed_block(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _pool: &mut SlotPool,
+    resources: RenderResources<'_>,
     alpha: f32,
     config: &DockConfig,
     system_bar: &SystemBarSnapshot,
-    mut gpu_context: Option<&mut WgpuRenderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     // Skip rendering if the dashed block is disabled in config
     if !config.dashed_block_enabled {
         return;
@@ -279,9 +280,6 @@ pub fn draw_dashed_block(
             });
         }
 
-        // The SVG icon helper captures the renderer mutably; release it before
-        // loading the current keyboard-layout flag through the shared cache.
-        drop(render_svg_to_texture);
         if let Some(kb_layout) = keyboard_layout {
             let (flag_left, flag_area_width) = keyboard_flag_bounds(row_start_x, icon_size);
             let flag_width = (flag_area_width as f64 * scale).round().max(1.0) as u32;
@@ -432,7 +430,7 @@ pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<
             } else {
                 row_start_x
             };
-            let left = row_start_x + column as i32 * (icon_size + icon_gap);
+            let left = row_start_x + column * (icon_size + icon_gap);
             if (left..left + icon_size).contains(&x) && (top..top + icon_size).contains(&y) {
                 return Some(match (row, column) {
                     (0, 0) => StandaloneWidget::Bluetooth,

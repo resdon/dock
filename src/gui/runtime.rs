@@ -143,7 +143,7 @@ fn consider_hit(
     let candidate = (z_index, sibling_order);
     let is_topmost = current
         .as_ref()
-        .map_or(true, |(z, order, _)| candidate >= (*z, *order));
+        .is_none_or(|(z, order, _)| candidate >= (*z, *order));
     if is_topmost {
         *current = Some((z_index, sibling_order, target));
     }
@@ -849,7 +849,7 @@ impl GuiWindowRuntime {
         let hy = self.model.position.y + header.position.y;
         let control_count = header.buttons.len() + header.controls.len();
         let control_width = if control_count > 0 {
-            header.dimensions.height.min(28.0).max(1.0)
+            super::generic_window::header_control_width(header.dimensions.height)
         } else {
             0.0
         };
@@ -861,7 +861,7 @@ impl GuiWindowRuntime {
             {
                 continue;
             }
-            let target = button_target(control, hx, hy, header.behavior.is_enabled(true));
+            let target = button_target(control, hx, hy);
             if contains(target.rect, position) {
                 return Some(target);
             }
@@ -1136,31 +1136,31 @@ impl GuiWindowRuntime {
                 .copied()
                 .unwrap_or(0.0),
         );
-        self.hit_menu_items(
+        self.hit_menu_items(MenuHitContext {
             menu,
-            &menu.items,
-            x,
-            y - scroll,
-            menu.dimensions.width,
+            items: &menu.items,
+            panel_x: x,
+            panel_y: y - scroll,
+            width: menu.dimensions.width,
             row_height,
             position,
-            menu.behavior.is_enabled(inherited_enabled) && menu.enabled,
-            0,
-        )
+            inherited_enabled: menu.behavior.is_enabled(inherited_enabled) && menu.enabled,
+            depth: 0,
+        })
     }
 
-    fn hit_menu_items(
-        &self,
-        menu: &PopupMenu,
-        items: &[PopupMenuItem],
-        panel_x: f64,
-        panel_y: f64,
-        width: f64,
-        row_height: f64,
-        position: Point,
-        inherited_enabled: bool,
-        depth: usize,
-    ) -> Option<HitTarget> {
+    fn hit_menu_items(&self, context: MenuHitContext<'_>) -> Option<HitTarget> {
+        let MenuHitContext {
+            menu,
+            items,
+            panel_x,
+            panel_y,
+            width,
+            row_height,
+            position,
+            inherited_enabled,
+            depth,
+        } = context;
         if depth >= super::generic_window::MAX_POPUP_MENU_DEPTH {
             return None;
         }
@@ -1181,17 +1181,19 @@ impl GuiWindowRuntime {
                     || active_descendant
                     || hovered_descendant);
             if submenu_open {
-                if let Some(target) = self.hit_menu_items(
+                if let Some(target) = self.hit_menu_items(MenuHitContext {
                     menu,
-                    &item.children,
-                    panel_x + width,
-                    item_y,
+                    items: &item.children,
+                    panel_x: panel_x + width,
+                    panel_y: item_y,
                     width,
                     row_height,
                     position,
-                    inherited_enabled && item.enabled && item.behavior.is_enabled(true),
-                    depth + 1,
-                ) {
+                    inherited_enabled: inherited_enabled
+                        && item.enabled
+                        && item.behavior.is_enabled(true),
+                    depth: depth + 1,
+                }) {
                     return Some(target);
                 }
             }
@@ -1787,7 +1789,7 @@ impl GuiWindowRuntime {
                 .copied()
                 .find(|role| header_control_id(&header.id, *role) == id)
             {
-                let width = header.dimensions.height.min(28.0).max(1.0);
+                let width = super::generic_window::header_control_width(header.dimensions.height);
                 let index = header.buttons.iter().position(|entry| *entry == role)?;
                 let x = self.model.position.x + header.position.x + header.dimensions.width
                     - (index + 1) as f64 * width;
@@ -1866,6 +1868,18 @@ impl GuiWindowRuntime {
     }
 }
 
+struct MenuHitContext<'a> {
+    menu: &'a PopupMenu,
+    items: &'a [PopupMenuItem],
+    panel_x: f64,
+    panel_y: f64,
+    width: f64,
+    row_height: f64,
+    position: Point,
+    inherited_enabled: bool,
+    depth: usize,
+}
+
 fn contains(rect: (f64, f64, f64, f64), position: Point) -> bool {
     rect.2 > 0.0
         && rect.3 > 0.0
@@ -1883,7 +1897,7 @@ fn finite_scroll_offset(offset: f64) -> f64 {
     }
 }
 
-fn button_target(button: &Button, origin_x: f64, origin_y: f64, header: bool) -> HitTarget {
+fn button_target(button: &Button, origin_x: f64, origin_y: f64) -> HitTarget {
     let area = (
         origin_x + button.position.x,
         origin_y + button.position.y,
@@ -1892,11 +1906,7 @@ fn button_target(button: &Button, origin_x: f64, origin_y: f64, header: bool) ->
     );
     HitTarget {
         id: button.id.clone(),
-        kind: if header {
-            HitKind::Button
-        } else {
-            HitKind::Button
-        },
+        kind: HitKind::Button,
         rect: area,
         focusable: button.behavior.focusable,
     }
@@ -2007,19 +2017,22 @@ fn build_accessibility_snapshot(
         .filter(|title| !title.is_empty())
         .unwrap_or(window_id);
     nodes.push(accessibility_node(
-        window_id,
-        None,
-        &window.behavior.accessibility,
-        "window",
-        title,
-        window.position,
-        window.dimensions,
-        window.behavior.is_enabled(true),
-        window.behavior.focusable,
-        visual,
-        None,
-        None,
-        None,
+        AccessibilityNodeIdentity {
+            id: window_id,
+            parent_id: None,
+            metadata: &window.behavior.accessibility,
+            default_role: "window",
+            default_label: title,
+        },
+        AccessibilityNodeGeometry {
+            position: window.position,
+            dimensions: window.dimensions,
+        },
+        accessibility_state(
+            window.behavior.is_enabled(true),
+            window.behavior.focusable,
+            visual,
+        ),
     ));
 
     if let Some(header) = window
@@ -2033,23 +2046,22 @@ fn build_accessibility_snapshot(
         );
         let header_enabled = window.behavior.is_enabled(true) && header.behavior.is_enabled(true);
         nodes.push(accessibility_node(
-            &header.id,
-            Some(window_id),
-            &header.behavior.accessibility,
-            "banner",
-            if header.title.is_empty() {
-                &header.id
-            } else {
-                &header.title
+            AccessibilityNodeIdentity {
+                id: &header.id,
+                parent_id: Some(window_id),
+                metadata: &header.behavior.accessibility,
+                default_role: "banner",
+                default_label: if header.title.is_empty() {
+                    &header.id
+                } else {
+                    &header.title
+                },
             },
-            header_position,
-            header.dimensions,
-            header_enabled,
-            header.behavior.focusable,
-            visual,
-            None,
-            None,
-            None,
+            AccessibilityNodeGeometry {
+                position: header_position,
+                dimensions: header.dimensions,
+            },
+            accessibility_state(header_enabled, header.behavior.focusable, visual),
         ));
         let control_metadata = super::generic_window::AccessibilityMetadata::default();
         for button in &header.controls {
@@ -2058,24 +2070,27 @@ fn build_accessibility_snapshot(
                 header_position.y + button.position.y,
             );
             nodes.push(accessibility_node(
-                &button.id,
-                Some(&header.id),
-                &control_metadata,
-                "button",
-                &button.label,
-                position,
-                button.dimensions,
-                header_enabled && button.behavior.is_enabled(true),
-                button.behavior.focusable,
-                visual,
-                None,
-                None,
-                None,
+                AccessibilityNodeIdentity {
+                    id: &button.id,
+                    parent_id: Some(&header.id),
+                    metadata: &control_metadata,
+                    default_role: "button",
+                    default_label: &button.label,
+                },
+                AccessibilityNodeGeometry {
+                    position,
+                    dimensions: button.dimensions,
+                },
+                accessibility_state(
+                    header_enabled && button.behavior.is_enabled(true),
+                    button.behavior.focusable,
+                    visual,
+                ),
             ));
         }
         let control_count = header.buttons.len() + header.controls.len();
         let control_width = if control_count > 0 {
-            header.dimensions.height.min(28.0).max(1.0)
+            super::generic_window::header_control_width(header.dimensions.height)
         } else {
             0.0
         };
@@ -2092,22 +2107,21 @@ fn build_accessibility_snapshot(
                     WindowHeaderButton::Maximize | WindowHeaderButton::Settings => true,
                 };
             nodes.push(accessibility_node(
-                &id,
-                Some(&header.id),
-                &control_metadata,
-                "button",
-                header_role_accessibility_label(*role),
-                position,
-                super::generic_window::WindowDimensions::new(
-                    control_width,
-                    header.dimensions.height,
-                ),
-                enabled,
-                true,
-                visual,
-                None,
-                None,
-                None,
+                AccessibilityNodeIdentity {
+                    id: &id,
+                    parent_id: Some(&header.id),
+                    metadata: &control_metadata,
+                    default_role: "button",
+                    default_label: header_role_accessibility_label(*role),
+                },
+                AccessibilityNodeGeometry {
+                    position,
+                    dimensions: super::generic_window::WindowDimensions::new(
+                        control_width,
+                        header.dimensions.height,
+                    ),
+                },
+                accessibility_state(enabled, true, visual),
             ));
         }
     }
@@ -2122,19 +2136,18 @@ fn build_accessibility_snapshot(
         );
         let enabled = window.behavior.is_enabled(true) && section.behavior.is_enabled(true);
         nodes.push(accessibility_node(
-            &section.id,
-            Some(window_id),
-            &section.behavior.accessibility,
-            "group",
-            &section.id,
-            position,
-            section.dimensions,
-            enabled,
-            section.behavior.focusable,
-            visual,
-            None,
-            None,
-            None,
+            AccessibilityNodeIdentity {
+                id: &section.id,
+                parent_id: Some(window_id),
+                metadata: &section.behavior.accessibility,
+                default_role: "group",
+                default_label: &section.id,
+            },
+            AccessibilityNodeGeometry {
+                position,
+                dimensions: section.dimensions,
+            },
+            accessibility_state(enabled, section.behavior.focusable, visual),
         ));
         append_element_accessibility(
             &section.elements,
@@ -2157,19 +2170,18 @@ fn build_accessibility_snapshot(
         );
         let enabled = window.behavior.is_enabled(true) && footer.behavior.is_enabled(true);
         nodes.push(accessibility_node(
-            &footer.id,
-            Some(window_id),
-            &footer.behavior.accessibility,
-            "contentinfo",
-            &footer.id,
-            position,
-            footer.dimensions,
-            enabled,
-            footer.behavior.focusable,
-            visual,
-            None,
-            None,
-            None,
+            AccessibilityNodeIdentity {
+                id: &footer.id,
+                parent_id: Some(window_id),
+                metadata: &footer.behavior.accessibility,
+                default_role: "contentinfo",
+                default_label: &footer.id,
+            },
+            AccessibilityNodeGeometry {
+                position,
+                dimensions: footer.dimensions,
+            },
+            accessibility_state(enabled, footer.behavior.focusable, visual),
         ));
         append_element_accessibility(
             &footer.elements,
@@ -2199,88 +2211,91 @@ fn append_element_accessibility(
         let enabled = parent_enabled && behavior.is_enabled(true);
         match element {
             WindowElement::Label(label) => nodes.push(accessibility_node(
-                &label.id,
-                Some(parent_id),
-                &label.behavior.accessibility,
-                "text",
-                &label.text,
-                Point::new(origin.x + label.position.x, origin.y + label.position.y),
-                label.dimensions,
-                enabled,
-                false,
-                visual,
-                None,
-                Some(label.text.clone()),
-                None,
+                AccessibilityNodeIdentity {
+                    id: &label.id,
+                    parent_id: Some(parent_id),
+                    metadata: &label.behavior.accessibility,
+                    default_role: "text",
+                    default_label: &label.text,
+                },
+                AccessibilityNodeGeometry {
+                    position: Point::new(origin.x + label.position.x, origin.y + label.position.y),
+                    dimensions: label.dimensions,
+                },
+                accessibility_state(enabled, false, visual).with_value(Some(label.text.clone())),
             )),
             WindowElement::Image(image) => nodes.push(accessibility_node(
-                &image.id,
-                Some(parent_id),
-                &image.behavior.accessibility,
-                "img",
-                &image.alt_text,
-                Point::new(origin.x + image.position.x, origin.y + image.position.y),
-                image.dimensions,
-                enabled,
-                false,
-                visual,
-                None,
-                None,
-                None,
+                AccessibilityNodeIdentity {
+                    id: &image.id,
+                    parent_id: Some(parent_id),
+                    metadata: &image.behavior.accessibility,
+                    default_role: "img",
+                    default_label: &image.alt_text,
+                },
+                AccessibilityNodeGeometry {
+                    position: Point::new(origin.x + image.position.x, origin.y + image.position.y),
+                    dimensions: image.dimensions,
+                },
+                accessibility_state(enabled, false, visual),
             )),
             WindowElement::ProgressBar(progress) => nodes.push(accessibility_node(
-                &progress.id,
-                Some(parent_id),
-                &progress.behavior.accessibility,
-                "progressbar",
-                &progress.id,
-                Point::new(
-                    origin.x + progress.position.x,
-                    origin.y + progress.position.y,
-                ),
-                progress.dimensions,
-                enabled,
-                false,
-                visual,
-                None,
-                Some(format!("{:.0}%", progress.value * 100.0)),
-                None,
+                AccessibilityNodeIdentity {
+                    id: &progress.id,
+                    parent_id: Some(parent_id),
+                    metadata: &progress.behavior.accessibility,
+                    default_role: "progressbar",
+                    default_label: &progress.id,
+                },
+                AccessibilityNodeGeometry {
+                    position: Point::new(
+                        origin.x + progress.position.x,
+                        origin.y + progress.position.y,
+                    ),
+                    dimensions: progress.dimensions,
+                },
+                accessibility_state(enabled, false, visual)
+                    .with_value(Some(format!("{:.0}%", progress.value * 100.0))),
             )),
             WindowElement::Button(button) => nodes.push(accessibility_node(
-                &button.id,
-                Some(parent_id),
-                &button.behavior.accessibility,
-                "button",
-                &button.label,
-                Point::new(origin.x + button.position.x, origin.y + button.position.y),
-                button.dimensions,
-                enabled,
-                button.behavior.focusable,
-                visual,
-                None,
-                None,
-                None,
+                AccessibilityNodeIdentity {
+                    id: &button.id,
+                    parent_id: Some(parent_id),
+                    metadata: &button.behavior.accessibility,
+                    default_role: "button",
+                    default_label: &button.label,
+                },
+                AccessibilityNodeGeometry {
+                    position: Point::new(
+                        origin.x + button.position.x,
+                        origin.y + button.position.y,
+                    ),
+                    dimensions: button.dimensions,
+                },
+                accessibility_state(enabled, button.behavior.focusable, visual),
             )),
             WindowElement::TextField(field) => {
                 let enabled = enabled && field.enabled;
                 nodes.push(accessibility_node(
-                    &field.id,
-                    Some(parent_id),
-                    &field.behavior.accessibility,
-                    "textbox",
-                    if field.placeholder.is_empty() {
-                        &field.id
-                    } else {
-                        &field.placeholder
+                    AccessibilityNodeIdentity {
+                        id: &field.id,
+                        parent_id: Some(parent_id),
+                        metadata: &field.behavior.accessibility,
+                        default_role: "textbox",
+                        default_label: if field.placeholder.is_empty() {
+                            &field.id
+                        } else {
+                            &field.placeholder
+                        },
                     },
-                    Point::new(origin.x + field.position.x, origin.y + field.position.y),
-                    field.dimensions,
-                    enabled,
-                    true,
-                    visual,
-                    None,
-                    Some(field.value.clone()),
-                    None,
+                    AccessibilityNodeGeometry {
+                        position: Point::new(
+                            origin.x + field.position.x,
+                            origin.y + field.position.y,
+                        ),
+                        dimensions: field.dimensions,
+                    },
+                    accessibility_state(enabled, true, visual)
+                        .with_value(Some(field.value.clone())),
                 ));
             }
             WindowElement::Table(table) => {
@@ -2291,19 +2306,18 @@ fn append_element_accessibility(
                 let table_position =
                     Point::new(origin.x + table.position.x, origin.y + table.position.y);
                 nodes.push(accessibility_node(
-                    &table.id,
-                    Some(parent_id),
-                    &table.behavior.accessibility,
-                    "table",
-                    &table.id,
-                    table_position,
-                    table.length.size,
-                    table_enabled,
-                    table.behavior.focusable,
-                    visual,
-                    None,
-                    None,
-                    None,
+                    AccessibilityNodeIdentity {
+                        id: &table.id,
+                        parent_id: Some(parent_id),
+                        metadata: &table.behavior.accessibility,
+                        default_role: "table",
+                        default_label: &table.id,
+                    },
+                    AccessibilityNodeGeometry {
+                        position: table_position,
+                        dimensions: table.length.size,
+                    },
+                    accessibility_state(table_enabled, table.behavior.focusable, visual),
                 ));
                 let header_height = table.header_height();
                 let mut column_x = table_position.x;
@@ -2316,38 +2330,43 @@ fn append_element_accessibility(
                         .min((table_position.x + table.length.size.width - column_x).max(0.0));
                     let column_enabled = table_enabled && column.behavior.is_enabled(true);
                     nodes.push(accessibility_node(
-                        &column.id,
-                        Some(&table.id),
-                        &column.behavior.accessibility,
-                        "columnheader",
-                        &column.title,
-                        Point::new(column_x, table_position.y),
-                        super::generic_window::WindowDimensions::new(width, header_height),
-                        column_enabled,
-                        column.behavior.focusable,
-                        visual,
-                        None,
-                        None,
-                        None,
+                        AccessibilityNodeIdentity {
+                            id: &column.id,
+                            parent_id: Some(&table.id),
+                            metadata: &column.behavior.accessibility,
+                            default_role: "columnheader",
+                            default_label: &column.title,
+                        },
+                        AccessibilityNodeGeometry {
+                            position: Point::new(column_x, table_position.y),
+                            dimensions: super::generic_window::WindowDimensions::new(
+                                width,
+                                header_height,
+                            ),
+                        },
+                        accessibility_state(column_enabled, column.behavior.focusable, visual),
                     ));
                     for button in &column.buttons {
                         nodes.push(accessibility_node(
-                            &button.id,
-                            Some(&column.id),
-                            &button.behavior.accessibility,
-                            "button",
-                            &button.label,
-                            Point::new(
-                                column_x + button.position.x,
-                                table_position.y + button.position.y,
+                            AccessibilityNodeIdentity {
+                                id: &button.id,
+                                parent_id: Some(&column.id),
+                                metadata: &button.behavior.accessibility,
+                                default_role: "button",
+                                default_label: &button.label,
+                            },
+                            AccessibilityNodeGeometry {
+                                position: Point::new(
+                                    column_x + button.position.x,
+                                    table_position.y + button.position.y,
+                                ),
+                                dimensions: button.dimensions,
+                            },
+                            accessibility_state(
+                                column_enabled && button.behavior.is_enabled(true),
+                                button.behavior.focusable,
+                                visual,
                             ),
-                            button.dimensions,
-                            column_enabled && button.behavior.is_enabled(true),
-                            button.behavior.focusable,
-                            visual,
-                            None,
-                            None,
-                            None,
                         ));
                     }
                     column_x += width + table.column_gap;
@@ -2382,19 +2401,29 @@ fn append_element_accessibility(
                         .collect::<Vec<_>>()
                         .join(", ");
                     nodes.push(accessibility_node(
-                        &row.id,
-                        Some(&table.id),
-                        &row.behavior.accessibility,
-                        "row",
-                        &row.id,
-                        Point::new(table_position.x, top),
-                        super::generic_window::WindowDimensions::new(width, bottom - top),
-                        table_enabled && row.properties.enabled && row.behavior.is_enabled(true),
-                        row.properties.selectable,
-                        visual,
-                        Some(row.properties.selected),
-                        (!value.is_empty()).then_some(value),
-                        None,
+                        AccessibilityNodeIdentity {
+                            id: &row.id,
+                            parent_id: Some(&table.id),
+                            metadata: &row.behavior.accessibility,
+                            default_role: "row",
+                            default_label: &row.id,
+                        },
+                        AccessibilityNodeGeometry {
+                            position: Point::new(table_position.x, top),
+                            dimensions: super::generic_window::WindowDimensions::new(
+                                width,
+                                bottom - top,
+                            ),
+                        },
+                        accessibility_state(
+                            table_enabled
+                                && row.properties.enabled
+                                && row.behavior.is_enabled(true),
+                            row.properties.selectable,
+                            visual,
+                        )
+                        .with_selected(Some(row.properties.selected))
+                        .with_value((!value.is_empty()).then_some(value)),
                     ));
                 }
             }
@@ -2408,22 +2437,21 @@ fn append_element_accessibility(
                 let depth = menu_accessibility_depth(&menu.items);
                 let menu_width = menu.dimensions.width * depth.max(1) as f64;
                 nodes.push(accessibility_node(
-                    &menu.id,
-                    Some(parent_id),
-                    &menu.behavior.accessibility,
-                    "menu",
-                    &menu.id,
-                    menu_position,
-                    super::generic_window::WindowDimensions::new(
-                        menu_width,
-                        menu.dimensions.height,
-                    ),
-                    menu_enabled,
-                    menu.behavior.focusable,
-                    visual,
-                    None,
-                    None,
-                    None,
+                    AccessibilityNodeIdentity {
+                        id: &menu.id,
+                        parent_id: Some(parent_id),
+                        metadata: &menu.behavior.accessibility,
+                        default_role: "menu",
+                        default_label: &menu.id,
+                    },
+                    AccessibilityNodeGeometry {
+                        position: menu_position,
+                        dimensions: super::generic_window::WindowDimensions::new(
+                            menu_width,
+                            menu.dimensions.height,
+                        ),
+                    },
+                    accessibility_state(menu_enabled, menu.behavior.focusable, visual),
                 ));
                 let row_height = if menu.items.is_empty() {
                     0.0
@@ -2498,26 +2526,30 @@ fn append_menu_accessibility(
         "menuitem"
     };
     nodes.push(accessibility_node(
-        &item.id,
-        Some(parent_id),
-        &item.behavior.accessibility,
-        role,
-        if item.kind == PopupMenuItemKind::Separator {
-            ""
-        } else {
-            &item.label
+        AccessibilityNodeIdentity {
+            id: &item.id,
+            parent_id: Some(parent_id),
+            metadata: &item.behavior.accessibility,
+            default_role: role,
+            default_label: if item.kind == PopupMenuItemKind::Separator {
+                ""
+            } else {
+                &item.label
+            },
         },
-        Point::new(clipped_left, clipped_top),
-        super::generic_window::WindowDimensions::new(
-            clipped_right - clipped_left,
-            clipped_bottom - clipped_top,
-        ),
-        enabled && item.kind != PopupMenuItemKind::Separator,
-        item.kind != PopupMenuItemKind::Separator,
-        visual,
-        None,
-        None,
-        item.checked,
+        AccessibilityNodeGeometry {
+            position: Point::new(clipped_left, clipped_top),
+            dimensions: super::generic_window::WindowDimensions::new(
+                clipped_right - clipped_left,
+                clipped_bottom - clipped_top,
+            ),
+        },
+        accessibility_state(
+            enabled && item.kind != PopupMenuItemKind::Separator,
+            item.kind != PopupMenuItemKind::Separator,
+            visual,
+        )
+        .with_checked(item.checked),
     ));
     let submenu_open = item.kind == PopupMenuItemKind::Submenu
         && (active_item == Some(item.id.as_str())
@@ -2548,21 +2580,84 @@ fn append_menu_accessibility(
     }
 }
 
-fn accessibility_node(
-    id: &str,
-    parent_id: Option<&str>,
-    metadata: &super::generic_window::AccessibilityMetadata,
-    default_role: &str,
-    default_label: &str,
+struct AccessibilityNodeIdentity<'a> {
+    id: &'a str,
+    parent_id: Option<&'a str>,
+    metadata: &'a super::generic_window::AccessibilityMetadata,
+    default_role: &'a str,
+    default_label: &'a str,
+}
+
+struct AccessibilityNodeGeometry {
     position: Point,
     dimensions: super::generic_window::WindowDimensions,
+}
+
+struct AccessibilityNodeState<'a> {
     enabled: bool,
     focusable: bool,
-    visual: &GuiVisualState,
+    visual: &'a GuiVisualState,
     selected: Option<bool>,
     value: Option<String>,
     checked: Option<bool>,
+}
+
+impl AccessibilityNodeState<'_> {
+    fn with_selected(mut self, selected: Option<bool>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn with_value(mut self, value: Option<String>) -> Self {
+        self.value = value;
+        self
+    }
+
+    fn with_checked(mut self, checked: Option<bool>) -> Self {
+        self.checked = checked;
+        self
+    }
+}
+
+fn accessibility_state(
+    enabled: bool,
+    focusable: bool,
+    visual: &GuiVisualState,
+) -> AccessibilityNodeState<'_> {
+    AccessibilityNodeState {
+        enabled,
+        focusable,
+        visual,
+        selected: None,
+        value: None,
+        checked: None,
+    }
+}
+
+fn accessibility_node(
+    identity: AccessibilityNodeIdentity<'_>,
+    geometry: AccessibilityNodeGeometry,
+    state: AccessibilityNodeState<'_>,
 ) -> GuiAccessibilityNode {
+    let AccessibilityNodeIdentity {
+        id,
+        parent_id,
+        metadata,
+        default_role,
+        default_label,
+    } = identity;
+    let AccessibilityNodeGeometry {
+        position,
+        dimensions,
+    } = geometry;
+    let AccessibilityNodeState {
+        enabled,
+        focusable,
+        visual,
+        selected,
+        value,
+        checked,
+    } = state;
     GuiAccessibilityNode {
         id: id.to_owned(),
         parent_id: parent_id.map(str::to_owned),
@@ -2765,7 +2860,7 @@ fn find_text_field<'a>(window: &'a GuiWindow, id: &str) -> Option<&'a TextField>
         .flat_map(|section| &section.elements)
         .chain(window.footer.iter().flat_map(|footer| &footer.elements))
         .find_map(|element| match element {
-            WindowElement::TextField(field) if field.id == id => Some(field),
+            WindowElement::TextField(field) if field.id == id => Some(field.as_ref()),
             _ => None,
         })
 }
@@ -2782,7 +2877,7 @@ fn find_text_field_mut<'a>(window: &'a mut GuiWindow, id: &str) -> Option<&'a mu
                 .flat_map(|footer| &mut footer.elements),
         )
         .find_map(|element| match element {
-            WindowElement::TextField(field) if field.id == id => Some(field),
+            WindowElement::TextField(field) if field.id == id => Some(field.as_mut()),
             _ => None,
         })
 }
@@ -2794,7 +2889,7 @@ fn find_table<'a>(window: &'a GuiWindow, id: &str) -> Option<&'a Table<String>> 
         .flat_map(|section| &section.elements)
         .chain(window.footer.iter().flat_map(|footer| &footer.elements))
         .find_map(|element| match element {
-            WindowElement::Table(table) if table.id == id => Some(table),
+            WindowElement::Table(table) if table.id == id => Some(table.as_ref()),
             _ => None,
         })
 }
@@ -2811,7 +2906,7 @@ fn find_table_mut<'a>(window: &'a mut GuiWindow, id: &str) -> Option<&'a mut Tab
                 .flat_map(|footer| &mut footer.elements),
         )
         .find_map(|element| match element {
-            WindowElement::Table(table) if table.id == id => Some(table),
+            WindowElement::Table(table) if table.id == id => Some(table.as_mut()),
             _ => None,
         })
 }
@@ -2894,11 +2989,11 @@ mod tests {
         section.elements.push(WindowElement::Button(button));
         section
             .elements
-            .push(WindowElement::TextField(TextField::new(
+            .push(WindowElement::TextField(Box::new(TextField::new(
                 "name",
                 Point::new(10.0, 40.0),
                 WindowDimensions::new(60.0, 20.0),
-            )));
+            ))));
         window.sections.push(section);
         GuiWindowRuntime::new(window).expect("test model valid")
     }
@@ -3033,7 +3128,7 @@ mod tests {
         row.cells
             .extend(["unused".to_owned(), "visible".to_owned()]);
         table.rows.push(row);
-        runtime.model.sections[0].elements = vec![WindowElement::Table(table)];
+        runtime.model.sections[0].elements = vec![WindowElement::Table(Box::new(table))];
 
         let target = runtime.hit_test(Point::new(5.0, 15.0)).unwrap();
 
@@ -3054,7 +3149,7 @@ mod tests {
         let mut row = TableRow::new("narrow-row", 30.0, 20.0);
         row.cells.push("visible row".to_owned());
         table.rows.push(row);
-        runtime.model.sections[0].elements = vec![WindowElement::Table(table)];
+        runtime.model.sections[0].elements = vec![WindowElement::Table(Box::new(table))];
 
         let target = runtime.hit_test(Point::new(50.0, 5.0)).unwrap();
 
@@ -3084,7 +3179,7 @@ mod tests {
         let mut column = TableColumn::new("name", "Name", 100.0, 20.0);
         column.behavior.enabled = Some(false);
         table.columns.push(column);
-        runtime.model.sections[0].elements = vec![WindowElement::Table(table)];
+        runtime.model.sections[0].elements = vec![WindowElement::Table(Box::new(table))];
 
         let target = runtime.hit_test(Point::new(5.0, 5.0)).unwrap();
 

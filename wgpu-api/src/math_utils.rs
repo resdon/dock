@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn test_value_noise() {
         let noise = value_noise(Vec2::new(0.0, 0.0));
-        assert!(noise >= 0.0 && noise <= 1.0);
+        assert!((0.0..=1.0).contains(&noise));
     }
 
     #[test]

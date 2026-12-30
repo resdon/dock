@@ -55,34 +55,6 @@ fn window_matches_target(
             .is_some_and(|launch_target| app_matches_target(launch_target, target))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::window_matches_target;
-
-    #[test]
-    fn quit_matches_steam_game_by_its_resolved_launch_id() {
-        assert!(window_matches_target(
-            "dontstarve_steam",
-            Some("steam_icon_219740"),
-            "steam_icon_219740"
-        ));
-    }
-
-    #[test]
-    fn quit_does_not_match_a_different_steam_game() {
-        assert!(!window_matches_target(
-            "dontstarve_steam",
-            Some("steam_icon_219740"),
-            "steam_icon_730"
-        ));
-    }
-
-    #[test]
-    fn quit_still_matches_regular_window_app_ids() {
-        assert!(window_matches_target("firefox", None, "firefox"));
-    }
-}
-
 impl AppState {
     pub fn set_popup_input_region(
         &self,
@@ -402,5 +374,33 @@ impl AppState {
             self.needs_redraw = true;
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_matches_target;
+
+    #[test]
+    fn quit_matches_steam_game_by_its_resolved_launch_id() {
+        assert!(window_matches_target(
+            "dontstarve_steam",
+            Some("steam_icon_219740"),
+            "steam_icon_219740"
+        ));
+    }
+
+    #[test]
+    fn quit_does_not_match_a_different_steam_game() {
+        assert!(!window_matches_target(
+            "dontstarve_steam",
+            Some("steam_icon_219740"),
+            "steam_icon_730"
+        ));
+    }
+
+    #[test]
+    fn quit_still_matches_regular_window_app_ids() {
+        assert!(window_matches_target("firefox", None, "firefox"));
     }
 }

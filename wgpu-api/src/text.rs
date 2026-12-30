@@ -7,11 +7,12 @@ use crate::color::Color;
 use crate::geometry::{Point, Size};
 
 /// Font weight (boldness).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontWeight {
     Thin = 100,
     ExtraLight = 200,
     Light = 300,
+    #[default]
     Normal = 400,
     Medium = 500,
     SemiBold = 600,
@@ -20,56 +21,35 @@ pub enum FontWeight {
     Black = 900,
 }
 
-impl Default for FontWeight {
-    fn default() -> Self {
-        Self::Normal
-    }
-}
-
 /// Font style (italic, oblique, etc.).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontStyle {
+    #[default]
     Normal,
     Italic,
     Oblique,
 }
 
-impl Default for FontStyle {
-    fn default() -> Self {
-        Self::Normal
-    }
-}
-
 /// Text alignment within a bounding box.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextAlign {
+    #[default]
     Left,
     Center,
     Right,
     Justified,
 }
 
-impl Default for TextAlign {
-    fn default() -> Self {
-        Self::Left
-    }
-}
-
 /// Text baseline for vertical positioning.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextBaseline {
+    #[default]
     Alphabetic,
     Top,
     Bottom,
     Middle,
     Ideographic,
     Hanging,
-}
-
-impl Default for TextBaseline {
-    fn default() -> Self {
-        Self::Alphabetic
-    }
 }
 
 /// Font descriptor for loading a font.

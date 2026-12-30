@@ -2,16 +2,16 @@
 //!
 //! Renders a configurable block displaying time, weekday, and date/year via wgpu GPU.
 
-use crate::state::AppState;
-use smithay_client_toolkit::{dmabuf::DmabufState, shell::WaylandSurface, shm::slot::SlotPool};
+use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::Proxy;
-use wayland_client::QueueHandle;
 
 use crate::config::DockConfig;
 use crate::types::DockInstance;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use wgpu_api::Renderer as WgpuRenderer;
+
+use super::draw::RenderResources;
 
 #[derive(Clone, Default)]
 struct CachedDateTime {
@@ -384,14 +384,17 @@ fn date_year_label(date: &str, year: &str) -> String {
 /// - `config` — dock configuration with all date_time_block_* settings
 pub fn draw_date_time_block(
     dock: &mut DockInstance,
-    qh: &QueueHandle<AppState>,
-    _pool: &mut SlotPool,
+    resources: RenderResources<'_>,
     alpha: f32,
     config: &DockConfig,
-    mut gpu_context: Option<&mut WgpuRenderer>,
-    dmabuf_state: &DmabufState,
-    dmabuf_pool: &crate::render::dmabuf_export::DmabufPool,
 ) {
+    let RenderResources {
+        qh,
+        mut gpu_context,
+        dmabuf_state,
+        dmabuf_pool,
+        ..
+    } = resources;
     // Skip rendering if the date/time block is disabled in config
     if !config.date_time_block_enabled {
         return;

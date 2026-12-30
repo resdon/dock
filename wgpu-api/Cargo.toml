@@ -20,8 +20,9 @@ wgpu = { version = "30", features = ["vulkan"] }
 wgpu-dmabuf = "0.1"
 # GPU profiling — optional, requires TIMESTAMP_QUERY wgpu feature
 wgpu-profiler = { version = "0.16", optional = true }
-# GPU text rendering — glyphon uses cosmic-text for shaping, etagere for atlas packing
-glyphon = "0.12"
+# GPU text rendering — glyphon uses cosmic-text for shaping, etagere for atlas packing.
+# Pinned to upstream PR #182 until a crates.io release updates its vulnerable lru range.
+glyphon = { git = "https://github.com/grovesNL/glyphon", rev = "030adffcda5a4c2683fa9ee3383399171d4ad0db" }
 # Keep cosmic-text for direct text layout (glyphon re-exports it)
 cosmic-text = "0.19"
 fontdb = "0.16"

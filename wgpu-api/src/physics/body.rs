@@ -282,20 +282,15 @@ impl PhysicsObject {
 }
 
 /// Type of physics body determining how it responds to forces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BodyType {
     /// Immovable body with infinite mass. Never affected by forces.
     Static,
     /// Body moved explicitly by code; pushes dynamic bodies on collision.
     Kinematic,
     /// Body affected by forces, springs, and collisions.
+    #[default]
     Dynamic,
-}
-
-impl Default for BodyType {
-    fn default() -> Self {
-        Self::Dynamic
-    }
 }
 
 /// Collision shape for a physics body.

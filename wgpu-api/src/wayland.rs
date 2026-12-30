@@ -110,9 +110,10 @@ impl From<u64> for WaylandPopupId {
 // ---------------------------------------------------------------------------
 
 /// Lifecycle state of a Wayland window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowState {
     /// Window is being created.
+    #[default]
     Creating,
     /// Window is mapped and visible.
     Mapped,
@@ -128,16 +129,11 @@ pub enum WindowState {
     Closed,
 }
 
-impl Default for WindowState {
-    fn default() -> Self {
-        Self::Creating
-    }
-}
-
 /// Window type hint for the compositor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowType {
     /// Standard application window.
+    #[default]
     Toplevel,
     /// Popup menu or tooltip.
     Popup,
@@ -151,12 +147,6 @@ pub enum WindowType {
     Notification,
     /// Dock/panel.
     Dock,
-}
-
-impl Default for WindowType {
-    fn default() -> Self {
-        Self::Toplevel
-    }
 }
 
 /// Configuration for creating a Wayland window.
@@ -372,13 +362,14 @@ impl PopupAnchor {
 }
 
 /// Gravity for popup positioning relative to the anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PopupGravity {
     /// Attach to the top-left corner.
     TopLeft,
     /// Attach to the top-right corner.
     TopRight,
     /// Attach to the bottom-left corner.
+    #[default]
     BottomLeft,
     /// Attach to the bottom-right corner.
     BottomRight,
@@ -390,12 +381,6 @@ pub enum PopupGravity {
     CenterLeft,
     /// Attach to the center-right edge.
     CenterRight,
-}
-
-impl Default for PopupGravity {
-    fn default() -> Self {
-        Self::BottomLeft
-    }
 }
 
 /// Configuration for creating a Wayland popup surface.
@@ -992,9 +977,10 @@ pub struct OutputInfo {
 }
 
 /// Output transform (rotation/flipping).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputTransform {
     /// No transformation.
+    #[default]
     Normal,
     /// 90 degrees clockwise.
     Rotate90,
@@ -1010,12 +996,6 @@ pub enum OutputTransform {
     FlippedRotate180,
     /// Flipped and rotated 270 degrees.
     FlippedRotate270,
-}
-
-impl Default for OutputTransform {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 #[cfg(test)]

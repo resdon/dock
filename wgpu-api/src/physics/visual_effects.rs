@@ -280,7 +280,7 @@ impl CollisionEffect {
 // ---------------------------------------------------------------------------
 
 /// Visual state for a dragged object.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct DragVisualState {
     /// Whether the object is being dragged.
     pub is_dragging: bool,
@@ -295,12 +295,7 @@ pub struct DragVisualState {
 impl DragVisualState {
     /// Create a new drag visual state.
     pub fn new() -> Self {
-        Self {
-            is_dragging: false,
-            shadow_elevation: 0.0,
-            scale_increase: 0.0,
-            glow_alpha: 0.0,
-        }
+        Self::default()
     }
 
     /// Activate dragging visual effects.
@@ -772,8 +767,10 @@ mod tests {
 
     #[test]
     fn test_motion_state_speed() {
-        let mut motion = MotionState::default();
-        motion.velocity = Vector2D::new(3.0, 4.0);
+        let motion = MotionState {
+            velocity: Vector2D::new(3.0, 4.0),
+            ..MotionState::default()
+        };
         assert!((motion.speed() - 5.0).abs() < f32::EPSILON);
     }
 
@@ -789,8 +786,10 @@ mod tests {
     #[test]
     fn test_squash_stretch_horizontal() {
         let effects = VisualEffects::new();
-        let mut motion = MotionState::default();
-        motion.velocity = Vector2D::new(500.0, 0.0);
+        let motion = MotionState {
+            velocity: Vector2D::new(500.0, 0.0),
+            ..MotionState::default()
+        };
         let transform = effects.compute_squash_stretch(&motion);
         assert!(transform.scale.width > 1.0);
         assert!(transform.scale.height < 1.0);
@@ -801,8 +800,10 @@ mod tests {
     #[test]
     fn test_squash_stretch_vertical() {
         let effects = VisualEffects::new();
-        let mut motion = MotionState::default();
-        motion.velocity = Vector2D::new(0.0, 500.0);
+        let motion = MotionState {
+            velocity: Vector2D::new(0.0, 500.0),
+            ..MotionState::default()
+        };
         let transform = effects.compute_squash_stretch(&motion);
         assert!(transform.scale.width < 1.0);
         assert!(transform.scale.height > 1.0);
@@ -842,8 +843,10 @@ mod tests {
     #[test]
     fn test_elastic_deformation() {
         let effects = VisualEffects::new();
-        let mut motion = MotionState::default();
-        motion.deformation = 0.5;
+        let motion = MotionState {
+            deformation: 0.5,
+            ..MotionState::default()
+        };
         let transform = effects.compute_elastic_deformation(&motion);
         assert!(transform.scale.width > 1.0);
         assert!(transform.scale.height < 1.0);
@@ -852,8 +855,10 @@ mod tests {
     #[test]
     fn test_rotation() {
         let effects = VisualEffects::new();
-        let mut motion = MotionState::default();
-        motion.angular_velocity = 1.0;
+        let motion = MotionState {
+            angular_velocity: 1.0,
+            ..MotionState::default()
+        };
         let transform = effects.compute_rotation(&motion);
         assert!((transform.rotation - 1.0).abs() < f32::EPSILON);
     }
@@ -874,10 +879,12 @@ mod tests {
     fn test_combined_transform() {
         let mut effects = VisualEffects::new();
         let body = BodyId::new(1);
-        let mut motion = MotionState::default();
-        motion.velocity = Vector2D::new(200.0, 0.0);
-        motion.deformation = 0.3;
-        motion.angular_velocity = 0.5;
+        let motion = MotionState {
+            velocity: Vector2D::new(200.0, 0.0),
+            deformation: 0.3,
+            angular_velocity: 0.5,
+            ..MotionState::default()
+        };
         effects.register_collision(body, 0.5, Vector2D::new(1.0, 0.0));
         let transform = effects.compute_combined_transform(body, &motion, 0.0);
         assert!(transform.scale.width != 1.0 || transform.scale.height != 1.0);
@@ -921,9 +928,11 @@ mod tests {
 
     #[test]
     fn test_motion_rest_threshold_uses_magnitude() {
-        let mut motion = MotionState::default();
-        motion.velocity = Vector2D::new(0.08, 0.0);
-        motion.angular_velocity = 0.08;
+        let motion = MotionState {
+            velocity: Vector2D::new(0.08, 0.0),
+            angular_velocity: 0.08,
+            ..MotionState::default()
+        };
         assert!(motion.is_at_rest(0.1));
     }
 
@@ -949,8 +958,10 @@ mod tests {
     #[test]
     fn test_acceleration_squash() {
         let effects = VisualEffects::new();
-        let mut motion = MotionState::default();
-        motion.acceleration = Vector2D::new(1000.0, 0.0);
+        let motion = MotionState {
+            acceleration: Vector2D::new(1000.0, 0.0),
+            ..MotionState::default()
+        };
         let transform = effects.compute_acceleration_squash(&motion);
         assert!(transform.scale.width > 1.0);
         assert!(transform.scale.height < 1.0);
@@ -961,8 +972,10 @@ mod tests {
         let mut effects = VisualEffects::new();
         let body = BodyId::new(1);
         effects.register_collision(body, 0.5, Vector2D::new(1.0, 0.0));
-        let mut motion = MotionState::default();
-        motion.acceleration = Vector2D::new(500.0, 0.0);
+        let motion = MotionState {
+            acceleration: Vector2D::new(500.0, 0.0),
+            ..MotionState::default()
+        };
         let glow = effects.compute_glow_alpha(body, &motion);
         assert!(glow > 0.0);
         assert!(glow <= effects.config.max_glow_alpha);

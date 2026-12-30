@@ -179,9 +179,10 @@ impl QuadInstance {
 /// Render pipeline type identifier.
 ///
 /// The pipelines cover solid and SDF shapes, textured quads, text, and compositing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PipelineType {
     /// Solid 2D pipeline for rectangles, backgrounds, and basic shapes.
+    #[default]
     Solid2D,
     /// Analytic signed-distance pipeline for antialiased rounded shapes.
     Sdf2D,
@@ -191,12 +192,6 @@ pub enum PipelineType {
     Text,
     /// Composite pipeline for opacity, transitions, and blending.
     Composite,
-}
-
-impl Default for PipelineType {
-    fn default() -> Self {
-        Self::Solid2D
-    }
 }
 
 impl fmt::Display for PipelineType {
@@ -212,11 +207,12 @@ impl fmt::Display for PipelineType {
 }
 
 /// Blend mode for render pipelines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BlendMode {
     /// No blending (replace).
     Opaque,
     /// Alpha blending (source * alpha + dest * (1 - alpha)).
+    #[default]
     Alpha,
     /// Additive blending.
     Additive,
@@ -224,12 +220,6 @@ pub enum BlendMode {
     Multiply,
     /// Screen blending.
     Screen,
-}
-
-impl Default for BlendMode {
-    fn default() -> Self {
-        Self::Alpha
-    }
 }
 
 /// Key for pipeline cache lookup.
@@ -649,9 +639,9 @@ impl PipelineCache {
 
     /// Get or create a pipeline for the given key.
     pub fn get_or_create(&mut self, key: PipelineKey) -> &CachedPipeline {
-        if !self.pipelines.contains_key(&key) {
-            self.pipelines.insert(key, CachedPipeline::new(key));
-        }
+        self.pipelines
+            .entry(key)
+            .or_insert_with(|| CachedPipeline::new(key));
         self.pipelines.get(&key).unwrap()
     }
 
@@ -935,8 +925,8 @@ impl GlyphCache {
     pub fn insert(&mut self, glyph: CachedGlyph) {
         let key = glyph.key;
         // If already cached, update in place
-        if self.glyphs.contains_key(&key) {
-            self.glyphs.insert(key, glyph);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.glyphs.entry(key) {
+            e.insert(glyph);
             return;
         }
         // Evict oldest if at capacity
@@ -1117,8 +1107,8 @@ impl SurfacePresentationConfig {
     /// Compute the physical framebuffer size.
     pub fn physical_size(&self) -> Size {
         Size::new(
-            (self.viewport.width * self.scale_factor).round() as f32,
-            (self.viewport.height * self.scale_factor).round() as f32,
+            (self.viewport.width * self.scale_factor).round(),
+            (self.viewport.height * self.scale_factor).round(),
         )
     }
 }
@@ -1620,7 +1610,7 @@ mod tests {
     fn test_gpu_resources() {
         let mut resources = GpuResources::new();
         resources.precreate_pipelines();
-        assert!(resources.pipelines.len() > 0);
+        assert!(!resources.pipelines.is_empty());
 
         resources.begin_frame();
         resources.end_frame();
@@ -1743,7 +1733,7 @@ mod tests {
     fn test_pipeline_cache_clear() {
         let mut cache = PipelineCache::new();
         cache.precreate_all();
-        assert!(cache.len() > 0);
+        assert!(!cache.is_empty());
 
         cache.clear();
         assert!(cache.is_empty());

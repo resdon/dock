@@ -450,19 +450,19 @@ impl AppState {
                 // bottom reveal region; Wayland preserves the old region.
                 // Clone qh only when actually needed (width changed and dock is hidden).
                 let qh = self.qh.clone();
-                dock.update_input_region(
+                dock.update_input_region(crate::types::DockInputRegionUpdate {
                     compositor_state,
-                    true,
-                    0,
-                    if crate::app::dock_layout::is_vertical(&self.config.anchor) {
+                    is_hidden: true,
+                    container_start_x: 0,
+                    container_width: if crate::app::dock_layout::is_vertical(&self.config.anchor) {
                         desired_surface_height as i32
                     } else {
                         desired_surface_width as i32
                     },
-                    self.dock_manually_hidden,
-                    &self.config.anchor,
-                    &qh,
-                );
+                    manually_hidden: self.dock_manually_hidden,
+                    anchor: &self.config.anchor,
+                    qh: &qh,
+                });
             } else {
                 dock.surface.wl_surface().commit();
             }
@@ -714,15 +714,15 @@ impl AppState {
                     dock.width as i32
                 }
             };
-            dock.update_input_region(
-                &self.compositor_state,
+            dock.update_input_region(crate::types::DockInputRegionUpdate {
+                compositor_state: &self.compositor_state,
                 is_hidden,
                 container_start_x,
-                effective_width,
+                container_width: effective_width,
                 manually_hidden,
                 anchor,
                 qh,
-            );
+            });
         }
     }
 }

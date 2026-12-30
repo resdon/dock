@@ -11,7 +11,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -297,14 +297,9 @@ impl LaunchManager {
 
     fn poll_at(&mut self, now: Instant) -> bool {
         let mut changed = self.dispatch_expired_tokens(now);
-        loop {
-            match self.event_rx.try_recv() {
-                Ok(event) => {
-                    self.apply_worker_event(event, now);
-                    changed = true;
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(event) = self.event_rx.try_recv() {
+            self.apply_worker_event(event, now);
+            changed = true;
         }
         changed |= self.expire_observations(now);
         self.prune_completed(now);
@@ -440,7 +435,7 @@ impl LaunchManager {
         let expired: Vec<_> = self
             .awaiting_tokens
             .iter()
-            .filter_map(|(id, pending)| (pending.deadline <= now).then(|| id.clone()))
+            .filter_map(|(id, pending)| (pending.deadline <= now).then_some(id.clone()))
             .collect();
         for launch_id in &expired {
             if let Some(pending) = self.awaiting_tokens.remove(launch_id) {
@@ -581,7 +576,7 @@ impl LaunchManager {
                 }
             }
             if transitioned {
-                if let Some(pending) = self.pending.get(&launch_id) {
+                if let Some(pending) = self.pending.get(launch_id) {
                     tracing::warn!(
                         %launch_id,
                         pin_id = %pending.pin_id,
@@ -709,9 +704,7 @@ fn match_window(
         return Some(ResolutionConfidence::Exact);
     }
 
-    let Some(executable) = window.executable.as_deref() else {
-        return None;
-    };
+    let executable = window.executable.as_deref()?;
     let executable = executable_name(executable);
     let expected_executables = expected_executables(&pending.target, &pending.match_hints);
     if !expected_executables

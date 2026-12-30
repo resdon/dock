@@ -154,7 +154,7 @@ mod tests {
         valid.write_all(&ICON_CACHE_VERSION.to_ne_bytes()).unwrap();
         valid.write_all(&(2u32).to_ne_bytes()).unwrap();
         valid.write_all(&(2u32).to_ne_bytes()).unwrap();
-        valid.write_all(&vec![0u8; 16]).unwrap();
+        valid.write_all(&[0u8; 16]).unwrap();
 
         refresh_cache_on_launch_in_dir(&root);
 

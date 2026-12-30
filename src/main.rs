@@ -759,15 +759,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if pfds[3].revents & libc::POLLIN != 0 {
-                if state
+            if pfds[3].revents & libc::POLLIN != 0
+                && state
                     .browser_tabs_bridge
                     .as_mut()
                     .is_some_and(|bridge| bridge.drain_updates())
-                {
-                    state.needs_redraw = true;
-                    frame_scheduler.mark_content_changed();
-                }
+            {
+                state.needs_redraw = true;
+                frame_scheduler.mark_content_changed();
             }
             if pfds[4].revents & libc::POLLIN != 0 {
                 state.launch_manager.drain_wakeup();

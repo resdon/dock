@@ -298,9 +298,11 @@ fn run_resource_monitor() {
         let pss_bytes = query_pss_bytes();
         let gpu = query_gpu_process_metrics(pid.as_u32());
         let fps = get_fps();
-        let fps_field = (fps > 0.0)
-            .then(|| format!(" fps={fps:.1}"))
-            .unwrap_or_default();
+        let fps_field = if fps > 0.0 {
+            format!(" fps={fps:.1}")
+        } else {
+            Default::default()
+        };
         let gpu_util = gpu
             .gpu_util_percent
             .map(|percent| format!("{percent:.1}%"))

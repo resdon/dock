@@ -187,14 +187,13 @@ pub fn draw(
     let width = logical_width * buffer_scale;
     let height = logical_height * buffer_scale;
     let stride = width.saturating_mul(4);
-    let Ok((buffer, mut canvas)) = pool.create_buffer(width, height, stride, Format::Argb8888)
-    else {
+    let Ok((buffer, canvas)) = pool.create_buffer(width, height, stride, Format::Argb8888) else {
         tracing::error!("Failed to allocate shared memory for dock handle");
         return;
     };
 
     render_handle_pixels(
-        &mut canvas,
+        canvas,
         width as usize,
         height as usize,
         buffer_scale,

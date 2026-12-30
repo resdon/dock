@@ -150,8 +150,8 @@ pub use render::{DrawCommand, FrameState, RenderError, RenderPassInfo, RenderTar
 
 // Glyph atlas and caching types
 pub use glyph::{
-    AtlasStats, GlyphAtlas, GlyphCache, GlyphCacheKey, GlyphCluster, GlyphInfo, GlyphRun,
-    RasterizationMode, ShapedLine, TextureRegion,
+    AtlasStats, GlyphAtlas, GlyphCache, GlyphCacheKey, GlyphCluster, GlyphInfo, GlyphMetrics,
+    GlyphRun, RasterizationMode, ShapedLine, TextureRegion,
 };
 
 // Text shaping pipeline types

@@ -1383,12 +1383,8 @@ impl DockConfig {
     fn validate_alpha(value: f32, _field: &str, default: f32) -> f32 {
         if value.is_nan() || value.is_infinite() {
             default
-        } else if value < 0.0 {
-            0.0
-        } else if value > 1.0 {
-            1.0
         } else {
-            value
+            value.clamp(0.0, 1.0)
         }
     }
 
@@ -2153,16 +2149,15 @@ impl DockConfig {
             .date_time_block_bg_color
             .eq_ignore_ascii_case("#000000")
             && self.date_time_block_bg_alpha == 0.0;
-        if legacy_transparent_black_background {
-            if self
+        if legacy_transparent_black_background
+            && (self
                 .date_time_block_text_color
                 .eq_ignore_ascii_case("#007AFF")
                 || self
                     .date_time_block_text_color
-                    .eq_ignore_ascii_case("#000000")
-            {
-                self.date_time_block_text_color = default_date_time_block_text_color();
-            }
+                    .eq_ignore_ascii_case("#000000"))
+        {
+            self.date_time_block_text_color = default_date_time_block_text_color();
         }
         if self
             .date_time_block_bg_color

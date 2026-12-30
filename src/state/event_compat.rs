@@ -550,6 +550,7 @@ impl AppState {
                 window_id,
                 link,
             } => {
+                let link = *link;
                 if let Some(window) = self.system_registry.window_record_mut(window_id.0.clone()) {
                     window.media = Some(link.clone());
                 }

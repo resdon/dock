@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -296,15 +296,17 @@ impl VolumeWidget {
             self.scroll_offset,
             &self.config,
         );
-        let mut theme = GuiTheme::default();
-        theme.window = wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0);
-        theme.surface = wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0);
-        theme.muted_text = wgpu_api::Color::rgba(0.66, 0.70, 0.77, 1.0);
-        theme.accent = widget_style::green();
-        theme.button = gui_color(&self.config.button_color);
-        theme.highlight = gui_color(&self.config.button_hover_color);
-        theme.text = wgpu_api::Color::rgba(0.94, 0.95, 0.98, 1.0);
-        theme.border = wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0);
+        let theme = GuiTheme {
+            window: wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0),
+            surface: wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0),
+            muted_text: wgpu_api::Color::rgba(0.66, 0.70, 0.77, 1.0),
+            accent: widget_style::green(),
+            button: gui_color(&self.config.button_color),
+            highlight: gui_color(&self.config.button_hover_color),
+            text: wgpu_api::Color::rgba(0.94, 0.95, 0.98, 1.0),
+            border: wgpu_api::Color::rgba(0.0, 0.0, 0.0, 0.0),
+            ..GuiTheme::default()
+        };
         let visual = GuiVisualState {
             hovered: self
                 .hovered_control
@@ -437,11 +439,8 @@ fn drain_volume_updates(
     widget: &mut VolumeWidget,
 ) {
     let mut latest = None;
-    loop {
-        match receiver.try_recv() {
-            Ok(update) => latest = Some(update),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-        }
+    while let Ok(update) = receiver.try_recv() {
+        latest = Some(update);
     }
     if let Some(update) = latest {
         widget.apply_snapshot(update);
@@ -1253,7 +1252,7 @@ impl PointerHandler for VolumeWidget {
                 PointerEventKind::Motion { .. } if self.scrollbar_drag_offset.is_some() => {
                     self.update_scrollbar_drag(event.position.1);
                 }
-                PointerEventKind::Motion { .. } => {
+                PointerEventKind::Motion { .. }
                     if self
                         .pressed_volume
                         .as_ref()
@@ -1261,10 +1260,9 @@ impl PointerHandler for VolumeWidget {
                             let dx = event.position.0 - press_position.0;
                             let dy = event.position.1 - press_position.1;
                             dx * dx + dy * dy > CLICK_DRAG_THRESHOLD_SQUARED
-                        })
-                    {
-                        self.pressed_volume = None;
-                    }
+                        }) =>
+                {
+                    self.pressed_volume = None;
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     let delta = if vertical.discrete != 0 {
@@ -1532,8 +1530,7 @@ mod tests {
         let pixels = volume_icon_pixels(VolumeKind::Disk).unwrap();
         assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
-        let center =
-            ((ICON_SIZE as usize / 2 * ICON_SIZE as usize + ICON_SIZE as usize / 2) * 4) as usize;
+        let center = (ICON_SIZE as usize / 2 * ICON_SIZE as usize + ICON_SIZE as usize / 2) * 4;
         assert_ne!(&pixels[center..center + 4], &[0, 0, 0, 0]);
         assert_eq!(
             volume_icon_svg(VolumeKind::Disk),
@@ -1648,8 +1645,8 @@ mod tests {
         let pixels = rounded_panel_pixels();
         assert_eq!(pixels.len(), (PANEL_WIDTH * PANEL_HEIGHT * 4) as usize);
         assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
-        let center = ((PANEL_HEIGHT as usize / 2 * PANEL_WIDTH as usize + PANEL_WIDTH as usize / 2)
-            * 4) as usize;
+        let center =
+            (PANEL_HEIGHT as usize / 2 * PANEL_WIDTH as usize + PANEL_WIDTH as usize / 2) * 4;
         assert_eq!(&pixels[center..center + 4], &[14, 17, 22, 247]);
     }
 

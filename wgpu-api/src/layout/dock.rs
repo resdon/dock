@@ -7,37 +7,27 @@ use crate::geometry::{Point, Rect, Size};
 use crate::physics::{BodyGroup, BodyId, CollisionShape, GroupConfig, GroupId, PhysicsBody};
 
 /// Layout direction for dock icons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockLayoutDirection {
     /// Icons arranged horizontally.
+    #[default]
     Horizontal,
     /// Icons arranged vertically.
     Vertical,
 }
 
-impl Default for DockLayoutDirection {
-    fn default() -> Self {
-        Self::Horizontal
-    }
-}
-
 /// Alignment within the dock container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockAlignment {
     /// Align to the start (left/top).
     Start,
     /// Center within the container.
+    #[default]
     Center,
     /// Align to the end (right/bottom).
     End,
     /// Space evenly across the container.
     SpaceEvenly,
-}
-
-impl Default for DockAlignment {
-    fn default() -> Self {
-        Self::Center
-    }
 }
 
 /// Configuration for dock layout.

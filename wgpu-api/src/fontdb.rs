@@ -49,23 +49,18 @@ impl Default for FontProperties {
 }
 
 /// Font stretch (width variation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontStretch {
     UltraCondensed,
     ExtraCondensed,
     Condensed,
     SemiCondensed,
+    #[default]
     Normal,
     SemiExpanded,
     Expanded,
     ExtraExpanded,
     UltraExpanded,
-}
-
-impl Default for FontStretch {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -253,10 +248,7 @@ impl FontDatabase {
         self.entries.push(entry);
 
         // Update family mapping
-        self.families
-            .entry(family)
-            .or_insert_with(Vec::new)
-            .push(id);
+        self.families.entry(family).or_default().push(id);
 
         Ok(id)
     }

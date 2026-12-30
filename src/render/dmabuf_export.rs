@@ -118,6 +118,9 @@ struct DimensionEntry {
     last_access: u64,
 }
 
+/// A texture with its export descriptor and optional pooled slot identity.
+pub type AcquiredDmabufTexture = (wgpu::Texture, DmabufExportInfo, Option<((u32, u32), usize)>);
+
 impl DmabufPool {
     /// Create a new DMABUF pool with a 32 MB global memory budget.
     pub fn new() -> Self {
@@ -289,10 +292,7 @@ impl DmabufPool {
         dmabuf_state: &DmabufState,
         width: u32,
         height: u32,
-    ) -> Result<
-        (wgpu::Texture, DmabufExportInfo, Option<((u32, u32), usize)>),
-        Box<dyn std::error::Error>,
-    > {
+    ) -> Result<AcquiredDmabufTexture, Box<dyn std::error::Error>> {
         let key = (width, height);
         let slot_memory = (width as u64) * (height as u64) * 4;
 
@@ -406,6 +406,12 @@ impl DmabufPool {
         let fallback_bytes = self.fallback_memory_bytes.get();
         let fallback_count = self.fallback_count.get();
         (pooled_bytes, pooled_slots, fallback_bytes, fallback_count)
+    }
+}
+
+impl Default for DmabufPool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
