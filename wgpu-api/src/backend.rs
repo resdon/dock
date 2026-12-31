@@ -1481,9 +1481,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_gpu_backend_creation() {
-        let backend = GpuBackend::new(RendererBackend::Vulkan, PowerPreference::HighPerformance)
-            .await
-            .unwrap();
+        let backend = match GpuBackend::new(
+            RendererBackend::Vulkan,
+            PowerPreference::HighPerformance,
+        )
+        .await
+        {
+            Ok(backend) => backend,
+            Err(error) if error.starts_with("No GPU adapter found:") => {
+                eprintln!("Skipping GPU backend creation assertions: {error}");
+                return;
+            }
+            Err(error) => panic!("GPU backend creation failed: {error}"),
+        };
         assert!(backend.is_initialized());
         assert_eq!(backend.texture_count(), 0);
     }
