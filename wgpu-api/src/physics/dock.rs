@@ -393,10 +393,7 @@ impl Dock {
     /// When dragging, this identifies the nearest insertion position and
     /// updates the logical ordering accordingly.
     pub fn reorder_by_pointer(&mut self, pointer: Point) -> Option<usize> {
-        let drag = match &self.drag {
-            Some(d) => d,
-            None => return None,
-        };
+        let drag = self.drag.as_ref()?;
 
         let dragged_body = drag.body_id;
         let dragged_slot = self
@@ -557,10 +554,7 @@ impl Dock {
 
     /// Continue dragging with custom timestep.
     pub fn continue_drag_dt(&mut self, pointer: Point, dt: f32) -> Option<usize> {
-        let drag = match &mut self.drag {
-            Some(d) => d,
-            None => return None,
-        };
+        let drag = self.drag.as_mut()?;
 
         drag.update(
             pointer,

@@ -402,18 +402,13 @@ impl VisualEffects {
         let abs_dir_x = dir_x.abs();
         let abs_dir_y = dir_y.abs();
 
-        let scale_x;
-        let scale_y;
-
-        if abs_dir_x > abs_dir_y {
+        let (scale_x, scale_y) = if abs_dir_x > abs_dir_y {
             // Primarily horizontal
-            scale_x = stretch;
-            scale_y = squash;
+            (stretch, squash)
         } else {
             // Primarily vertical
-            scale_x = squash;
-            scale_y = stretch;
-        }
+            (squash, stretch)
+        };
 
         VisualTransform {
             translation: Point::ORIGIN,
@@ -471,18 +466,19 @@ impl VisualEffects {
         let abs_dir_x = dir.x.abs();
         let abs_dir_y = dir.y.abs();
 
-        let scale_x;
-        let scale_y;
-
-        if abs_dir_x > abs_dir_y {
+        let (scale_x, scale_y) = if abs_dir_x > abs_dir_y {
             // Horizontal collision: squash X, stretch Y
-            scale_x = 1.0 - squash_amount;
-            scale_y = 1.0 + squash_amount * self.config.elastic_overshoot;
+            (
+                1.0 - squash_amount,
+                1.0 + squash_amount * self.config.elastic_overshoot,
+            )
         } else {
             // Vertical collision: squash Y, stretch X
-            scale_x = 1.0 + squash_amount * self.config.elastic_overshoot;
-            scale_y = 1.0 - squash_amount;
-        }
+            (
+                1.0 + squash_amount * self.config.elastic_overshoot,
+                1.0 - squash_amount,
+            )
+        };
 
         VisualTransform {
             translation: Point::ORIGIN,

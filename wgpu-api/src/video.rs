@@ -315,7 +315,7 @@ impl VideoFrame {
                     return None;
                 }
                 let mut out = Vec::with_capacity(rgba_size);
-                for chunk in self.data[..rgba_size].chunks_exact(4) {
+                for chunk in self.data[..rgba_size].as_chunks::<4>().0 {
                     // BGRA → RGBA: swap R and B
                     out.push(chunk[2]); // R
                     out.push(chunk[1]); // G
@@ -329,7 +329,7 @@ impl VideoFrame {
                     return None;
                 }
                 let mut out = Vec::with_capacity(rgba_size);
-                for chunk in self.data[..rgba_size].chunks_exact(4) {
+                for chunk in self.data[..rgba_size].as_chunks::<4>().0 {
                     // BGRx → RGBA: swap R and B, set alpha to 255
                     out.push(chunk[2]); // R
                     out.push(chunk[1]); // G
@@ -344,7 +344,7 @@ impl VideoFrame {
                     return None;
                 }
                 let mut out = Vec::with_capacity(rgba_size);
-                for chunk in self.data[..rgb_size].chunks_exact(3) {
+                for chunk in self.data[..rgb_size].as_chunks::<3>().0 {
                     out.push(chunk[0]); // R
                     out.push(chunk[1]); // G
                     out.push(chunk[2]); // B
@@ -1056,7 +1056,7 @@ impl VideoManager {
 
     /// Check for stale streams and mark them as disconnected.
     pub fn check_stale_streams(&mut self) {
-        for (_, stream) in self.streams.iter_mut() {
+        for stream in self.streams.values_mut() {
             if stream.state.is_usable() && stream.is_stale(self.stale_timeout) {
                 stream.suspend();
             }
@@ -1294,7 +1294,7 @@ pub fn convert_bgfx_to_rgba(data: &[u8]) -> Vec<u8> {
     }
 
     let mut out = Vec::with_capacity(len);
-    for chunk in data.chunks_exact(4) {
+    for chunk in data.as_chunks::<4>().0 {
         out.push(chunk[2]); // R
         out.push(chunk[1]); // G
         out.push(chunk[0]); // B
@@ -1311,7 +1311,7 @@ pub fn convert_bgra_to_rgba(data: &[u8]) -> Vec<u8> {
     }
 
     let mut out = Vec::with_capacity(len);
-    for chunk in data.chunks_exact(4) {
+    for chunk in data.as_chunks::<4>().0 {
         out.push(chunk[2]); // R
         out.push(chunk[1]); // G
         out.push(chunk[0]); // B
@@ -1328,7 +1328,7 @@ pub fn convert_rgb_to_rgba(data: &[u8]) -> Vec<u8> {
     }
 
     let mut out = Vec::with_capacity(len / 3 * 4);
-    for chunk in data.chunks_exact(3) {
+    for chunk in data.as_chunks::<3>().0 {
         out.push(chunk[0]); // R
         out.push(chunk[1]); // G
         out.push(chunk[2]); // B

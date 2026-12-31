@@ -19,7 +19,9 @@ use crate::transform::Transform;
 
 fn rgba_to_bgra(pixels: &[u8]) -> Vec<u8> {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|rgba| [rgba[2], rgba[1], rgba[0], rgba[3]])
         .collect()
 }
@@ -1891,7 +1893,7 @@ impl Renderer {
                 // RGB → BGRA: reorder channels and add alpha.
                 let size = (frame.width * frame.height * 4) as usize;
                 let mut out = Vec::with_capacity(size);
-                for chunk in frame.data.chunks_exact(3) {
+                for chunk in frame.data.as_chunks::<3>().0 {
                     out.push(chunk[2]); // B
                     out.push(chunk[1]); // G
                     out.push(chunk[0]); // R

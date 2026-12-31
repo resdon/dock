@@ -55,7 +55,7 @@ impl ArrangementManager {
     /// Animate bodies toward their rest positions.
     pub fn animate_to_rest(&self, bodies: &mut HashMap<BodyId, PhysicsBody>, dt: f32) {
         let speed = self.animation_speed * dt;
-        for (_, body) in bodies.iter_mut() {
+        for body in bodies.values_mut() {
             if let Some(rest) = body.rest_position {
                 let dx = rest.x - body.position.x;
                 let dy = rest.y - body.position.y;
@@ -95,7 +95,7 @@ impl ArrangementManager {
 
         // Shift bodies after the removed index
         let mut shift = 0;
-        for (_, body) in bodies.iter_mut() {
+        for body in bodies.values_mut() {
             let body_num = body.id.as_u64() as usize;
             if body_num > removed_index + 1 {
                 let new_idx = body_num - 2 - shift;
@@ -110,7 +110,7 @@ impl ArrangementManager {
 
     /// Check if all bodies are at their rest positions.
     pub fn is_arranged(&self, bodies: &HashMap<BodyId, PhysicsBody>, threshold: f32) -> bool {
-        for (_, body) in bodies.iter() {
+        for body in bodies.values() {
             if let Some(rest) = body.rest_position {
                 let dx = body.position.x - rest.x;
                 let dy = body.position.y - rest.y;
@@ -125,7 +125,7 @@ impl ArrangementManager {
 
     /// Snap all bodies to their rest positions.
     pub fn snap_to_rest(&self, bodies: &mut HashMap<BodyId, PhysicsBody>) {
-        for (_, body) in bodies.iter_mut() {
+        for body in bodies.values_mut() {
             if let Some(rest) = body.rest_position {
                 body.position = rest;
                 body.velocity = crate::geometry::Vector2D::ZERO;
