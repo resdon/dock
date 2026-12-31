@@ -249,7 +249,7 @@ pub mod terminal_graphics {
 
         #[test]
         fn svg_text_is_rasterized_with_the_shared_system_font_resolver() {
-            let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32"><text x="1" y="25" font-family="sans-serif" font-size="24">Dock Ω</text></svg>"#;
+            let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32"><text x="1" y="25" font-family="DejaVu Sans" font-size="24">Dock Ω</text></svg>"#;
             let tree = crate::parse_svg(svg.as_bytes(), &resvg::usvg::Options::default())
                 .expect("SVG text should parse with system fonts");
             let mut pixmap = resvg::tiny_skia::Pixmap::new(96, 32).unwrap();

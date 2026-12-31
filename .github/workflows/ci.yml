@@ -47,10 +47,13 @@ jobs:
             libpipewire-0.3-dev \
             libglib2.0-dev \
             libfontconfig1-dev \
+            fontconfig \
             fonts-dejavu-core \
             libegl1-mesa-dev \
             libgles2-mesa-dev \
             libvulkan-dev
+          sudo fc-cache --force
+          fc-list | grep 'DejaVu Sans' >/dev/null
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
