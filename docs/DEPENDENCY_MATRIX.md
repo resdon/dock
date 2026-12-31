@@ -1,6 +1,11 @@
 # Dependency Matrix and Verification
 
-This document provides automated commands for verifying all library versions, detecting compatibility issues, and checking the health of the dependency tree.
+This document provides verification commands for dependency compatibility and
+health. The root workspace and standalone `wgpu-api` are separate Cargo graphs
+with independent lockfiles; `Cargo.toml` files remain the source of truth for
+direct dependencies. `scripts/dependency_report.py` reports active Linux
+multi-version families against a reviewed baseline rather than requiring zero
+duplicates.
 
 ## Quick Verification Commands
 
@@ -10,15 +15,15 @@ Run these commands regularly to verify the dependency state:
 # 1. Show all installed dependency versions
 cargo tree
 
-# 2. Detect duplicate dependency versions (critical for wgpu, nalgebra, etc.)
-cargo tree -d
+# 2. Report both graphs and check their reviewed multi-version baselines
+python3 scripts/dependency_report.py
 
 # 3. Check outdated dependencies
 cargo install cargo-outdated
 cargo outdated
 
 # 4. Check dependency security advisories
-cargo install cargo-audit
+cargo install cargo-audit --version 0.23.0 --locked
 cargo audit
 
 # 5. Check unused dependencies
@@ -26,13 +31,13 @@ cargo install cargo-machete
 cargo machete
 
 # 6. Check compilation across all targets
-cargo check --workspace --all-targets
+cargo check --workspace --all-targets --all-features --locked
 
 # 7. Check formatting
 cargo fmt --all -- --check
 
-# 8. Check for implementation issues
-cargo clippy --workspace --all-targets
+# 8. Check for implementation issues without allowing warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 ## Priority Dependency Checks
@@ -58,17 +63,7 @@ cargo tree -i usvg
 cargo tree -i resvg
 ```
 
-**Expected**: resvg 0.47.x depends on usvg 0.48.1. These are tightly coupled — never upgrade one without checking the other.
-
-### Physics Math Stack (rapier2d ↔ nalgebra)
-
-```bash
-# Verify Rapier2D and nalgebra compatibility
-cargo tree -i nalgebra
-cargo tree -i rapier2d
-```
-
-**Expected**: rapier2d 0.36.1 depends on nalgebra 0.35.x. glam 0.29 is independent (used by wgpu-api for non-Rapier math).
+**Expected**: resvg 0.51.x depends on usvg 0.51.x. These are tightly coupled — never upgrade one without checking the other.
 
 ### Wayland Ecosystem Consistency
 
@@ -132,31 +127,28 @@ cargo tree -i zbus
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| rapier2d | 0.36.1 | Depends on nalgebra 0.35 |
-| nalgebra | 0.35 | Linear algebra for Rapier |
-| glam | 0.29 | Math library (independent of Rapier) |
+| glam | 0.29 | Math library used by wgpu-api |
 | bytemuck | 1.x | Zero-cost byte casting |
 
 ### Image & SVG
 
-| Library | Version | Notes |
-|---------|---------|-------|
-| image | 0.25.10 | Raster images |
-| resvg | 0.47.x | SVG rendering (coupled with usvg) |
-| usvg | 0.48.1 | SVG parsing (coupled with resvg) |
-| tiny-skia | 0.12.x | 2D canvas |
-| cairo-rs | 0.19.x | Cairo bindings |
-| fast_image_resize | 5.x | SIMD resize |
-| gif | 0.14.x | Animated image decoding (aligned with image) |
+| Library | Version | Ownership / Notes |
+|---------|---------|-------------------|
+| image | 0.25.10 | Direct root dependency; AVIF disabled |
+| resvg | 0.51.x | Direct root dependency |
+| usvg | 0.51.x | Transitive via resvg; upgrade together |
+| tiny-skia | 0.12.x | Transitive SVG raster canvas |
+| base64 | 0.23.x | Direct root dependency; one version shared with usvg |
+| gif | 0.14.x | Direct in wgpu-api |
 
 ### Text & Fonts
 
-| Library | Version | Notes |
-|---------|---------|-------|
-| cosmic-text | 0.19.x | Text shaping |
-| fontdb | 0.23.x | Font discovery (aligned with cosmic-text) |
-| swash | 0.2.x | Glyph outlines (transitive through cosmic-text) |
-| fontdue | 0.9.x | Glyph rasterization |
+| Library | Version | Ownership / Notes |
+|---------|---------|-------------------|
+| glyphon | 0.12.0 pinned Git revision | Direct in wgpu-api; lru update |
+| cosmic-text | 0.19.x | Direct in wgpu-api; text shaping |
+| fontdb | 0.23.x / 0.24.x | Direct wgpu-api / transitive usvg |
+| swash | 0.2.x | Transitive through cosmic-text |
 
 ### Async & Concurrency
 
@@ -165,8 +157,6 @@ cargo tree -i zbus
 | tokio | 1.54 | Async runtime |
 | futures-util | 0.3 | Future combinators |
 | parking_lot | 0.12 | Timeout mutex |
-| dashmap | 6.1 | Concurrent hash map |
-| crossbeam | 0.8 | Lock-free structures |
 | once_cell | 1.21 | Lazy static (unified) |
 
 ### D-Bus & System
@@ -181,9 +171,9 @@ cargo tree -i zbus
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| serde | 1.0.229 | Serialization |
+| serde | 1.0.230 | Serialization |
 | serde_json | 1.0.x | JSON |
-| lru | 0.12 | LRU cache |
+| lru | 0.18.2 | Transitive through pinned glyphon |
 | memmap2 | 0.9 | Memory-mapped files |
 | walkdir | 2.5.x | Directory traversal |
 | dirs | 6.x | Platform directories |
@@ -195,11 +185,24 @@ These dependencies must be upgraded together:
 | Pair | Relationship |
 |------|-------------|
 | **resvg ↔ usvg** | resvg depends on specific usvg version |
-| **rapier2d ↔ nalgebra** | rapier2d 0.36 depends on nalgebra 0.35 |
 | **pipewire ↔ pipewire-sys ↔ libspa-sys** | Same major.minor version |
-| **zbus ↔ zvariant** | zvariant merged into zbus 6.0 |
 | **wgpu-api ↔ wgpu** | wgpu-api depends on wgpu 30 |
 | **wgpu-dmabuf ↔ wgpu** | wgpu-dmabuf 0.1 depends on wgpu 30 |
+| **glyphon ↔ cosmic-text ↔ wgpu** | Pinned glyphon revision expects cosmic-text 0.19 and wgpu 30 |
+
+## Accepted Security Advisories and Pins
+
+- `ttf-parser 0.25.1` (`RUSTSEC-2026-0192`) remains active through `fontdb
+  0.23` in the `cosmic-text`/`wgpu-api` text graph; no fixed release is listed.
+- `paste 1.0.15` (`RUSTSEC-2024-0436`) is only in the inactive optional image
+  AVIF encoder branch. Cargo audit still reports the lockfile record; CI does
+  not suppress it.
+- `rustybuzz` (`RUSTSEC-2026-0206`) is absent from the active graph after the
+  `resvg`/`usvg 0.51` migration to HarfRust.
+- The pinned glyphon revision retains PR #182's `lru 0.18.2` change; keep it
+  until a crates.io release includes that update. Audit is installed as
+  `cargo-audit 0.23.0 --locked`; any yanked-version installer warnings concern
+  the audit tool's own lockfile, not Dock's lockfiles.
 
 ## Upgrade History
 
@@ -221,6 +224,8 @@ These dependencies must be upgraded together:
 | 2026-12 | cosmic-text | 0.18 → 0.19 | Compatible release |
 | 2026-12 | fontdb | 0.16 → 0.23 | Align with cosmic-text and remove duplicate fontdb version |
 | 2026-12 | gif | 0.13 → 0.14 | Align with image and remove duplicate GIF decoder version |
+| 2026-12 | resvg/usvg | 0.47/0.47 → 0.51/0.51 | Move SVG text shaping off unmaintained rustybuzz |
+| 2026-12 | base64 | 0.22 → 0.23 | Unify root dependency with usvg |
 
 ## Removed Dependencies
 
@@ -230,14 +235,17 @@ These dependencies must be upgraded together:
 | lazy_static | Consolidated with once_cell |
 | Slint integration | Unused widget bridge and UI source removed |
 | zvariant (separate) | Merged into zbus 6.0 |
+| fast_image_resize | Not used by current source; icon scaling uses `image` Lanczos3 |
+| cairo-rs | Not used by current application manifests |
+| dashmap, crossbeam | No longer direct root dependencies |
 
 ## Dependency Health Checklist
 
-- [ ] `cargo tree -d` shows no duplicate versions
-- [ ] `cargo audit` shows no security advisories
+- [ ] `python3 scripts/dependency_report.py` reports no unreviewed duplicate versions
+- [ ] `cargo audit` advisories are reviewed; accepted unmaintained-crate warnings are documented
 - [ ] `cargo machete` shows no unused dependencies
-- [ ] `cargo check --workspace --all-targets` passes
-- [ ] `cargo clippy --workspace --all-targets` passes
+- [ ] `cargo check --workspace --all-targets --all-features --locked` passes
+- [ ] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passes
 - [ ] Coupled dependencies are version-aligned
 - [ ] No wgpu type leakage across crate boundaries
 

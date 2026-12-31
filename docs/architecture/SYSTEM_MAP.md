@@ -707,7 +707,7 @@ tracking, see [Application Launch Manager](launch-manager.md).
 
 **Dependencies:**
 - `fontdb` crate (font discovery)
-- `rustybuzz` or similar (text shaping)
+- HarfRust through `cosmic-text` (text shaping)
 - `texture/` (atlas texture)
 
 **Invariants:**
@@ -1185,7 +1185,7 @@ The wgpu-api crate provides a complete rendering stack: wgpu device/queue creati
 
 **Reference:** `docs/architecture/error-detection.md`
 
-## New Libraries (2026-11-10)
+## Library Additions and Current Status (2026-11-10)
 
 | Library | Version | Purpose |
 |---------|---------|---------|
@@ -1196,5 +1196,5 @@ The wgpu-api crate provides a complete rendering stack: wgpu device/queue creati
 | `miette` | `7` | Human-readable diagnostics |
 | `color-eyre` | `0.6` | Development error reporter with backtraces |
 | `criterion` | `0.5` | Benchmarking framework (dev-dependency) |
-| `mimalloc` | `0.1` | Fast memory allocator (optional) |
-| `crossbeam` | `0.8` | Lock-free structures and channels |
+| `mimalloc` | `0.1` | Not a current dependency; platform default allocator is used |
+| `crossbeam` | `0.8` | Removed as unused direct dependency; use standard/Tokio channels |

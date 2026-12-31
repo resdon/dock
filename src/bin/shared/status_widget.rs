@@ -233,9 +233,9 @@ fn audio_widget_icon_path(filename: &str) -> Option<PathBuf> {
 
 fn rasterize_keyboard_flag(svg_data: &[u8]) -> Option<Vec<u8>> {
     use resvg::tiny_skia::{Pixmap, Transform};
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
-    let tree = Tree::from_data(svg_data, &Options::default()).ok()?;
+    let tree = library::parse_svg(svg_data, &Options::default()).ok()?;
     let size = tree.size();
     let scale = (KEYBOARD_FLAG_WIDTH as f32 / size.width())
         .min(KEYBOARD_FLAG_HEIGHT as f32 / size.height());
@@ -252,9 +252,9 @@ fn rasterize_keyboard_flag(svg_data: &[u8]) -> Option<Vec<u8>> {
 
 fn rasterize_audio_widget_icon(svg_data: &[u8]) -> Option<Vec<u8>> {
     use resvg::tiny_skia::{Pixmap, Transform};
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
-    let tree = Tree::from_data(svg_data, &Options::default()).ok()?;
+    let tree = library::parse_svg(svg_data, &Options::default()).ok()?;
     let size = tree.size();
     let scale = (AUDIO_WIDGET_ICON_SIZE as f32 / size.width())
         .min(AUDIO_WIDGET_ICON_SIZE as f32 / size.height());

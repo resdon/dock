@@ -37,7 +37,7 @@ A lightweight, high-performance Wayland dock written in Rust
 ## Prerequisites & Dependencies
 
 ### Rust Version
-- **Cargo / Rustc**: `1.75.0` or higher (Rust Edition 2021 recommended)
+- **Cargo / Rustc**: `1.89.0` or higher (Rust Edition 2021)
 
 ### System Dependencies
 
@@ -346,7 +346,7 @@ by default; set `DOCK_RESOURCE_PROFILE=1` to enable it.
 
 The dock supports StatusNotifierItem (SNI) clients and renders the tray in a dedicated box to the left of the centered application dock. Right-clicking a tray icon opens a dock-native GPU-rendered context menu. The bottom status panel shows keyboard layout, network throughput, and date/time.
 
-Application icons are loaded at 512px source resolution when possible and downsampled using SIMD-optimized Lanczos-3 filtering via `fast_image_resize`. Icon cache format version 4 ensures older low-resolution cache entries are reloaded.
+Application icons are loaded at 512px source resolution when possible and downsampled with Lanczos-3 filtering. Icon cache format version 4 ensures older low-resolution cache entries are reloaded.
 
 ### PipeWire audio mixer
 

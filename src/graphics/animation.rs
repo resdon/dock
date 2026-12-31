@@ -3,7 +3,7 @@
 //! Animated icon sequences for launch (bounce) and click animations.
 
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::Options;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -97,7 +97,7 @@ pub fn load_svg_animation_sequence(dir_path: &str, target_size: u32) -> Vec<Fram
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) == Some("svg") {
             if let Ok(svg_data) = fs::read(&path) {
-                if let Ok(tree) = Tree::from_data(&svg_data, &opt) {
+                if let Ok(tree) = crate::parse_svg(&svg_data, &opt) {
                     let mut pixmap = Pixmap::new(target_size, target_size).unwrap();
 
                     let sx = target_size as f32 / tree.size().width();

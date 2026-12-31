@@ -303,7 +303,7 @@ log provides a logging facade. Dock uses it in wgpu-api for:
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| serde | `1.0.229` | Serialization framework (derive) |
+| serde | `1.0.230` | Serialization framework (derive) |
 | serde_json | `1.0` | JSON serialization |
 | lru | `0.12` | Bounded LRU cache |
 | memmap2 | `0.9` | Memory-mapped file I/O |

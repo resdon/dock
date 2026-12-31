@@ -169,7 +169,7 @@ The following tests were previously listed as failing but now pass:
 
 ### 2. resvg/usvg Version Coupling
 
-- **Issue**: resvg 0.47.0 and usvg 0.48.1 are tightly coupled.
+- **Issue**: resvg 0.51.0 and usvg 0.51.0 are tightly coupled.
 - **Status**: Versions are compatible but should not be upgraded independently.
 - **Action**: When upgrading, check resvg's declared usvg dependency version.
 

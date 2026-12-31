@@ -1,6 +1,6 @@
 # Text & Fonts Reference
 
-Covers: **cosmic-text**, **fontdb**, **swash**, **fontdue**
+Covers the `cosmic-text`, `fontdb`, and `glyphon` GPU text stack and the separate `resvg`/`usvg` SVG text stack.
 
 ---
 
@@ -113,33 +113,23 @@ swash provides font outline extraction and glyph rasterization. Dock uses it for
 
 ---
 
-## 4. fontdue
+## Font-stack boundaries
 
-**Version:** `0.9`
+GPU-rendered UI text uses `glyphon 0.12` with `cosmic-text 0.19` and the
+`fontdb 0.23` database exposed by `wgpu-api`. Its shaping and rasterization
+dependencies include HarfRust `0.5.2`, Swash `0.2.10`, and multiple compatible
+Skrifa/read-fonts versions.
 
-### Official Documentation
+SVG text uses the separately coupled `resvg/usvg 0.51` stack. `usvg` brings
+`fontdb 0.24`, HarfRust `0.16.2`, and Skrifa `0.50`; Dock shares one lazy
+system-font resolver across SVG parses. These upstream version splits are
+intentional and must not be forced together with Cargo overrides.
 
-| Resource | URL |
-|----------|-----|
-| API Documentation | https://docs.rs/fontdue |
-| GitHub Repository | https://github.com/typst/fontdue |
+The glyphon Git revision `030adffcda5a4c2683fa9ee3383399171d4ad0db` retains
+PR #182's `lru 0.18.2` update; the crates.io `0.12.0` release still requests
+`lru ^0.16.2`.
 
-### Architecture in Dock
-
-fontdue provides simple font glyph rasterization. Dock may use it as a fallback for:
-- Simple text rendering without full shaping
-- Monospace text (code, system indicators)
-- Lightweight glyph extraction
-
-#### Integration Notes
-
-- fontdue is simpler than cosmic-text + swash but lacks advanced shaping.
-- Use for simple text where full Unicode shaping is not needed.
-- Good for monospace fonts and system UI text.
-
----
-
-## 5. Unicode and Text Standards
+## 4. Unicode and Text Standards
 
 These are essential references for correct international text, glyph shaping, font fallback, emoji, and right-to-left text rendering.
 
@@ -195,12 +185,14 @@ These are essential references for correct international text, glyph shaping, fo
 
 ## Dependency Compatibility
 
-| Library | Version | Notes |
-|---------|---------|-------|
-| cosmic-text | `0.19` | Text shaping and layout |
-| fontdb | `0.23` | Font discovery |
-| swash | `0.2` | Glyph rasterization (transitive through cosmic-text) |
-| fontdue | `0.9` | Simple glyph rasterization |
+| Library | Version | Ownership / Notes |
+|---------|---------|-------------------|
+| cosmic-text | `0.19` | Direct in `wgpu-api`; required by glyphon |
+| fontdb | `0.23` / `0.24` | Direct in `wgpu-api` / transitive via `usvg` |
+| glyphon | `0.12` at pinned Git revision | Direct in `wgpu-api`; pin preserves its lru update |
+| harfrust | `0.5.2` / `0.16.2` | Transitive via cosmic-text / usvg |
+| swash | `0.2.10` | Transitive via cosmic-text |
+| skrifa | `0.40` / `0.44` / `0.50` | Transitive, upstream-constrained font stack |
 
 ## Common Issues
 
@@ -211,6 +203,10 @@ These are essential references for correct international text, glyph shaping, fo
 | Shaping slow | Long text strings | Cache shaped text results |
 | Missing glyphs | Font doesn't cover script | Add fallback fonts for the script |
 | Kerning wrong | Font feature not enabled | Enable kerning in cosmic-text |
+
+The active `ttf-parser 0.25.1` dependency is reported by RustSec as unmaintained
+(`RUSTSEC-2026-0192`); no patched release is available. It is pulled through
+`fontdb 0.23` in the GPU text graph.
 
 ## Testing
 

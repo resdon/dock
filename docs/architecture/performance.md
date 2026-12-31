@@ -46,7 +46,7 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 
 - **Problem**: Repeated icon lookups and SVG decoding are expensive.
 - **Solution**: Cache resolved icon paths and decoded images.
-- **Implementation**: `dashmap::DashMap` for concurrent access.
+- **Implementation**: Persistent icon storage and indexing live under `src/cache/`.
 - **Eviction**: Clean up when icons are removed; consider LRU for bounded growth.
 - Steam game icons are resolved for the specific window: the associated process
   tree is checked first, followed by an exact app-ID/title match against installed
@@ -55,9 +55,10 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 
 ### Image Decode Cache
 
-- **Problem**: SVG and PNG decoding is CPU-intensive.
-- **Solution**: Cache decoded pixel data with `lru::LruCache`.
-- **Size**: Bound cache to prevent unbounded memory growth.
+- **Problem**: Raster decoding and SVG parsing/rasterization are CPU-intensive.
+- **Solution**: Reuse the existing versioned icon/SVG cache paths; profile before
+  adding another in-memory decoded-image cache.
+- **Size**: Keep persistent and in-memory caches bounded and versioned.
 
 ### Font Cache
 
@@ -101,7 +102,7 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 
 ### 3. Image Resize Optimization
 
-- Use `fast_image_resize` with SIMD for image scaling.
+- Use `image::imageops::FilterType::Lanczos3` for the current icon scaling path.
 - Pre-compute resize parameters to avoid per-frame allocation.
 - Cache resized images when multiple sizes are needed.
 
@@ -113,9 +114,9 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 
 ### 5. Allocation Reduction
 
-- Use `mimalloc` for faster allocation (benchmark before enabling).
+- Keep the default allocator unless profiling demonstrates a measurable benefit from changing it.
 - Pre-allocate vectors and arenas for per-frame data.
-- Use `crossbeam` lock-free structures where applicable.
+- Benchmark synchronization changes before adding a new concurrency dependency.
 
 ## Benchmarking with Criterion
 
@@ -149,7 +150,7 @@ Run with: `cargo bench`
 | Physics step | Ensure 120 Hz target is met |
 | Icon resolution | Cache effectiveness |
 | SVG decoding | Decode time and cache hit rate |
-| Image resize | SIMD vs non-SIMD performance |
+| Image resize | Quality and CPU cost across source/target sizes |
 | Text layout | Shaping and rasterization time |
 | Scene traversal | Graph depth and node count impact |
 

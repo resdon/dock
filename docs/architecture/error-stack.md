@@ -216,7 +216,7 @@ cargo nextest run --workspace
 
 **Usage**:
 ```bash
-cargo install cargo-audit
+cargo install cargo-audit --version 0.23.0 --locked
 cargo audit
 ```
 

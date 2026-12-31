@@ -314,10 +314,10 @@ The `docs/reference/` directory contains detailed documentation for all major de
 | Wayland & Windowing | [wayland.md](docs/reference/wayland.md) | wayland-client, wayland-protocols, smithay, raw-window-handle |
 | PipeWire & Capture | [pipewire.md](docs/reference/pipewire.md) | pipewire, pipewire-sys, libspa-sys |
 | UI & Widgets | [gui.md](docs/architecture/gui.md) | Rust GUI models and widgets |
-| Image & SVG | [image-svg.md](docs/reference/image-svg.md) | image, resvg, usvg, tiny-skia, cairo, fast_image_resize |
-| Text & Fonts | [text-fonts.md](docs/reference/text-fonts.md) | cosmic-text, fontdb, swash, fontdue |
-| Physics & Math | [physics.md](docs/reference/physics.md) | rapier2d, nalgebra, glam, bytemuck |
-| Async & Concurrency | [async-concurrency.md](docs/reference/async-concurrency.md) | tokio, futures-util, parking_lot, dashmap |
+| Image & SVG | [image-svg.md](docs/reference/image-svg.md) | image, base64, resvg, usvg, tiny-skia, rgb, gif |
+| Text & Fonts | [text-fonts.md](docs/reference/text-fonts.md) | glyphon, cosmic-text, fontdb, harfrust, swash, skrifa |
+| Physics & Math | [physics.md](docs/reference/physics.md) | glam, bytemuck |
+| Async & Concurrency | [async-concurrency.md](docs/reference/async-concurrency.md) | tokio, futures-util, parking_lot |
 | System Integration | [system-integration.md](docs/reference/system-integration.md) | zbus, zvariant, sysinfo, libc |
 | Serialization & Utils | [serialization-utils.md](docs/reference/serialization-utils.md) | serde, serde_json, lru, memmap2, walkdir, dirs, log |
 | Rust Engineering | [rust-engineering.md](docs/reference/rust-engineering.md) | The Rust Book, std, Cargo, Clippy, API Guidelines |

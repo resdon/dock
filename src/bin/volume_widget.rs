@@ -943,9 +943,9 @@ fn rounded_rect_coverage(x: f64, y: f64, width: f64, height: f64, radius: f64) -
 
 fn volume_icon_pixels(kind: VolumeKind) -> Result<Vec<u8>> {
     use resvg::tiny_skia::{Pixmap, Transform};
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
-    let tree = Tree::from_data(volume_icon_svg(kind), &Options::default())
+    let tree = library::parse_svg(volume_icon_svg(kind), &Options::default())
         .context("parsing a bundled mounted-volume SVG icon")?;
     let mut pixmap = Pixmap::new(ICON_SIZE, ICON_SIZE)
         .context("allocating a mounted-volume icon pixel buffer")?;

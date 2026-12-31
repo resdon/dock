@@ -184,9 +184,9 @@ pub(super) fn keyboard_flag_texture(
     let svg_data = fs::read(asset_path).ok()?;
 
     use resvg::tiny_skia::{Pixmap, Transform};
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
-    let tree = Tree::from_data(&svg_data, &Options::default()).ok()?;
+    let tree = crate::parse_svg(&svg_data, &Options::default()).ok()?;
     let svg_size = tree.size();
     let scale = (width as f32 / svg_size.width()).min(height as f32 / svg_size.height());
     let rendered_width = svg_size.width() * scale;

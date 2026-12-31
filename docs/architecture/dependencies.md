@@ -1,5 +1,11 @@
 # Library Versions and Compatibility
 
+`Cargo.toml` and `wgpu-api/Cargo.toml` are the source of truth for direct
+dependencies. The root workspace and standalone `wgpu-api` use independent
+lockfiles; `wgpu-api` is excluded from the root workspace even though it is a
+path dependency. This document calls out the important rendering edges rather
+than duplicating every manifest entry.
+
 ## Dependency Matrix
 
 ### Core — GPU Rendering & Graphics
@@ -38,29 +44,26 @@
 
 ### Image & SVG Processing
 
-| Library | Version | Purpose |
-|---------|---------|---------|
-| **image** | `0.25.10` | Raster image loading/saving; unused AVIF encoder disabled |
-| **resvg** | `0.47.0` | SVG-to-pixel conversion (Resvg) |
-| **usvg** | `0.48.1` | SVG parsing/layout (used by resvg) |
-| **tiny-skia** | `0.12.0` | 2D Canvas API (Skia subset) for raster operations |
-| **cairo-rs** | `0.19` | Cairo 2D graphics bindings |
-| **fast_image_resize** | `5.0` | SIMD-optimized image resizing |
-| **rgb** | `0.8` | RGB pixel type |
-| **gif** | `0.14` | GIF decoding for animated images (wgpu-api) |
-| **linicon** | `2.3` | Linux icon theme lookup |
-| **base64** | `0.22` | Base64 encoding for image bytes |
-| **sixel-rs** | `0.5.0` | Sixel image format encoding |
-| **icy_sixel** | `0.5.0` | Sixel terminal output |
+| Library | Version | Ownership | Purpose |
+|---------|---------|-----------|---------|
+| **image** | `0.25.10` | Direct: root `dock` | Raster decoding/conversion; selected formats, AVIF disabled |
+| **resvg** | `0.51.0` | Direct: root `dock` | SVG rasterization |
+| **usvg** | `0.51.0` | Transitive: `resvg` | SVG parsing, layout, and text |
+| **tiny-skia** | `0.12.0` | Transitive: `resvg` | CPU-side SVG raster canvas |
+| **base64** | `0.23.1` | Direct: root `dock` | Terminal image payloads; unified with `usvg` |
+| **rgb** | `0.8` | Direct: root `dock` | RGB pixel types |
+| **gif** | `0.14` | Direct: `wgpu-api` | Animated image decoding |
 
 ### Text & Fonts
 
-| Library | Version | Purpose |
-|---------|---------|---------|
-| **cosmic-text** | `0.19` | Text shaping and layout (wgpu-api) |
-| **fontdb** | `0.23` | Font discovery and database (wgpu-api) |
-| **swash** | `0.2` | Font outline extraction and glyph rasterization (via cosmic-text) |
-| **fontdue** | `0.9` | Simple font glyph rasterization |
+| Library | Version | Ownership | Purpose |
+|---------|---------|-----------|---------|
+| **glyphon** | `0.12.0` at pinned Git revision | Direct: `wgpu-api` | wgpu text renderer and glyph atlas |
+| **cosmic-text** | `0.19` | Direct: `wgpu-api`; required by glyphon | Text shaping and layout |
+| **fontdb** | `0.23` / `0.24` | Direct `wgpu-api` / transitive via `usvg` | Font discovery for GPU text / SVG text |
+| **harfrust** | `0.5.2` / `0.16.2` | Transitive via `cosmic-text` / `usvg` | Text shaping |
+| **swash** | `0.2.10` | Transitive via `cosmic-text` | Glyph rasterization |
+| **skrifa** | `0.40`, `0.44`, `0.50` | Transitive font-stack dependencies | Font parsing and glyph data |
 
 ### Async & Concurrency
 
@@ -69,9 +72,7 @@
 | **tokio** | `1.54` | Async runtime (D-Bus, PipeWire, general async) |
 | **futures-util** | `0.3` | Future combinators and async utilities |
 | **parking_lot** | `0.12` | Timeout-based Mutex (prevents PipeWire threads from freezing) |
-| **dashmap** | `6.1` | Concurrent hash map for caching |
 | **once_cell** | `1.21` | Lazy static initialization |
-| **crossbeam** | `0.8` | Lock-free structures, channels, and thread coordination |
 
 ### D-Bus & System Integration
 
@@ -87,9 +88,9 @@
 
 | Library | Version | Purpose |
 |---------|---------|---------|
-| **serde** | `1.0.229` (derive) | Serialization/deserialization framework |
+| **serde** | `1.0.230` (derive) | Serialization/deserialization framework |
 | **serde_json** | `1.0` | JSON serialization |
-| **lru** | `0.12` | Bounded LRU cache |
+| **lru** | `0.18.2` | Transitive through the pinned `glyphon` revision |
 
 ### System & Utilities
 
@@ -98,7 +99,6 @@
 | **memmap2** | `0.9` | Memory-mapped file I/O |
 | **walkdir** | `2.5.0` | Recursive directory traversal |
 | **dirs** | `6.0.0` | Platform-specific directories (config, data, cache) |
-| **urlencoding** | `2.1.3` | URL encoding/decoding |
 | **os_pipe** | `1.2.3` | OS pipe (FIFO) creation |
 | **log** | `0.4` | Logging facade (wgpu-api) |
 
@@ -109,7 +109,8 @@
 | **tracing** | `0.1` | Structured logging, performance tracing, async task diagnostics |
 | **tracing-subscriber** | `0.3` | Tracing backend with env-filter support |
 | **criterion** | `0.5` | Benchmarking framework (dev-dependency) |
-| **mimalloc** | `0.1` | Fast memory allocator (optional, benchmark before enabling) |
+| **tracy-client** | `0.16` | Optional root profiling feature |
+| **dhat** | `0.3` | Optional root heap profiling feature |
 
 ## Compatibility Notes
 
@@ -119,9 +120,9 @@
 |------|-----------|
 | **wgpu + wgpu-dmabuf** | wgpu-dmabuf 0.1 depends on wgpu 30.0.1 |
 | **rapier2d + nalgebra** | **Removed** per ADR 005 — analytical springs are sufficient |
-| **resvg + usvg** | resvg 0.47.0 and usvg 0.48.1 — do not upgrade independently |
+| **resvg + usvg** | resvg 0.51.0 and usvg 0.51.0 — do not upgrade independently |
 | **pipewire + pipewire-sys + libspa-sys** | Must be on the same version (0.10.1) |
-| **zbus** | Version 6.0 — `zvariant` is merged; no separate dependency needed |
+| **glyphon + cosmic-text + wgpu** | Pinned glyphon revision requires cosmic-text 0.19 and wgpu 30 |
 
 ### Upgrade History
 
@@ -135,6 +136,8 @@
 | 2026-11-10 | glam `0.28` → `0.29` | Latest compatible version |
 | 2026-11-10 | cosmic-text `0.12` → `0.18` | Recommended upgrade |
 | 2026-12-31 | fontdb `0.16` → `0.23`, gif `0.13` → `0.14` | Align direct versions with existing transitive dependencies |
+| 2026-12-31 | resvg/usvg `0.47` → `0.51` | Use maintained HarfRust/Skrifa SVG text shaping instead of rustybuzz |
+| 2026-12-31 | base64 `0.22` → `0.23` | Unify the direct root dependency with usvg's base64 version |
 | 2026-11-10 | zbus `4.0` → `6` | Major upgrade; `zvariant` merged into zbus |
 | 2026-11-10 | sysinfo `0.33` → `0.40` | Recommended upgrade; constructors now return `Result` |
 | 2026-11-10 | tokio `1.0` → `1.54` | Latest stable version |
@@ -142,21 +145,54 @@
 | 2026-11-10 | Removed `lazy_static` | Consolidated with `once_cell` |
 | 2026-11-10 | Added `tracing`, `criterion`, `mimalloc`, `crossbeam` | Recommended observability and performance libraries |
 
-### Known Version Issues
+### Active Duplicate Baseline
 
-1. **zbus 6.0 deprecation warnings**: `zbus::zvariant::*` types are deprecated in favor of `zbus::*` directly. ~15 warnings remain until migration is complete.
+CI runs `scripts/dependency_report.py` against each Linux/all-features graph.
+It uses Cargo metadata, reports immediate upstream owners and edge scopes, and
+fails only for a duplicate family or version that is not in the reviewed
+baseline. Same-version reuse by multiple dependers is reported, not failed.
 
-2. **resvg/usvg coupling**: resvg 0.47.0 and usvg 0.48.1 are tightly coupled. When upgrading, always check resvg's declared usvg dependency version first.
+| Root workspace family | Active versions | Why retained |
+|-----------------------|-----------------|--------------|
+| `fontdb` | `0.23`, `0.24` | `cosmic-text`/`wgpu-api` versus `usvg` 0.51 requirements |
+| `font-types` | `0.11.3`, `0.12.7` | Read-fonts versions required by the two text stacks |
+| `harfrust` | `0.5.2`, `0.16.2` | `cosmic-text` 0.19 versus `usvg` 0.51 |
+| `hashbrown` | `0.16.1`, `0.17.1` | `gpu-allocator` versus the wgpu/Naga indexmap stack |
+| `miniz_oxide` | `0.8.9`, `0.9.1` | Image/EXR compression versus backtrace |
+| `nom` | `7.1.3`, `8.0.0` | Bindgen's `cexpr` versus PipeWire `libspa` |
+| `read-fonts` | `0.37.0`, `0.41.0`, `0.47.0` | Independent cosmic-text, swash, and usvg font-stack requirements |
+| `roxmltree` | `0.20.0`, `0.21.1` | `fontdb` 0.23 versus `usvg` 0.51 |
+| `rustc-hash` | `1.1.0`, `2.1.3` | wgpu/Naga and bindgen/text-stack constraints |
+| `shlex` | `1.3.0`, `2.0.1` | Bindgen versus `cc` build dependencies |
+| `skrifa` | `0.40.0`, `0.44.0`, `0.50.0` | cosmic-text, swash, and usvg upstream requirements |
+| `syn` | `2.0.117`, `3.0.3` | Incompatible proc-macro ecosystem major versions |
+| `unicode-width` | `0.1.14`, `0.2.3` | miette versus Naga/textwrap diagnostic dependencies |
+| `zocket` | `0.2.3`, `0.3.0` | zbus versus zruntime upstream requirements |
 
-3. **glam version**: Latest is `0.29.3` — version `0.34.3` does not exist. Check `crates.io` before upgrading.
+Standalone `wgpu-api` has seven active families: `font-types`, `hashbrown`,
+`read-fonts`, `rustc-hash`, `skrifa`, `syn`, and `unicode-width`. Its baseline
+is maintained separately in the reporter. The root graph additionally resolves
+SVG-stack versions `fontdb 0.24`, `harfrust 0.16.2`, `read-fonts 0.47`, and
+`skrifa 0.50` through `resvg`/`usvg`.
 
-## Dependency Counts
+`base64` is now one active version (`0.23.1`). The optional `image` AVIF
+encoder branch is disabled; `paste 1.0.15` remains in Cargo.lock and is still
+reported by `cargo audit`, but is not in the active Linux dependency closure.
 
-| Crate | Dependencies | Dev Dependencies |
-|-------|-------------|-----------------|
-| **dock** (root) | ~42 | — |
-| **wgpu-api** | ~14 | 2 (tokio, criterion) |
-| **Total unique** | ~50 | — |
+### Security and Pin Notes
+
+- `rustybuzz` (RUSTSEC-2026-0206) is absent from both active graphs after the
+  upstream `resvg`/`usvg` migration to HarfRust.
+- `ttf-parser 0.25.1` (RUSTSEC-2026-0192) remains active through `fontdb`
+  0.23, used by `cosmic-text` and `wgpu-api`; RustSec lists no patched release.
+- `paste 1.0.15` (RUSTSEC-2024-0436) remains only in the inactive optional
+  image AVIF encoder lockfile branch; no fixed release is listed.
+- The glyphon pin at `030adffcda5a4c2683fa9ee3383399171d4ad0db` is PR #182's
+  `lru 0.18.2` update. crates.io glyphon 0.12.0 still requests `lru ^0.16.2`;
+  retain the pin until a suitable release includes the update.
+- `resvg`/`usvg` 0.51 and `cosmic-text` 0.19 require Rust 1.89; manifests and
+  README declare that minimum. `cargo-audit` install is pinned to 0.23.0 and
+  uses `--locked`; yanked-version installer warnings refer to its own lockfile.
 
 ## Adding New Dependencies
 

@@ -103,11 +103,11 @@ jobs:
       # Dependency Inspection
       # --------------------------------------------------------
 
-      - name: Report workspace duplicate dependencies
-        run: cargo tree --workspace --duplicates --locked
+      - name: Test dependency duplicate reporter
+        run: python3 scripts/test_dependency_report.py
 
-      - name: Report wgpu-api duplicate dependencies
-        run: cargo tree --manifest-path wgpu-api/Cargo.toml --duplicates --locked
+      - name: Report dependency graphs and enforce reviewed baseline
+        run: python3 scripts/dependency_report.py
 
       # --------------------------------------------------------
       # Release Build
@@ -142,7 +142,7 @@ jobs:
             ${{ runner.os }}-audit-
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
 
       - name: Audit main workspace dependencies
         run: cargo audit

@@ -1,6 +1,6 @@
 # Image & SVG Processing Reference
 
-Covers: **image**, **resvg**, **usvg**, **tiny-skia**, **cairo-rs**, **fast_image_resize**, **rgb**, **gif**, **linicon**, **base64**, **sixel-rs**, **icy_sixel**
+Covers the direct `image`, `base64`, `resvg`, `rgb`, and `gif` dependencies plus the `usvg` and `tiny-skia` components provided transitively by `resvg`.
 
 ---
 
@@ -17,10 +17,7 @@ Covers: **image**, **resvg**, **usvg**, **tiny-skia**, **cairo-rs**, **fast_imag
 
 ### Architecture in Dock
 
-The `image` crate provides raster image loading and saving. Dock uses it for:
-- Loading application icons (PNG, JPEG, ICO)
-- Image format detection and conversion
-- Screenshot capture and processing
+The `image` crate provides raster image loading and saving. Dock uses it for application icons, format detection, pixel conversion, and PNG SVG-cache output.
 
 #### Key Concepts
 
@@ -28,23 +25,17 @@ The `image` crate provides raster image loading and saving. Dock uses it for:
 - **ImageFormat**: Detected or specified image format
 - **Codec**: Format-specific encoder/decoder
 
-#### Supported Formats
+#### Enabled Formats
 
-| Format | Load | Save |
-|--------|------|------|
-| PNG | ✓ | ✓ |
-| JPEG | ✓ | ✓ |
-| GIF | ✓ | ✓ |
-| ICO | ✓ | ✓ |
-| WebP | ✓ | ✓ |
-| TIFF | ✓ | ✓ |
-| BMP | ✓ | ✓ |
+The root manifest enables BMP, DDS, EXR, farbfeld, GIF, HDR, ICO, JPEG, PNG,
+PNM, QOI, TGA, TIFF, and WebP support, plus Rayon-backed image operations.
+AVIF support is disabled; Dock does not use the AVIF encoder.
 
 ---
 
 ## 2. resvg & usvg
 
-**Version:** resvg `0.47.0`, usvg `0.48.1`
+**Version:** resvg `0.51.0`, usvg `0.51.0`
 
 ### Official Documentation
 
@@ -52,7 +43,7 @@ The `image` crate provides raster image loading and saving. Dock uses it for:
 |----------|-----|
 | resvg API | https://docs.rs/resvg |
 | usvg API | https://docs.rs/usvg |
-| GitHub Repository | https://github.com/RazrFalcon/resvg |
+| GitHub Repository | https://github.com/linebender/resvg |
 
 ### Architecture in Dock
 
@@ -68,6 +59,11 @@ SVG file → usvg (parse + layout) → resvg (rasterize) → pixel buffer → GP
 
 #### Integration Notes
 
+- `resvg` is a direct root dependency; its matching `usvg` parser is transitive.
+- Dock routes SVG parsing through one shared, lazily initialized
+  `FontdbResolver::system`. This preserves system-font discovery for SVG text
+  without constructing a font database for every icon.
+- `usvg` 0.51 uses HarfRust and Skrifa for SVG text shaping and font parsing.
 - usvg produces a tree of SVG elements; resvg renders that tree to pixels.
 - Compressed SVGZ icons are gzip-decoded before parsing, with expanded input
   limited to 16 MiB to avoid unbounded decompression.
@@ -76,7 +72,7 @@ SVG file → usvg (parse + layout) → resvg (rasterize) → pixel buffer → GP
 
 ---
 
-## 3. tiny-skia
+## 3. tiny-skia (transitive)
 
 **Version:** `0.12.0`
 
@@ -85,7 +81,7 @@ SVG file → usvg (parse + layout) → resvg (rasterize) → pixel buffer → GP
 | Resource | URL |
 |----------|-----|
 | API Documentation | https://docs.rs/tiny-skia |
-| GitHub Repository | https://github.com/nical/lyon/tree/main/tiny-skia |
+| GitHub Repository | https://github.com/linebender/tiny-skia |
 
 ### Architecture in Dock
 
@@ -102,74 +98,20 @@ tiny-skia provides a 2D Canvas API (subset of Skia). Dock uses it for:
 
 ---
 
-## 4. cairo-rs
+## 4. Direct dependency ownership
 
-**Version:** `0.19`
+| Dependency | Owner / status | Purpose |
+|------------|----------------|---------|
+| `image 0.25.10` | Direct: root `dock` | Raster decoding, conversion, PNG cache output |
+| `base64 0.23.1` | Direct: root `dock` | Terminal image payloads; unified with usvg's version |
+| `resvg 0.51.0` | Direct: root `dock` | SVG rasterization |
+| `usvg 0.51.0` | Transitive: through `resvg` | SVG parsing, layout, and text |
+| `tiny-skia 0.12.0` | Transitive: through `resvg` | CPU-side SVG raster canvas |
+| `rgb 0.8` | Direct: root `dock` | RGB pixel types |
+| `gif 0.14` | Direct: `wgpu-api` | Animated image decoding |
 
-### Official Documentation
-
-| Resource | URL |
-|----------|-----|
-| API Documentation | https://docs.rs/cairo-rs |
-| Cairo Documentation | https://www.cairographics.org/documentation/ |
-
-### Architecture in Dock
-
-cairo-rs provides Rust bindings for the Cairo 2D graphics library. Dock may use it for:
-- Advanced 2D drawing operations
-- Text rendering with fontconfig integration
-- Image surface manipulation
-
-#### Integration Notes
-
-- Cairo is a C library; cairo-rs provides safe Rust bindings.
-- Use for operations not covered by tiny-skia or wgpu-api.
-- Cairo surfaces can be converted to `image` crate types.
-
----
-
-## 5. fast_image_resize
-
-**Version:** `5.0`
-
-### Official Documentation
-
-| Resource | URL |
-|----------|-----|
-| API Documentation | https://docs.rs/fast_image_resize |
-| GitHub Repository | https://github.com/aldanor/fast_image_resize |
-
-### Architecture in Dock
-
-fast_image_resize provides SIMD-optimized image resizing. Dock uses it to:
-- Resize application icons to dock icon size
-- Scale video frames for preview thumbnails
-- Replace custom Lanczos-3 implementation
-
-#### Key Features
-
-- SIMD acceleration (AVX2, NEON)
-- Multiple resize algorithms (nearest, bilinear, bicubic, lanczos)
-- In-place resizing to avoid allocations
-
----
-
-## 6. Supporting Libraries
-
-### rgb (`0.8`)
-RGB pixel type. Used for pixel-level image manipulation.
-
-### gif (`0.14`)
-GIF decoding for animated images. Used in wgpu-api for animated icon support.
-
-### linicon (`2.3`)
-Linux icon theme lookup. Used to find application icons according to the XDG icon theme specification.
-
-### base64 (`0.22`)
-Base64 encoding for image bytes. Used for terminal output and data transfer.
-
-### sixel-rs (`0.5.0`) & icy_sixel (`0.5.0`)
-Sixel image format encoding and terminal output. Used for displaying images in terminal environments.
+`cairo-rs`, `fast_image_resize`, `linicon`, `sixel-rs`, and `icy_sixel` are not
+current direct dependencies and are not part of Dock's image-rendering path.
 
 ---
 
@@ -177,25 +119,24 @@ Sixel image format encoding and terminal output. Used for displaying images in t
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| image | `0.25.10` | Raster image I/O; AVIF encoding disabled because Dock does not use it |
-| resvg | `0.47.0` | SVG rasterization |
-| usvg | `0.48.1` | SVG parsing |
-| tiny-skia | `0.12.0` | 2D Canvas API |
-| cairo-rs | `0.19` | Cairo bindings |
-| fast_image_resize | `5.0` | SIMD resize |
+| image | `0.25.10` | Direct root dependency; AVIF disabled |
+| resvg | `0.51.0` | Direct root dependency |
+| usvg | `0.51.0` | Transitive parser; upgrade with resvg |
+| tiny-skia | `0.12.0` | Transitive SVG raster canvas |
+| base64 | `0.23.1` | Direct root dependency; one version shared with usvg |
 
 ## Common Issues
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
 | SVG render fails | Invalid SVG syntax | Validate SVG before rendering |
-| Icon not found | Theme path incorrect | Check linicon theme configuration |
-| Resize artifacts | Wrong algorithm | Use lanczos for quality, bilinear for speed |
+| Icon not found | Desktop entry or icon path is invalid | Check the resolved icon path and installed icon theme |
+| Resize artifacts | Resampling filter is unsuitable | Check the `image` Lanczos3 resize path |
 | Memory usage high | Too many cached images | Implement LRU cache with size limit |
 | GIF not animating | Frame timing wrong | Check GIF frame delay values |
 
 ## Testing
 
 - **Image changes**: Visual inspection of rendered icons
-- **SVG changes**: Render test SVGs and compare output
+- **SVG changes**: Run the SVG path and text rasterization tests, then visually inspect under Wayland
 - **Resize changes**: Compare quality at different scales

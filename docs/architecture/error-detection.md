@@ -842,7 +842,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-audit
+      - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit
 
   dependencies:
@@ -858,7 +858,7 @@ jobs:
 | Tool | Purpose | Install Command | Run Command |
 |------|---------|----------------|-------------|
 | **cargo-nextest** | Faster test execution | `cargo install cargo-nextest` | `cargo nextest run` |
-| **cargo-audit** | Security vulnerabilities | `cargo install cargo-audit` | `cargo audit` |
+| **cargo-audit** | Security vulnerabilities | `cargo install cargo-audit --version 0.23.0 --locked` | `cargo audit` |
 | **cargo-deny** | Dependency policy | `cargo install cargo-deny` | `cargo deny check` |
 | **cargo-machete** | Unused dependencies | `cargo install cargo-machete` | `cargo machete` |
 | **cargo-outdated** | Outdated dependencies | `cargo install cargo-outdated` | `cargo outdated` |

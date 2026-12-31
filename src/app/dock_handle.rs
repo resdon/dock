@@ -267,13 +267,13 @@ fn render_settings_icon(
     anchor: &DockAnchor,
 ) {
     use resvg::tiny_skia::{Pixmap, Transform};
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
     let size = SETTINGS_ICON_SIZE.saturating_mul(scale.max(1));
     let Some(mut pixmap) = Pixmap::new(size, size) else {
         return;
     };
-    let Ok(tree) = Tree::from_data(SETTINGS_ICON_SVG, &Options::default()) else {
+    let Ok(tree) = crate::parse_svg(SETTINGS_ICON_SVG, &Options::default()) else {
         tracing::warn!("Failed to parse bundled Settings icon SVG");
         return;
     };

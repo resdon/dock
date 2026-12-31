@@ -151,9 +151,9 @@ pub fn draw_dashed_block(
                     return Some(texture);
                 }
                 use resvg::tiny_skia::{Pixmap, Transform};
-                use resvg::usvg::{Options, Tree};
+                use resvg::usvg::Options;
 
-                let tree = Tree::from_data(svg_data, &Options::default()).ok()?;
+                let tree = crate::parse_svg(svg_data, &Options::default()).ok()?;
                 let mut pixmap = Pixmap::new(icon_size, icon_size)?;
                 let transform = Transform::from_scale(
                     icon_size as f32 / tree.size().width(),
@@ -453,7 +453,7 @@ mod tests {
     };
     use crate::app::standalone_widgets::StandaloneWidget;
     use crate::config::DockConfig;
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::Options;
 
     #[test]
     fn dashed_block_shortcut_icons_are_valid_svg_assets() {
@@ -465,7 +465,7 @@ mod tests {
             super::NETWORK_WIRED_ICON_SVG,
             super::NETWORK_WIRELESS_ICON_SVG,
         ] {
-            Tree::from_data(svg, &Options::default()).expect("bundled shortcut SVG should parse");
+            crate::parse_svg(svg, &Options::default()).expect("bundled shortcut SVG should parse");
         }
     }
 

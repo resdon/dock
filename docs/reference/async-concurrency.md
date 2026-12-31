@@ -1,6 +1,6 @@
 # Async & Concurrency Reference
 
-Covers: **tokio**, **futures-util**, **parking_lot**, **dashmap**, **once_cell**, **lazy_static**
+Covers the direct `tokio`, `futures-util`, `parking_lot`, and `once_cell` dependencies, plus standard-library channel patterns.
 
 ---
 
@@ -106,29 +106,12 @@ parking_lot provides improved synchronization primitives. Dock uses it for:
 
 ---
 
-## 4. dashmap
+## 4. Concurrent collections are not a current dependency
 
-**Version:** `6.1`
-
-### Official Documentation
-
-| Resource | URL |
-|----------|-----|
-| API Documentation | https://docs.rs/dashmap |
-| GitHub Repository | https://github.com/xacrl/dashmap |
-
-### Architecture in Dock
-
-dashmap provides a concurrent hash map. Dock uses it for:
-- Icon cache (concurrent reads and writes)
-- Texture cache (shared across threads)
-- Stream state management
-
-#### Integration Notes
-
-- dashmap supports concurrent reads and writes without locking the entire map.
-- Use for caches that need high read throughput.
-- Entries can be removed based on custom criteria (e.g., LRU eviction).
+`dashmap` and `crossbeam` are not direct dependencies and are not used by
+current application source. Dock uses explicit ownership, standard-library
+channels, Tokio channels, and `parking_lot` where those primitives fit. Do not
+add a concurrent map solely to match historical cache documentation.
 
 ---
 
@@ -210,7 +193,6 @@ These are essential references for understanding Rust's async model, concurrency
 | tokio | `1.54` | Async runtime (full features) |
 | futures-util | `0.3` | Future combinators |
 | parking_lot | `0.12` | Sync primitives |
-| dashmap | `6.1` | Concurrent hash map |
 | once_cell | `1.21` | Lazy static init (replaces lazy_static) |
 
 ## Common Issues
@@ -219,7 +201,7 @@ These are essential references for understanding Rust's async model, concurrency
 |-------|-------|----------|
 | Deadlock | Lock held across await point | Use `tokio::sync::Mutex` for async code |
 | PipeWire freeze | Blocking call on async thread | Use `spawn_blocking()` |
-| Cache miss | Concurrent write invalidation | Use dashmap for concurrent access |
+| Cache miss | Stale key or invalidation path | Check cache ownership and key normalization |
 | Static init race | Multiple threads initializing | Use once_cell for thread-safe init |
 
 ## Testing

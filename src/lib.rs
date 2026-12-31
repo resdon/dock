@@ -62,6 +62,25 @@ pub use types::{
     WindowListState,
 };
 
+static SVG_FONT_RESOLVER: std::sync::OnceLock<resvg::usvg::FontdbResolver> =
+    std::sync::OnceLock::new();
+
+/// Parses SVG data using the shared, lazily loaded system-font database.
+///
+/// System fonts are loaded only when SVG text requires them and the resolver is
+/// reused by later parses. Default SVG image-resource handling is preserved.
+pub fn parse_svg(
+    data: &[u8],
+    options: &resvg::usvg::Options,
+) -> Result<resvg::usvg::Tree, resvg::usvg::Error> {
+    let font = SVG_FONT_RESOLVER.get_or_init(resvg::usvg::FontdbResolver::system);
+    let resolvers = resvg::usvg::Resolvers {
+        font,
+        ..Default::default()
+    };
+    resvg::usvg::Tree::from_data(data, options, &resolvers)
+}
+
 pub mod terminal_graphics {
     use super::*;
     use std::fs;
@@ -128,8 +147,7 @@ pub mod terminal_graphics {
                 fs::read(path).ok()?
             };
 
-            let tree =
-                resvg::usvg::Tree::from_data(&svg_data, &resvg::usvg::Options::default()).ok()?;
+            let tree = crate::parse_svg(&svg_data, &resvg::usvg::Options::default()).ok()?;
             let mut pixmap = resvg::tiny_skia::Pixmap::new(target_size, target_size)?;
 
             let transform = resvg::tiny_skia::Transform::from_scale(
@@ -227,6 +245,27 @@ pub mod terminal_graphics {
             let _ = fs::remove_file(&path);
 
             assert!(result.is_none());
+        }
+
+        #[test]
+        fn svg_text_is_rasterized_with_the_shared_system_font_resolver() {
+            let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32"><text x="1" y="25" font-family="sans-serif" font-size="24">Dock Ω</text></svg>"#;
+            let tree = crate::parse_svg(svg.as_bytes(), &resvg::usvg::Options::default())
+                .expect("SVG text should parse with system fonts");
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(96, 32).unwrap();
+
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::identity(),
+                &mut pixmap.as_mut(),
+            );
+
+            assert!(pixmap
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0));
         }
     }
 }

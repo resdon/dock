@@ -75,19 +75,17 @@ Create → Upload → Render → (Repeat) → Destroy
 ### Caches
 
 #### Icon Cache
-- **Type**: `dashmap::DashMap` for concurrent access.
-- **Purpose**: Cache resolved icon paths and rendered icon images.
-- **Eviction**: Manual cleanup when icons are removed; consider LRU for bounded growth.
+- **Type**: Versioned raw RGBA files stored under the Dock configuration cache.
+- **Purpose**: Persist canonical icon pixels across launches; cache indexing and persistence live in `src/cache/`.
+- **Eviction**: Stale or incompatible cache versions are pruned on launch.
 
 #### Image Cache
-- **Type**: `lru::LruCache` for bounded memory.
-- **Purpose**: Cache decoded images (SVG, PNG) to avoid repeated decoding.
-- **Size**: Configurable bound to prevent unbounded growth.
+- `lru` is a transitive glyphon dependency, not an application image-cache API.
+- Some icon paths use persistent versioned RGBA cache entries; do not assume there is a separate `LruCache` for decoded images.
 
 #### Font Cache
-- **Type**: `fontdb::Database` with lazy loading.
-- **Purpose**: Cache font metadata and glyph outlines.
-- **Lifetime**: Fonts are loaded once and cached for the session.
+- GPU text uses `fontdb` through `wgpu-api`/`cosmic-text`; glyph rasterization is handled by the text stack.
+- SVG text uses a shared, lazily initialized system-font resolver in `src/lib.rs`.
 
 ### Memory-Mapped Files
 
@@ -126,22 +124,11 @@ Create → Upload → Render → (Repeat) → Destroy
 
 ## Allocation Strategy
 
-### mimalloc
+### Allocator selection
 
-The project now includes `mimalloc` as an optional fast allocator:
-
-```rust
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-```
-
-**When to use:**
-- High-frequency allocation patterns (physics simulation, frame rendering).
-- When benchmarking shows allocation overhead as a bottleneck.
-
-**When to skip:**
-- If the default allocator already meets performance targets.
-- Always benchmark before and after to verify the benefit.
+The current manifests use the platform's default allocator; `mimalloc` is not
+a direct dependency. Consider an allocator change only after profiling
+identifies allocation overhead as a bottleneck, and benchmark before and after.
 
 **Reference**: `docs/architecture/performance.md`
 

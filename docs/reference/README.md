@@ -14,10 +14,10 @@ This library enables AI coding agents to understand not just how individual libr
 | Wayland & Windowing | [wayland.md](wayland.md) | wayland-client, wayland-protocols, smithay, raw-window-handle |
 | PipeWire & Capture | [pipewire.md](pipewire.md) | pipewire, pipewire-sys, libspa-sys |
 | UI & Widgets | [gui.md](../architecture/gui.md) | Rust GUI models and widgets |
-| Image & SVG | [image-svg.md](image-svg.md) | image, resvg, usvg, tiny-skia, cairo, fast_image_resize |
-| Text & Fonts | [text-fonts.md](text-fonts.md) | cosmic-text, fontdb, swash, fontdue |
+| Image & SVG | [image-svg.md](image-svg.md) | image, base64, resvg, usvg, tiny-skia, rgb, gif |
+| Text & Fonts | [text-fonts.md](text-fonts.md) | glyphon, cosmic-text, fontdb, harfrust, swash, skrifa |
 | Physics & Math | [physics.md](physics.md) | glam, bytemuck (Rapier2D removed per ADR 005) |
-| Async & Concurrency | [async-concurrency.md](async-concurrency.md) | tokio, futures-util, parking_lot, dashmap |
+| Async & Concurrency | [async-concurrency.md](async-concurrency.md) | tokio, futures-util, parking_lot |
 | System Integration | [system-integration.md](system-integration.md) | gio, zbus, sysinfo, libc |
 | Serialization & Utils | [serialization-utils.md](serialization-utils.md) | serde, serde_json, lru, memmap2, walkdir, dirs, log |
 | Rust Engineering | [rust-engineering.md](rust-engineering.md) | The Rust Book, std, Cargo, Clippy, API Guidelines |
@@ -33,17 +33,19 @@ This library enables AI coding agents to understand not just how individual libr
 
 | Library | Root Crate (dock) | Library Crate (wgpu-api) |
 |---------|-------------------|--------------------------|
-| wgpu | `30` (Vulkan) | (no dependency) |
+| wgpu | `30` (Vulkan) | `30` (internal backend dependency) |
 | glam | — | `0.29` |
 | rapier2d | — | **Removed** (ADR 005) |
-| cosmic-text | — | `0.19` |
+| cosmic-text | transitive via `wgpu-api` | `0.19` |
+| glyphon | transitive via `wgpu-api` | `0.12` (pinned Git revision) |
+| fontdb | transitive via `wgpu-api` | `0.23` (direct there; usvg also uses `0.24`) |
 | tokio | `1.54` (full) | — |
 | pipewire | `0.10.1` | — |
 | zbus | `6` | — |
 | gio | — | `0.21` (Linux-only GIO desktop activation) |
 | sysinfo | `0.40` | — |
 
-**Note:** The `wgpu-api` library crate has no wgpu dependency — it provides a pure-Rust abstraction over GPU operations. All wgpu usage is confined to the root crate. Do not introduce wgpu types into the wgpu-api public API.
+**Note:** `wgpu-api` has an internal direct `wgpu` dependency for its backend, but its public API is independent of wgpu types. The root crate also depends directly on wgpu for application rendering. Do not expose wgpu types from the `wgpu-api` public API.
 
 ## Cross-Dependency Interactions
 

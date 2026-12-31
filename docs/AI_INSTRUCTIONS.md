@@ -50,10 +50,10 @@ The `docs/reference/` directory contains detailed documentation for all major de
 | Wayland | `wayland.md` | wayland-client 0.31, wayland-protocols 0.32, smithay 0.20 |
 | PipeWire | `pipewire.md` | pipewire 0.10, pipewire-sys, libspa-sys |
 | UI & Widgets | `../architecture/gui.md` | Rust GUI models and widgets |
-| Image & SVG | `image-svg.md` | image 0.25, resvg 0.47, usvg 0.48, tiny-skia |
-| Text & Fonts | `text-fonts.md` | cosmic-text 0.18, fontdb, swash, fontdue |
-| Physics & Math | `physics.md` | rapier2d 0.36, nalgebra 0.35, glam 0.29, bytemuck |
-| Async | `async-concurrency.md` | tokio 1.54, parking_lot, dashmap, crossbeam |
+| Image & SVG | `image-svg.md` | image 0.25, base64 0.23, resvg/usvg 0.51, tiny-skia |
+| Text & Fonts | `text-fonts.md` | glyphon 0.12, cosmic-text 0.19, fontdb, HarfRust, Swash, Skrifa |
+| Physics & Math | `physics.md` | glam 0.29, bytemuck (Rapier2D removed per ADR 005) |
+| Async | `async-concurrency.md` | tokio 1.54, futures-util, parking_lot |
 | System | `system-integration.md` | zbus 6.0, sysinfo 0.40, libc |
 | Utils | `serialization-utils.md` | serde, lru, memmap2, walkdir, dirs |
 | Rust | `rust-engineering.md` | The Rust Book, Clippy, Cargo, API Guidelines |
@@ -115,8 +115,8 @@ These rules **must not be violated**:
 ### Memory Discipline
 
 - **Avoid unnecessary allocations and copies.** Pre-allocate vectors and arenas.
-- Use `mimalloc` for faster allocation (benchmark before enabling).
-- Use `crossbeam` lock-free structures where applicable.
+- Keep the default allocator unless profiling demonstrates a measurable benefit from changing it.
+- Prefer existing standard-library or Tokio channel primitives before adding concurrency dependencies.
 - PipeWire buffers are borrowed, not owned — release promptly.
 
 ## Coding Requirements
@@ -263,6 +263,8 @@ Run these commands to verify the current state of dependencies:
 cargo tree
 
 # Detect duplicate dependency versions
+python3 scripts/dependency_report.py
+# Inspect dependency paths when a duplicate needs investigation
 cargo tree -d
 
 # Check outdated dependencies
@@ -270,8 +272,9 @@ cargo install cargo-outdated
 cargo outdated
 
 # Check dependency security advisories
-cargo install cargo-audit
+cargo install cargo-audit --version 0.23.0 --locked
 cargo audit
+(cd wgpu-api && cargo audit)
 
 # Check unused dependencies
 cargo install cargo-machete

@@ -54,7 +54,7 @@ flowchart LR
 - Buffer release must happen promptly to avoid memory pressure.
 
 **Synchronization:**
-- Frame data sent to main thread via `crossbeam::channel` or `tokio::sync::mpsc`.
+- Frame data is sent to the main thread through existing bounded channel or shared-buffer interfaces.
 - Use `parking_lot::Mutex` for shared state that PipeWire and main thread both access.
 
 ## D-Bus Thread (Tokio Runtime)
@@ -125,13 +125,12 @@ flowchart LR
 ### Pattern 1: Channel-Based (Preferred)
 
 ```rust
-// Background thread sends results to main thread
-let (tx, rx) = crossbeam::channel::bounded(16);
-// or
-let (tx, rx) = tokio::sync::mpsc::channel(16);
+// Select one bounded channel appropriate to the thread:
+let (std_tx, std_rx) = std::sync::mpsc::sync_channel(16);
+let (async_tx, async_rx) = tokio::sync::mpsc::channel(16);
 
 // Main thread receives
-while let Ok(event) = rx.try_recv() {
+while let Ok(event) = std_rx.try_recv() {
     handle_event(event);
 }
 ```

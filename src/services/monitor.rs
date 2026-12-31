@@ -409,8 +409,7 @@ fn load_image_raw_rgba(path: &Path, target_size: u32) -> Option<(u32, u32, Vec<u
 
     if extension == "svg" {
         let svg_data = std::fs::read(path).ok()?;
-        let tree =
-            resvg::usvg::Tree::from_data(&svg_data, &resvg::usvg::Options::default()).ok()?;
+        let tree = library::parse_svg(&svg_data, &resvg::usvg::Options::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(target_size, target_size)?;
 
         let transform = resvg::tiny_skia::Transform::from_scale(
