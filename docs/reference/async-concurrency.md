@@ -6,7 +6,7 @@ Covers the direct `tokio`, `futures-util`, `parking_lot`, and `once_cell` depend
 
 ## 1. tokio
 
-**Version:** `1.54` (full features)
+**Version:** `1.54` (explicit runtime, sync, timer, and macro features; defaults disabled)
 
 ### Official Documentation
 
@@ -18,7 +18,11 @@ Covers the direct `tokio`, `futures-util`, `parking_lot`, and `once_cell` depend
 
 ### Architecture in Dock
 
-tokio is the async runtime for Dock. It provides the event loop for asynchronous operations like D-Bus communication, PipeWire stream management, and file I/O.
+tokio provides the async runtime for Dock's D-Bus communication and widget
+services. The direct dependency disables default features and enables the
+runtime, synchronization, timer, and macro features used by the application;
+`zbus` enables additional runtime/network features transitively. Inspect the
+resolved set with `cargo tree -e features -i tokio --locked`.
 
 #### Key Concepts
 
@@ -32,10 +36,8 @@ tokio is the async runtime for Dock. It provides the event loop for asynchronous
 
 tokio is used for:
 - D-Bus client and server communication via `zbus`
-- PipeWire stream management and buffer callbacks
-- File I/O for icon loading and configuration
-- System monitoring (CPU, memory, processes)
-- Background services and periodic tasks
+- Runtime, timers, and async channels in widget services
+- Background tasks coordinated with the Wayland/application threads
 
 #### Integration Notes
 

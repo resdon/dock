@@ -445,27 +445,23 @@ impl AppState {
             }
             dock.surface
                 .set_size(desired_surface_width, desired_surface_height);
-            if hidden {
-                // Resizing a hidden layer surface must also resize its 3px
-                // bottom reveal region; Wayland preserves the old region.
-                // Clone qh only when actually needed (width changed and dock is hidden).
-                let qh = self.qh.clone();
-                dock.update_input_region(crate::types::DockInputRegionUpdate {
-                    compositor_state,
-                    is_hidden: true,
-                    container_start_x: 0,
-                    container_width: if crate::app::dock_layout::is_vertical(&self.config.anchor) {
-                        desired_surface_height as i32
-                    } else {
-                        desired_surface_width as i32
-                    },
-                    manually_hidden: self.dock_manually_hidden,
-                    anchor: &self.config.anchor,
-                    qh: &qh,
-                });
-            } else {
-                dock.surface.wl_surface().commit();
-            }
+            // Wayland preserves an explicit input region across surface resizes.
+            // Refresh it while visible as well, or newly added rightmost icons
+            // remain outside the old region until the next hide/show transition.
+            let qh = self.qh.clone();
+            dock.update_input_region(crate::types::DockInputRegionUpdate {
+                compositor_state,
+                is_hidden: hidden,
+                container_start_x: 0,
+                container_width: crate::app::dock_layout::surface_row_length(
+                    desired_surface_width,
+                    desired_surface_height,
+                    &self.config.anchor,
+                ),
+                manually_hidden: self.dock_manually_hidden,
+                anchor: &self.config.anchor,
+                qh: &qh,
+            });
             changed = true;
         }
 

@@ -1,0 +1,14 @@
+Copyright 2021 The Pixelify Sans Project Authors
+(https://github.com/eifetx/Pixelify-Sans)
+Copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/latin-greek-cyrillic)
+
+The bundled Pixelify Sans and Noto Serif font files declare the SIL Open Font
+License, Version 1.1, in their OpenType name metadata. Google Fonts publishes
+both families under that license. The complete SIL Open Font License 1.1 text
+is included in this package in Unifont-OFL-1.1.txt and is available at
+https://scripts.sil.org/OFL.
+
+Family metadata:
+https://github.com/google/fonts/tree/main/ofl/pixelifysans
+https://github.com/google/fonts/tree/main/ofl/notoserif

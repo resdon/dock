@@ -1,8 +1,20 @@
 # Makefile for dock
 BINARY_NAME ?= dock
+BUILD_PROFILE ?= release
+INSTALL_BINARIES := dock-browser-bridge volume-widget monitor-widget network-widget \
+	keyboard-widget audio-widget bluetooth-widget settings-widget
+BUILD_BINARIES := $(sort $(BINARY_NAME) $(INSTALL_BINARIES))
+BUILD_DIR := target/$(BUILD_PROFILE)
+DIST_ARCH ?= $(shell uname -m)
+DIST_NAME ?= dock-linux-$(DIST_ARCH)
+DIST_ARCHIVE ?= $(DIST_NAME).tar.gz
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
+ifeq ($(PREFIX),$(HOME)/.local)
+DATADIR ?= $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME)/dock,$(PREFIX)/share/dock)
+else
 DATADIR ?= $(PREFIX)/share/dock
+endif
 
 # Support standard DESTDIR for packaging
 DESTDIR ?=
@@ -15,102 +27,51 @@ FINAL_DATADIR = $(DESTDIR)$(DATADIR)
 all: build
 
 # Build target: only compiles from source when Cargo.toml is present.
-# Precompiled release archives contain no Cargo.toml, so this is a no-op.
+# Binary distribution archives contain no Cargo.toml, so this is a no-op there.
 build:
 	@if [ -f Cargo.toml ]; then \
-		echo "Compiling $(BINARY_NAME) (release)..."; \
-		cargo build --release --bins; \
+		echo "Compiling $(BUILD_PROFILE) binaries..."; \
+		cargo build --profile $(BUILD_PROFILE) $(foreach bin,$(BUILD_BINARIES),--bin $(bin)) --locked; \
 	fi
 
 install: build
-	@echo "Installing $(BINARY_NAME) binary to $(FINAL_BINDIR)..."
-	mkdir -p $(FINAL_BINDIR)
-	@if [ -f $(BINARY_NAME) ]; then \
-		install -m 755 $(BINARY_NAME) $(FINAL_BINDIR)/$(BINARY_NAME); \
-	elif [ -f target/release/$(BINARY_NAME) ]; then \
-		install -m 755 target/release/$(BINARY_NAME) $(FINAL_BINDIR)/$(BINARY_NAME); \
-	else \
-		echo "Release build artifact not found for $(BINARY_NAME). Run 'make build' first." >&2; \
-		exit 1; \
-	fi
-	@if [ -f target/release/volume-widget ]; then \
-		install -m 755 target/release/volume-widget $(FINAL_BINDIR)/volume-widget; \
-	elif [ -f volume-widget ]; then \
-		install -m 755 volume-widget $(FINAL_BINDIR)/volume-widget; \
-	fi
-	@if [ -f target/release/monitor-widget ]; then \
-		install -m 755 target/release/monitor-widget $(FINAL_BINDIR)/monitor-widget; \
-	elif [ -f monitor-widget ]; then \
-		install -m 755 monitor-widget $(FINAL_BINDIR)/monitor-widget; \
-	fi
-	@if [ -f target/release/network-widget ]; then \
-		install -m 755 target/release/network-widget $(FINAL_BINDIR)/network-widget; \
-	elif [ -f network-widget ]; then \
-		install -m 755 network-widget $(FINAL_BINDIR)/network-widget; \
-	fi
-	@if [ -f target/release/keyboard-widget ]; then \
-		install -m 755 target/release/keyboard-widget $(FINAL_BINDIR)/keyboard-widget; \
-	elif [ -f keyboard-widget ]; then \
-		install -m 755 keyboard-widget $(FINAL_BINDIR)/keyboard-widget; \
-	fi
-	@if [ -f target/release/audio-widget ]; then \
-		install -m 755 target/release/audio-widget $(FINAL_BINDIR)/audio-widget; \
-	elif [ -f audio-widget ]; then \
-		install -m 755 audio-widget $(FINAL_BINDIR)/audio-widget; \
-	fi
-	@if [ -f target/release/bluetooth-widget ]; then \
-		install -m 755 target/release/bluetooth-widget $(FINAL_BINDIR)/bluetooth-widget; \
-	elif [ -f bluetooth-widget ]; then \
-		install -m 755 bluetooth-widget $(FINAL_BINDIR)/bluetooth-widget; \
-	fi
-	@if [ -f target/release/settings-widget ]; then \
-		install -m 755 target/release/settings-widget $(FINAL_BINDIR)/settings-widget; \
-	elif [ -f settings-widget ]; then \
-		install -m 755 settings-widget $(FINAL_BINDIR)/settings-widget; \
-	fi
-	@if [ -f target/release/dock-browser-bridge ]; then \
-		install -m 755 target/release/dock-browser-bridge $(FINAL_BINDIR)/dock-browser-bridge; \
-	elif [ -f dock-browser-bridge ]; then \
-		install -m 755 dock-browser-bridge $(FINAL_BINDIR)/dock-browser-bridge; \
-	fi
-	@if [ -f volume-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 volume-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop; \
-	fi
-	@if [ -f monitor-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 monitor-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/monitor-widget.desktop; \
-	fi
-	@if [ -f network-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 network-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/network-widget.desktop; \
-	fi
-	@if [ -f keyboard-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 keyboard-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/keyboard-widget.desktop; \
-	fi
-	@if [ -f audio-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 audio-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop; \
-	fi
-	@if [ -f bluetooth-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 bluetooth-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop; \
-	fi
-	@if [ -f settings-widget.desktop ]; then \
-		mkdir -p $(DESTDIR)$(PREFIX)/share/applications; \
-		install -m 644 settings-widget.desktop $(DESTDIR)$(PREFIX)/share/applications/settings-widget.desktop; \
-	fi
+	@echo "Installing required binaries to $(FINAL_BINDIR)..."
+	@set -eu; \
+		mkdir -p "$(FINAL_BINDIR)"; \
+		for bin in $(BUILD_BINARIES); do \
+			if [ -f "$(BUILD_DIR)/$$bin" ]; then source="$(BUILD_DIR)/$$bin"; \
+			elif [ -f "$$bin" ]; then source="$$bin"; \
+			else echo "Required binary $$bin is missing; build the complete install set first." >&2; exit 1; fi; \
+			install -m 755 "$$source" "$(FINAL_BINDIR)/$$bin"; \
+		done
+	@echo "Installing required desktop entries..."
+	@set -eu; \
+		applications_dir="$(DESTDIR)$(PREFIX)/share/applications"; \
+		mkdir -p "$$applications_dir"; \
+		for desktop in volume-widget.desktop monitor-widget.desktop network-widget.desktop \
+			keyboard-widget.desktop audio-widget.desktop bluetooth-widget.desktop settings-widget.desktop; do \
+			if [ ! -f "$$desktop" ]; then echo "Required desktop entry $$desktop is missing." >&2; exit 1; fi; \
+			install -m 644 "$$desktop" "$$applications_dir/$$desktop"; \
+		done
 	
 	@echo "Installing assets to $(FINAL_DATADIR)..."
-	mkdir -p $(FINAL_DATADIR)/fonts $(FINAL_DATADIR)/svg $(FINAL_DATADIR)/widgets \
-		$(FINAL_DATADIR)/browser-tabs $(FINAL_DATADIR)/scripts
+	mkdir -p $(FINAL_DATADIR)/widgets $(FINAL_DATADIR)/scripts
 	install -m 755 scripts/launcher.sh $(FINAL_DATADIR)/launcher.sh
 	install -m 755 scripts/install-browser-tabs.sh $(FINAL_DATADIR)/scripts/install-browser-tabs.sh
-	cp -r assets/fonts/. $(FINAL_DATADIR)/fonts/
-	cp -r assets/svg/. $(FINAL_DATADIR)/svg/
-	cp -r assets/browser-tabs/. $(FINAL_DATADIR)/browser-tabs/
+	mkdir -p $(DESTDIR)$(PREFIX)/share/licenses/dock $(DESTDIR)$(PREFIX)/share/doc/dock
+	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/dock/LICENSE
+	install -m 644 assets/licenses/Unifont-OFL-1.1.txt \
+		$(DESTDIR)$(PREFIX)/share/licenses/dock/Unifont-OFL-1.1.txt
+	install -m 644 assets/licenses/Google-Fonts-OFL-1.1-NOTICE.txt \
+		$(DESTDIR)$(PREFIX)/share/licenses/dock/Google-Fonts-OFL-1.1-NOTICE.txt
+	install -m 644 assets/licenses/Paper-icons-NOTICE.txt \
+		$(DESTDIR)$(PREFIX)/share/licenses/dock/Paper-icons-NOTICE.txt
+	install -m 644 assets/licenses/flag-icons-MIT.txt \
+		$(DESTDIR)$(PREFIX)/share/licenses/dock/flag-icons-MIT.txt
+	install -m 644 docs/asset-licensing.md $(DESTDIR)$(PREFIX)/share/doc/dock/asset-licensing.md
+	cp -r assets/. $(FINAL_DATADIR)/
 	cp -r config/widgets/. $(FINAL_DATADIR)/widgets/
+	rm -f "$(FINAL_DATADIR)/fonts/Final Draft.otf"
 
 	@echo "Indexing icon paths..."
 	bash ./scripts/list_icons.sh $(FINAL_DATADIR)/icon_list.txt
@@ -119,40 +80,28 @@ install: build
 
 dist: build
 	@echo "Creating release archive..."
-	rm -rf dock-linux-amd64 dock-linux-amd64.tar.gz
-	mkdir -p dock-linux-amd64/assets/fonts dock-linux-amd64/assets/svg dock-linux-amd64/assets/browser-tabs dock-linux-amd64/scripts dock-linux-amd64/config/widgets
-	cp target/release/$(BINARY_NAME) dock-linux-amd64/
-	cp target/release/dock-browser-bridge dock-linux-amd64/
-	cp target/release/volume-widget dock-linux-amd64/
-	cp volume-widget.desktop dock-linux-amd64/
-	cp target/release/monitor-widget dock-linux-amd64/
-	cp monitor-widget.desktop dock-linux-amd64/
-	cp target/release/network-widget dock-linux-amd64/
-	cp network-widget.desktop dock-linux-amd64/
-	cp target/release/keyboard-widget dock-linux-amd64/
-	cp keyboard-widget.desktop dock-linux-amd64/
-	cp target/release/audio-widget dock-linux-amd64/
-	cp audio-widget.desktop dock-linux-amd64/
-	cp target/release/bluetooth-widget dock-linux-amd64/
-	cp bluetooth-widget.desktop dock-linux-amd64/
-	cp target/release/settings-widget dock-linux-amd64/
-	cp settings-widget.desktop dock-linux-amd64/
-	cp Makefile dock-linux-amd64/
-	cp -r assets/fonts/. dock-linux-amd64/assets/fonts/
-	cp -r assets/svg/. dock-linux-amd64/assets/svg/
-	cp -r assets/browser-tabs/. dock-linux-amd64/assets/browser-tabs/
-	cp -r config/widgets/. dock-linux-amd64/config/widgets/
-	cp scripts/launcher.sh dock-linux-amd64/scripts/
-	cp scripts/install-browser-tabs.sh dock-linux-amd64/scripts/
-	cp scripts/list_icons.sh dock-linux-amd64/scripts/
-	chmod +x dock-linux-amd64/scripts/*.sh
-	tar -czvf dock-linux-amd64.tar.gz dock-linux-amd64
-	rm -rf dock-linux-amd64
-	@echo "Archive dock-linux-amd64.tar.gz successfully created!"
+	@set -eu; \
+		stage=$$(mktemp -d .dock-dist.XXXXXX); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		package="$$stage/$(DIST_NAME)"; \
+		mkdir -p "$$package/assets" "$$package/scripts" "$$package/config/widgets"; \
+		for bin in $(BUILD_BINARIES); do cp "$(BUILD_DIR)/$$bin" "$$package/"; done; \
+		cp volume-widget.desktop monitor-widget.desktop network-widget.desktop \
+			keyboard-widget.desktop audio-widget.desktop bluetooth-widget.desktop \
+			settings-widget.desktop "$$package/"; \
+		cp Makefile README.md LICENSE "$$package/"; \
+		mkdir -p "$$package/docs"; \
+		cp docs/asset-licensing.md "$$package/docs/"; \
+		cp -r assets/. "$$package/assets/"; \
+		cp -r config/widgets/. "$$package/config/widgets/"; \
+		cp scripts/launcher.sh scripts/install-browser-tabs.sh scripts/list_icons.sh "$$package/scripts/"; \
+		chmod +x "$$package/scripts"/*.sh; \
+		tar -czvf "$(DIST_ARCHIVE)" -C "$$stage" "$(DIST_NAME)"
+	@echo "Archive $(DIST_ARCHIVE) successfully created!"
 
 clean:
 	cargo clean
-	rm -f dock-linux-amd64.tar.gz
+	rm -f $(DIST_ARCHIVE)
 
 uninstall:
 	rm -f $(FINAL_BINDIR)/$(BINARY_NAME)
@@ -171,5 +120,39 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/settings-widget.desktop
-	rm -rf $(FINAL_DATADIR)
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/LICENSE
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/Unifont-OFL-1.1.txt
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/Google-Fonts-OFL-1.1-NOTICE.txt
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/Paper-icons-NOTICE.txt
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/flag-icons-MIT.txt
+	rm -f $(DESTDIR)$(PREFIX)/share/doc/dock/asset-licensing.md
+	rmdir $(DESTDIR)$(PREFIX)/share/licenses/dock 2>/dev/null || true
+	rmdir $(DESTDIR)$(PREFIX)/share/doc/dock 2>/dev/null || true
+	@set -eu; \
+		if [ -d assets ]; then \
+			find assets \( -type f -o -type l \) -print | while IFS= read -r source; do \
+				rel=$${source#assets/}; \
+				rm -f "$(FINAL_DATADIR)/$$rel"; \
+			done; \
+			find assets -mindepth 1 -depth -type d -print | while IFS= read -r source; do \
+				rel=$${source#assets/}; \
+				rmdir "$(FINAL_DATADIR)/$$rel" 2>/dev/null || true; \
+			done; \
+		fi; \
+		if [ -d config/widgets ]; then \
+			find config/widgets \( -type f -o -type l \) -print | while IFS= read -r source; do \
+				rel=$${source#config/widgets/}; \
+				rm -f "$(FINAL_DATADIR)/widgets/$$rel"; \
+			done; \
+			find config/widgets -mindepth 1 -depth -type d -print | while IFS= read -r source; do \
+				rel=$${source#config/widgets/}; \
+				rmdir "$(FINAL_DATADIR)/widgets/$$rel" 2>/dev/null || true; \
+			done; \
+		fi; \
+		rm -f "$(FINAL_DATADIR)/launcher.sh" \
+			"$(FINAL_DATADIR)/scripts/install-browser-tabs.sh" \
+			"$(FINAL_DATADIR)/fonts/Final Draft.otf" \
+			"$(FINAL_DATADIR)/icon_list.txt"; \
+		rmdir "$(FINAL_DATADIR)/scripts" "$(FINAL_DATADIR)/widgets" \
+			"$(FINAL_DATADIR)" 2>/dev/null || true
 	@echo "Uninstallation complete."

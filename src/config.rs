@@ -416,7 +416,7 @@ pub struct DockConfig {
     /// Date/time block time font size in points
     #[serde(default = "default_date_time_block_time_font_size")]
     pub date_time_block_time_font_size: u32,
-    /// Font family used by the clock, defaulting to the bundled Final Draft font.
+    /// Font family used by the clock, defaulting to the bundled Noto Serif font.
     #[serde(default = "default_date_time_block_time_font_family")]
     pub date_time_block_time_font_family: String,
     /// Clock baseline position relative to the default dock-aligned baseline.
@@ -430,7 +430,7 @@ pub struct DockConfig {
     /// Date/time block date font size in points
     #[serde(default = "default_date_time_block_date_font_size")]
     pub date_time_block_date_font_size: u32,
-    /// Font family used by the weekday and date, defaulting to the bundled Final Draft font.
+    /// Font family used by the weekday and date, defaulting to the bundled Noto Serif font.
     #[serde(default = "default_date_time_block_date_font_family")]
     pub date_time_block_date_font_family: String,
     /// Date-row baseline offset in the right column (legacy JSON key: date_time_block_day_month_y).
@@ -994,7 +994,7 @@ fn default_date_time_block_time_font_size() -> u32 {
     48
 }
 fn default_date_time_block_time_font_family() -> String {
-    "Final Draft".to_owned()
+    "Noto Serif".to_owned()
 }
 /// Default: 91px — combined with the default +11px offset, aligns the clock to dock icons.
 fn default_date_time_block_time_text_y() -> u32 {
@@ -1009,7 +1009,7 @@ fn default_date_time_block_date_font_size() -> u32 {
     24
 }
 fn default_date_time_block_date_font_family() -> String {
-    "Final Draft".to_owned()
+    "Noto Serif".to_owned()
 }
 /// Default: 78px — date baseline 24px above the dock-aligned clock.
 fn default_date_time_block_day_month_y() -> u32 {
@@ -2132,13 +2132,21 @@ impl DockConfig {
     fn migrate_legacy_date_time_font_families(&mut self) {
         if matches!(
             self.date_time_block_time_font_family.as_str(),
-            "7LED" | "Karmatic Arcade" | "Pixel Gamer Personal use" | "Typo Draft Demo"
+            "7LED"
+                | "Final Draft"
+                | "Karmatic Arcade"
+                | "Pixel Gamer Personal use"
+                | "Typo Draft Demo"
         ) {
             self.date_time_block_time_font_family = default_date_time_block_time_font_family();
         }
         if matches!(
             self.date_time_block_date_font_family.as_str(),
-            "Karmatic Arcade" | "Polarized" | "Typo Draft Demo" | "Pixel Gamer Personal use"
+            "Final Draft"
+                | "Karmatic Arcade"
+                | "Polarized"
+                | "Typo Draft Demo"
+                | "Pixel Gamer Personal use"
         ) {
             self.date_time_block_date_font_family = default_date_time_block_date_font_family();
         }
@@ -2558,8 +2566,8 @@ mod tests {
     #[test]
     fn date_time_font_family_defaults_validate_and_support_legacy_config() {
         let defaults = DockConfig::default();
-        assert_eq!(defaults.date_time_block_time_font_family, "Final Draft");
-        assert_eq!(defaults.date_time_block_date_font_family, "Final Draft");
+        assert_eq!(defaults.date_time_block_time_font_family, "Noto Serif");
+        assert_eq!(defaults.date_time_block_date_font_family, "Noto Serif");
 
         let mut serialized = serde_json::to_value(defaults.clone()).expect("serialize config");
         let fields = serialized
@@ -2569,8 +2577,8 @@ mod tests {
         fields.remove("date_time_block_date_font_family");
         let loaded: DockConfig =
             serde_json::from_value(serialized).expect("load legacy config without font fields");
-        assert_eq!(loaded.date_time_block_time_font_family, "Final Draft");
-        assert_eq!(loaded.date_time_block_date_font_family, "Final Draft");
+        assert_eq!(loaded.date_time_block_time_font_family, "Noto Serif");
+        assert_eq!(loaded.date_time_block_date_font_family, "Noto Serif");
 
         let custom = DockConfig {
             date_time_block_time_font_family: "  Custom Clock  ".to_owned(),
@@ -2579,19 +2587,34 @@ mod tests {
         }
         .validate();
         assert_eq!(custom.date_time_block_time_font_family, "Custom Clock");
-        assert_eq!(custom.date_time_block_date_font_family, "Final Draft");
+        assert_eq!(custom.date_time_block_date_font_family, "Noto Serif");
     }
 
     #[test]
     fn legacy_date_time_font_families_migrate_without_overriding_custom_fonts() {
+        let mut removed_bundled_font = DockConfig {
+            date_time_block_time_font_family: "Final Draft".to_owned(),
+            date_time_block_date_font_family: "Final Draft".to_owned(),
+            ..DockConfig::default()
+        };
+        removed_bundled_font.migrate_legacy_date_time_font_families();
+        assert_eq!(
+            removed_bundled_font.date_time_block_time_font_family,
+            "Noto Serif"
+        );
+        assert_eq!(
+            removed_bundled_font.date_time_block_date_font_family,
+            "Noto Serif"
+        );
+
         let mut older_legacy = DockConfig {
             date_time_block_time_font_family: "7LED".to_owned(),
             date_time_block_date_font_family: "Polarized".to_owned(),
             ..DockConfig::default()
         };
         older_legacy.migrate_legacy_date_time_font_families();
-        assert_eq!(older_legacy.date_time_block_time_font_family, "Final Draft");
-        assert_eq!(older_legacy.date_time_block_date_font_family, "Final Draft");
+        assert_eq!(older_legacy.date_time_block_time_font_family, "Noto Serif");
+        assert_eq!(older_legacy.date_time_block_date_font_family, "Noto Serif");
 
         let mut previous_default = DockConfig {
             date_time_block_time_font_family: "Pixel Gamer Personal use".to_owned(),
@@ -2601,11 +2624,11 @@ mod tests {
         previous_default.migrate_legacy_date_time_font_families();
         assert_eq!(
             previous_default.date_time_block_time_font_family,
-            "Final Draft"
+            "Noto Serif"
         );
         assert_eq!(
             previous_default.date_time_block_date_font_family,
-            "Final Draft"
+            "Noto Serif"
         );
 
         let mut older_default = DockConfig {
@@ -2614,14 +2637,8 @@ mod tests {
             ..DockConfig::default()
         };
         older_default.migrate_legacy_date_time_font_families();
-        assert_eq!(
-            older_default.date_time_block_time_font_family,
-            "Final Draft"
-        );
-        assert_eq!(
-            older_default.date_time_block_date_font_family,
-            "Final Draft"
-        );
+        assert_eq!(older_default.date_time_block_time_font_family, "Noto Serif");
+        assert_eq!(older_default.date_time_block_date_font_family, "Noto Serif");
 
         let mut previous_clock_default = DockConfig {
             date_time_block_time_font_family: "Karmatic Arcade".to_owned(),
@@ -2631,11 +2648,11 @@ mod tests {
         previous_clock_default.migrate_legacy_date_time_font_families();
         assert_eq!(
             previous_clock_default.date_time_block_time_font_family,
-            "Final Draft"
+            "Noto Serif"
         );
         assert_eq!(
             previous_clock_default.date_time_block_date_font_family,
-            "Final Draft"
+            "Noto Serif"
         );
 
         let mut custom = DockConfig {

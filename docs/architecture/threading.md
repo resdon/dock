@@ -33,12 +33,17 @@ flowchart LR
 
 **Constraints:**
 - **Must not block** on I/O operations (D-Bus, PipeWire, file system).
-- All wgpu operations must occur on this thread (device is not thread-safe by default).
+- Wayland dispatch, surfaces, and rendering are owned by this thread.
 - Wayland event queue must be dispatched regularly to avoid compositor timeouts.
+
+Standalone widget startup initializes the `wgpu-api` renderer on a short-lived
+worker while the main thread connects to Wayland and prepares widget state. The
+completed renderer is transferred to the main thread before widget construction;
+all subsequent GPU and Wayland operations remain on the main thread.
 
 **Key types:**
 - `wayland_client::EventQueue` — owned by main thread
-- `wgpu::Device` — created and used on main thread
+- `wgpu::Device` — used on main thread after standalone-widget initialization
 - `PhysicsWorld` — stepped on main thread at fixed 120 Hz
 
 ## PipeWire Thread

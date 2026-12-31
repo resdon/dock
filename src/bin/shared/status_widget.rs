@@ -42,6 +42,8 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 
 #[path = "widget_placement.rs"]
 mod widget_placement;
+#[path = "widget_renderer.rs"]
+mod widget_renderer;
 
 const NETWORK_PANEL_WIDTH: u32 = 163;
 const NETWORK_PANEL_HEIGHT: u32 = 192;
@@ -88,16 +90,12 @@ const MEDIA_POLL_TIMEOUT_MS: i32 = 1000;
 const BUTTON_LEFT: u32 = 0x110;
 const MAX_VISIBLE_AUDIO_STREAMS: usize = 3;
 const MAX_VISIBLE_BLUETOOTH_DEVICES: usize = 5;
-const WIDGET_FONT_FAMILY: &str = "Final Draft";
-const WIDGET_FONT_FILE: &str = "Final Draft.otf";
+const WIDGET_FONT_FAMILY: &str = "Noto Serif";
+const WIDGET_FONT_FILE: &str = "font.ttf";
 
 fn widget_font_data() -> Option<Vec<u8>> {
-    let project_font = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/fonts")
-        .join(WIDGET_FONT_FILE);
-    std::fs::read(project_font)
-        .or_else(|_| std::fs::read(PathBuf::from("/usr/share/dock/fonts").join(WIDGET_FONT_FILE)))
-        .ok()
+    let font_path = library::find_dock_data_file(format!("fonts/{WIDGET_FONT_FILE}"))?;
+    std::fs::read(font_path).ok()
 }
 
 fn register_widget_font(renderer: &mut wgpu_api::Renderer) -> Option<&'static str> {
@@ -191,18 +189,12 @@ fn keyboard_flag_texture_key(asset_code: &str) -> String {
 }
 
 fn keyboard_flag_svg_path(asset_code: &str) -> Option<PathBuf> {
-    let filename = format!("{asset_code}.svg");
-    let mut paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/svg/systray/flags")
-        .join(&filename)];
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        paths.push(data_home.join("dock/svg/systray/flags").join(&filename));
+    if !asset_code.chars().all(|character| {
+        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+    }) {
+        return None;
     }
-    paths.push(PathBuf::from("/usr/share/dock/svg/systray/flags").join(filename));
-    paths.into_iter().find(|path| path.is_file())
+    library::find_dock_data_file(format!("svg/systray/flags/{asset_code}.svg"))
 }
 
 fn audio_widget_icon_path(filename: &str) -> Option<PathBuf> {
@@ -213,22 +205,7 @@ fn audio_widget_icon_path(filename: &str) -> Option<PathBuf> {
         return None;
     }
 
-    let filename = PathBuf::from(filename);
-    let mut paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/svg/systray/audio-widget")
-        .join(&filename)];
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        paths.push(
-            data_home
-                .join("dock/svg/systray/audio-widget")
-                .join(&filename),
-        );
-    }
-    paths.push(PathBuf::from("/usr/share/dock/svg/systray/audio-widget").join(filename));
-    paths.into_iter().find(|path| path.is_file())
+    library::find_dock_data_file(format!("svg/systray/audio-widget/{filename}"))
 }
 
 fn rasterize_keyboard_flag(svg_data: &[u8]) -> Option<Vec<u8>> {
@@ -505,6 +482,7 @@ impl StatusWidgetKind {
 }
 
 pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
+    let renderer_init = widget_renderer::RendererInit::start()?;
     let settings = load_widget_settings(kind.config_name());
     let event_fd = Arc::new(create_eventfd()?);
     let (audio_tx, audio_rx) = mpsc::channel();
@@ -512,15 +490,6 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
     if matches!(kind, StatusWidgetKind::AudioMixer) {
         spawn_audio_monitor_with_notify_fd(audio_tx, audio_action_rx, Arc::clone(&event_fd));
     }
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("creating the renderer runtime")?;
-    let renderer = runtime
-        .block_on(wgpu_api::Renderer::new())
-        .map_err(|error| anyhow::anyhow!("initializing GPU renderer: {error}"))?;
-    library::services::resource_monitor::start_resource_monitor();
 
     let connection = Connection::connect_to_env().context("connecting to the Wayland display")?;
     let (globals, mut event_queue) = registry_queue_init::<StatusWidget>(&connection)
@@ -567,6 +536,8 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
         spawn_bluetooth_monitor(bluetooth_tx, bluetooth_action_rx);
     }
 
+    let renderer = renderer_init.finish()?;
+    library::services::resource_monitor::start_resource_monitor();
     let mut widget = StatusWidget::new(StatusWidgetInit {
         globals: &globals,
         qh: &qh,
@@ -3378,15 +3349,15 @@ mod tests {
     }
 
     #[test]
-    fn status_widgets_use_bundled_final_draft_font() {
-        let font_data = widget_font_data().expect("bundled Final Draft font should be available");
+    fn status_widgets_use_bundled_noto_serif_font() {
+        let font_data = widget_font_data().expect("bundled Noto Serif font should be available");
 
         assert!(font_data.starts_with(b"OTTO") || font_data.starts_with(b"\0\x01\0\0"));
-        assert_eq!(WIDGET_FONT_FAMILY, "Final Draft");
+        assert_eq!(WIDGET_FONT_FAMILY, "Noto Serif");
     }
 
     #[test]
-    fn network_text_commands_use_final_draft_without_changing_other_commands() {
+    fn network_text_commands_use_noto_serif_without_changing_other_commands() {
         let mut commands = vec![
             wgpu_api::DrawCommand::Text {
                 position: wgpu_api::Point::new(1.0, 2.0),

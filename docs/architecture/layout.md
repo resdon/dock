@@ -82,7 +82,8 @@ app row rather than an assumed horizontal strip. Popup surfaces open away from
 their parent dock edge, so a top-anchored dock places its window list and
 context menus below the dock. Running indicators stay below icons in horizontal
 docks; for a left-anchored vertical dock they render on the right side of each
-icon.
+icon. Resizing the row refreshes its Wayland input region even while visible,
+so newly added or removed apps do not leave stale click bounds.
 
 The visibility grip and Settings icon remain flush with the screen edge for
 every anchor: top/bottom docks use the matching horizontal edge, and vertical

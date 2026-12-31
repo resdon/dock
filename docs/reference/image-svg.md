@@ -30,6 +30,9 @@ The `image` crate provides raster image loading and saving. Dock uses it for app
 The root manifest enables BMP, DDS, EXR, farbfeld, GIF, HDR, ICO, JPEG, PNG,
 PNM, QOI, TGA, TIFF, and WebP support, plus Rayon-backed image operations.
 AVIF support is disabled; Dock does not use the AVIF encoder.
+These decoders remain enabled because runtime icon loading uses `image::open`
+on resolved raster paths; narrowing the format list could reject existing
+theme, application, or user-provided icons.
 
 ---
 

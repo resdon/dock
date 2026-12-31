@@ -51,7 +51,6 @@ than duplicating every manifest entry.
 | **usvg** | `0.51.0` | Transitive: `resvg` | SVG parsing, layout, and text |
 | **tiny-skia** | `0.12.0` | Transitive: `resvg` | CPU-side SVG raster canvas |
 | **base64** | `0.23.1` | Direct: root `dock` | Terminal image payloads; unified with `usvg` |
-| **rgb** | `0.8` | Direct: root `dock` | RGB pixel types |
 | **gif** | `0.14` | Direct: `wgpu-api` | Animated image decoding |
 
 ### Text & Fonts
@@ -59,7 +58,7 @@ than duplicating every manifest entry.
 | Library | Version | Ownership | Purpose |
 |---------|---------|-----------|---------|
 | **glyphon** | `0.12.0` at pinned Git revision | Direct: `wgpu-api` | wgpu text renderer and glyph atlas |
-| **cosmic-text** | `0.19` | Direct: `wgpu-api`; required by glyphon | Text shaping and layout |
+| **cosmic-text** | `0.19` | Transitive via pinned `glyphon` in `wgpu-api` | Text shaping and layout |
 | **fontdb** | `0.23` / `0.24` | Direct `wgpu-api` / transitive via `usvg` | Font discovery for GPU text / SVG text |
 | **harfrust** | `0.5.2` / `0.16.2` | Transitive via `cosmic-text` / `usvg` | Text shaping |
 | **swash** | `0.2.10` | Transitive via `cosmic-text` | Glyph rasterization |
@@ -79,7 +78,6 @@ types required by `cosmic-text`.
 | **tokio** | `1.54` | Async runtime (D-Bus, PipeWire, general async) |
 | **futures-util** | `0.3` | Future combinators and async utilities |
 | **parking_lot** | `0.12` | Timeout-based Mutex (prevents PipeWire threads from freezing) |
-| **once_cell** | `1.21` | Lazy static initialization |
 
 ### D-Bus & System Integration
 
@@ -115,7 +113,7 @@ types required by `cosmic-text`.
 |---------|---------|---------|
 | **tracing** | `0.1` | Structured logging, performance tracing, async task diagnostics |
 | **tracing-subscriber** | `0.3` | Tracing backend with env-filter support |
-| **criterion** | `0.5` | Benchmarking framework (dev-dependency) |
+| **criterion** | — | Not included; no benchmark targets are defined |
 | **tracy-client** | `0.16` | Optional root profiling feature |
 | **dhat** | `0.3` | Optional root heap profiling feature |
 
@@ -168,6 +166,7 @@ while wgpu-hal 30 accepts `5.4.0`.
 | 2026-11-10 | serde `1.0` → `1.0.229` | Latest stable version |
 | 2026-11-10 | Removed `lazy_static` | Consolidated with `once_cell` |
 | 2026-11-10 | Added `tracing`, `criterion`, `mimalloc`, `crossbeam` | Recommended observability and performance libraries |
+| 2026-12-31 | Removed direct `once_cell`, `rgb`, and `criterion` dependencies | No source or benchmark-target usage; `criterion` was dev-only |
 
 ### Active Duplicate Baseline
 

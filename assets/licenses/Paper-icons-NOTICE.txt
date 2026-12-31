@@ -1,0 +1,20 @@
+"Paper Icons" by Sam Hewitt.
+
+The following bundled NetworkManager animation frames are byte-identical to
+the corresponding files in Paper Icon Theme at the source revision below:
+
+Paper/24x24/animations/nm-stage01-connecting01.svg
+Paper/24x24/animations/nm-stage01-connecting02.svg
+Paper/24x24/animations/nm-stage01-connecting03.svg
+Paper/24x24/animations/nm-stage01-connecting04.svg
+Paper/24x24/animations/nm-stage01-connecting05.svg
+Paper/24x24/animations/nm-stage01-connecting06.svg
+Paper/24x24/animations/nm-stage01-connecting07.svg
+Paper/24x24/animations/nm-stage01-connecting08.svg
+Paper/24x24/animations/nm-stage01-connecting09.svg
+Paper/24x24/animations/nm-stage01-connecting10.svg
+Paper/24x24/animations/nm-stage01-connecting11.svg
+
+Source: https://github.com/snwh/paper-icon-theme/tree/aa3e8af7a1f0831a51fd7e638a4acb077a1e5188/Paper/24x24/animations
+License: Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/

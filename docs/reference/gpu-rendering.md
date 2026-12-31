@@ -22,9 +22,16 @@ Covers: **wgpu**, **Vulkan**, **wgpu-dmabuf**
 
 ### Architecture in Dock
 
-wgpu is the GPU rendering backend, used exclusively by the root crate (`dock`). The `wgpu-api` library crate **does not depend on wgpu** — it provides an abstraction layer that hides all wgpu types behind its own API. This means application code describes **what** to render, not **how** to allocate GPU buffers.
+`wgpu` is the GPU backend used by both the root application and `wgpu-api`.
+`wgpu-api` has a direct `wgpu 30` dependency for its backend implementation,
+while its public rendering API hides `wgpu` types from application callers.
+The root application also uses `wgpu` for DMA-BUF interop. Application code
+describes **what** to render through the `wgpu-api` interface rather than
+allocating backend buffers directly.
 
-**Critical:** wgpu types (`Device`, `Queue`, `Texture`, `Surface`) must never cross the `wgpu-api` crate boundary. All wgpu internals are confined to the root crate's `src/render/` and `src/app/` modules.
+**Critical:** wgpu types (`Device`, `Queue`, `Texture`, `Surface`) must not
+appear in the public `wgpu-api` API. They are used internally by the
+`wgpu-api` backend and by the root crate's `src/render/` DMA-BUF integration.
 
 #### Key Concepts
 
@@ -50,7 +57,10 @@ wgpu is the GPU rendering backend, used exclusively by the root crate (`dock`). 
 |-------------|---------------|-------|
 | `30.0.1` | Vulkan 1.3 | Unified version across the project |
 
-**Resolved:** The previous wgpu version mismatch (root: 30, wgpu-api: 0.20) has been resolved. The `wgpu-api` crate no longer depends on wgpu at all — it never imported any wgpu types. All wgpu usage is confined to the root crate.
+**Resolved:** The previous wgpu version mismatch (root: 30, `wgpu-api`: 0.20)
+has been resolved; both crates use wgpu `30.0.1`. The public `wgpu-api`
+surface remains independent of wgpu types, but its private backend depends on
+wgpu directly.
 
 ### Integration Points
 
@@ -62,7 +72,7 @@ wgpu is the GPU rendering backend, used exclusively by the root crate (`dock`). 
 
 ## 2. Vulkan
 
-**Version:** Vulkan 1.2 (wgpu-api), Vulkan 1.3 (root crate)
+**Version:** Vulkan backend selected by wgpu `30`; supported capabilities depend on the installed loader and driver.
 
 ### Official Documentation
 
@@ -121,7 +131,10 @@ Reference: [PipeWire DMA-BUF Sharing](https://docs.pipewire.org/devel/page_dma_b
 
 ### Architecture in Dock
 
-wgpu-dmabuf exports wgpu textures as DMA-BUFs for zero-copy Wayland surface presentation. This is the **export** direction (wgpu → Wayland), distinct from the **import** direction (PipeWire → wgpu).
+`wgpu-dmabuf` exports wgpu textures as DMA-BUFs for Wayland presentation. This
+is the **export** direction (wgpu → Wayland), distinct from the **import**
+direction (PipeWire → wgpu); whether a path is zero-copy depends on negotiated
+formats, modifiers, and the compositor/driver implementation.
 
 #### Key Concepts
 
@@ -157,9 +170,10 @@ The export flow:
 | Library | Version | Compatible wgpu | Notes |
 |---------|---------|----------------|-------|
 | wgpu-dmabuf | `0.1` | `30.0.1` | Depends on wgpu 30.0.1 |
-| wgpu-api | `0.1.0` | `30.0.1` | Custom GPU backend with wgpu 30 dependency |
+| wgpu-api | `0.1.0` | `30.0.1` | Public API hides backend wgpu types |
 
-**Resolved version mismatch:** All wgpu-dependent crates now use wgpu `30.0.1`. The `wgpu-api` library crate has no wgpu dependency — it provides a pure-Rust abstraction over GPU operations.
+**Resolved version mismatch:** All wgpu-dependent crates now use wgpu `30.0.1`.
+`wgpu-api` keeps backend implementation details behind its own public API.
 
 ## Common Issues
 

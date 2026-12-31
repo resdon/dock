@@ -42,7 +42,7 @@ Text string → cosmic-text (shape + layout) → swash (rasterize glyphs) → pi
 
 - cosmic-text is CPU-based. Cache shaped text for frequently displayed strings.
 - Font discovery uses `fontdb` internally.
-- Application fonts can be registered from owned byte data and selected by family name; the date/time clock, weekday/date, and context-menu/window-list text use bundled `Final Draft`. Popup text falls back to the renderer's default family if the asset is unavailable. Clock and date families are configurable through `date_time_block_time_font_family` and `date_time_block_date_font_family`.
+- Application fonts can be registered from owned byte data and selected by family name; the date/time clock, weekday/date, and context-menu/window-list text use bundled Noto Serif (`assets/fonts/font.ttf`). Popup text falls back to the renderer's default family if the asset is unavailable. Clock and date families are configurable through `date_time_block_time_font_family` and `date_time_block_date_font_family`; saved configs naming the removed `Final Draft` font migrate to Noto Serif.
 - Supports OpenType features (kerning, ligatures, small caps).
 - Integrates with the Smithay ecosystem for Wayland applications.
 
@@ -190,7 +190,7 @@ These are essential references for correct international text, glyph shaping, fo
 
 | Library | Version | Ownership / Notes |
 |---------|---------|-------------------|
-| cosmic-text | `0.19` | Direct in `wgpu-api`; required by glyphon |
+| cosmic-text | `0.19` | Transitive through pinned `glyphon` in `wgpu-api` |
 | fontdb | `0.23` / `0.24` | Direct in `wgpu-api` / transitive via `usvg` |
 | glyphon | `0.12` at pinned Git revision | Direct in `wgpu-api`; pin preserves its lru update |
 | harfrust | `0.5.2` / `0.16.2` | Transitive via cosmic-text / usvg |
@@ -217,5 +217,5 @@ The active `ttf-parser 0.25.1` dependency is reported by RustSec as unmaintained
 - **Text changes**: Visual inspection of rendered text
 - **Font changes**: Verify font discovery and loading
 - **Shaping changes**: Test with various Unicode scripts
-- **Date/time fonts**: Verify `Final Draft` for the clock and weekday/date.
+- **Date/time fonts**: Verify Noto Serif for the clock and weekday/date.
 - Clock and date font families are configurable through `date_time_block_time_font_family` and `date_time_block_date_font_family`.

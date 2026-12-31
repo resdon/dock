@@ -3,9 +3,9 @@ name: CI
 
 on:
   push:
-    branches: ["1.6.1"]
+    branches: ["1.6.2"]
   pull_request:
-    branches: ["1.6.1"]
+    branches: ["1.6.2"]
   workflow_dispatch:
 
 permissions:
@@ -102,6 +102,14 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace --all-features --locked
+
+      - name: Set up Node.js for browser extension tests
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Run browser extension tests
+        run: node --test assets/browser-tabs/tests/*.test.cjs
 
       # --------------------------------------------------------
       # Dependency Inspection

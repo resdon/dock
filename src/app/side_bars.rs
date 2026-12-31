@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use wayland_client::Proxy;
@@ -170,17 +169,7 @@ pub(super) fn keyboard_flag_texture(
     }
 
     let filename = format!("{asset_code}.svg");
-    let mut asset_paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/svg/systray/flags")
-        .join(&filename)];
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        asset_paths.push(data_home.join("dock/svg/systray/flags").join(&filename));
-    }
-    asset_paths.push(PathBuf::from("/usr/share/dock/svg/systray/flags").join(&filename));
-    let asset_path = asset_paths.into_iter().find(|path| path.is_file())?;
+    let asset_path = crate::find_dock_data_file(format!("svg/systray/flags/{filename}"))?;
     let svg_data = fs::read(asset_path).ok()?;
 
     use resvg::tiny_skia::{Pixmap, Transform};

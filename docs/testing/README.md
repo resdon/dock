@@ -1,20 +1,20 @@
 # WAYDOCK — Testing and Quality Control
 
-This directory contains the testing infrastructure and documentation for the Waydock project.
+This directory contains Dock testing procedures, tooling, and validation status.
 
-## 8-Layer Quality Control Pipeline
+## Testing tools and execution status
 
 | Layer | Description | Files |
 |-------|-------------|-------|
-| 0. **Testing Protocol** | **Mandatory 22-phase AI agent testing & verification protocol** | `TESTING_PROTOCOL.md` |
-| 1. Static Analysis | Rust compilation, Clippy, formatting, dependency checks | `scripts/check.sh` |
-| 2. Profiling | CPU and RAM profiling with perf, heaptrack, Massif, Tracy | `profiling.md` |
-| 3. GPU Validation | wgpu error scopes, Vulkan validation, RenderDoc, MangoHud | `gpu-validation.md` |
-| 4. Compatibility Tests | Wayland compatibility test framework | `../tests/compatibility.rs` |
-| 5. Visual Regression | Screenshot comparison with tolerance-based testing | `visual-regression.md` |
-| 6. Fuzzing | cargo-fuzz targets for config, scene, geometry, animation | `fuzzing.md` |
-| 7. AI Code Audit | Independent code audit instructions for AI agents | `AI_AUDIT.md` |
-| 8. CI Pipeline | GitHub Actions automated checks on push/PR | `../.github/workflows/ci.yml` |
+| Testing protocol | Required agent verification guidance; it is not itself an automated test suite | `TESTING_PROTOCOL.md` |
+| Static analysis | Local check script; CI runs root formatting, compilation, Clippy, tests, and release build | `../../scripts/check.sh`, `../../.github/workflows/ci.yml` |
+| Profiling | Optional local CPU/RAM measurement procedures | `profiling.md` |
+| GPU validation | Manual GPU/Vulkan debugging procedures; no GPU device is provided by standard CI | `gpu-validation.md` |
+| Compositor compatibility | Four ignored placeholder tests; actual compositor behavior needs the manual matrix | `compositor-compatibility.md`, `../../tests/compatibility.rs` |
+| Visual regression | Manual screenshot comparison procedures | `visual-regression.md` |
+| Fuzzing | Optional fuzz targets and stress procedures | `fuzzing.md` |
+| Independent audit | Human/agent review checklist | `AI_AUDIT.md` |
+| CI pipeline | Automated checks on pushes/PRs to `1.6.2` | `../../.github/workflows/ci.yml` |
 
 ## Testing Protocol
 
@@ -105,14 +105,20 @@ See [AI_AUDIT.md](AI_AUDIT.md) for the independent code audit template covering:
 
 ## CI Pipeline
 
-The GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push and PR:
+The single GitHub Actions workflow (`../../.github/workflows/ci.yml`) runs on pushes
+and pull requests to `1.6.2`, and contains these independent jobs:
 
-1. **Static Analysis** — fmt, check, clippy, tests, dependency duplicates
-2. **Dependency Security** — cargo audit
-3. **Physics Tests** — wgpu-api physics test suite
-4. **Documentation** — cargo doc build
+1. **Rust Static Analysis** — root formatting, check, strict Clippy, workspace
+   tests, browser extension tests, dependency baseline, and release binaries.
+2. **MSRV Compatibility** — root and standalone `wgpu-api` checks with Rust 1.89.0.
+3. **Dependency Security** — `cargo audit` for both independent lockfiles.
+4. **wgpu-api Tests** — standalone formatting, check, strict Clippy, and tests.
+5. **Build Documentation** — root and standalone `wgpu-api` rustdoc builds.
 
-**Note:** GPU integration tests require a Vulkan-capable runner with Wayland, which is not available on standard GitHub Actions runners. These must be run locally or on a self-hosted runner.
+The four tests in `tests/compatibility.rs` are ignored placeholders, not live
+integration tests. Standard GitHub-hosted CI does not provide a compositor or a
+representative DMA-BUF GPU setup, so GPU/Wayland behavior requires the manual
+procedure or a suitably provisioned self-hosted runner.
 
 ## Testing Stack Summary
 

@@ -18,6 +18,15 @@ pub fn surface_size(app_count: usize, cross_axis_size: u32, anchor: &DockAnchor)
     }
 }
 
+/// Returns the app-row extent within a dock surface in logical pixels.
+pub(crate) fn surface_row_length(width: u32, height: u32, anchor: &DockAnchor) -> i32 {
+    if is_vertical(anchor) {
+        height as i32
+    } else {
+        width as i32
+    }
+}
+
 /// Maps physical surface coordinates to the horizontal virtual row used by
 /// existing icon layout and interaction logic.
 pub fn pointer_to_row(x: f32, y: f32, surface_width: f32, anchor: &DockAnchor) -> (f32, f32) {
@@ -68,8 +77,8 @@ pub fn vertical_point(x: f32, y: f32, surface_width: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_vertical, pointer_in_surface_rect, pointer_to_row, pointer_to_surface, surface_size,
-        vertical_point, vertical_rect,
+        is_vertical, pointer_in_surface_rect, pointer_to_row, pointer_to_surface,
+        surface_row_length, surface_size, vertical_point, vertical_rect,
     };
     use crate::config::DockAnchor;
 
@@ -83,6 +92,26 @@ mod tests {
         assert!(is_vertical(&DockAnchor::Right));
         assert!(!is_vertical(&DockAnchor::Top));
         assert!(!is_vertical(&DockAnchor::Bottom));
+    }
+
+    #[test]
+    fn surface_input_extent_tracks_growth_to_the_ninth_icon() {
+        let old_size = surface_size(8, 72, &DockAnchor::Bottom);
+        let new_size = surface_size(9, 72, &DockAnchor::Bottom);
+        let vertical_size = surface_size(9, 72, &DockAnchor::Left);
+
+        assert_eq!(
+            surface_row_length(old_size.0, old_size.1, &DockAnchor::Bottom),
+            464
+        );
+        assert_eq!(
+            surface_row_length(new_size.0, new_size.1, &DockAnchor::Bottom),
+            520
+        );
+        assert_eq!(
+            surface_row_length(vertical_size.0, vertical_size.1, &DockAnchor::Left),
+            520
+        );
     }
 
     #[test]

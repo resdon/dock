@@ -39,6 +39,8 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 
 #[path = "shared/widget_placement.rs"]
 mod widget_placement;
+#[path = "shared/widget_renderer.rs"]
+mod widget_renderer;
 #[path = "shared/widget_style.rs"]
 mod widget_style;
 
@@ -184,15 +186,8 @@ const KILL_BUTTON_WIDTH: f64 = 29.0;
 const KILL_BUTTON_HEIGHT: f64 = 20.0;
 
 fn main() -> Result<()> {
+    let renderer_init = widget_renderer::RendererInit::start()?;
     let settings = load_widget_settings("monitor-widget");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("creating the renderer runtime")?;
-    let renderer = runtime
-        .block_on(wgpu_api::Renderer::new())
-        .map_err(|error| anyhow::anyhow!("initializing GPU renderer: {error}"))?;
-    library::services::resource_monitor::start_resource_monitor();
 
     let connection = Connection::connect_to_env().context("connecting to the Wayland display")?;
     let (globals, mut event_queue) = registry_queue_init::<MonitorWidget>(&connection)
@@ -208,6 +203,8 @@ fn main() -> Result<()> {
     let _monitor = spawn_system_monitor(snapshot_tx, Arc::clone(&event_fd), refresh_interval)
         .context("starting the system monitor")?;
 
+    let renderer = renderer_init.finish()?;
+    library::services::resource_monitor::start_resource_monitor();
     let mut widget = MonitorWidget::new(&globals, &qh, renderer, settings)?;
     event_queue.roundtrip(&mut widget)?;
     let requested_output_name = widget_placement::requested_output_name();

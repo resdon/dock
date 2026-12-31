@@ -27,20 +27,8 @@ pub fn get_launcher_path() -> Option<PathBuf> {
         return Some(manifest_script);
     }
 
-    // Installed packages may keep a user-specific launcher in XDG_DATA_HOME.
-    let data_home = env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
-        let home = env::var("HOME").unwrap_or_default();
-        format!("{}/.local/share", home)
-    });
-    let user_path = Path::new(&data_home).join("dock/launcher.sh");
-    if user_path.is_file() {
-        return Some(user_path);
-    }
-
-    // Arch package installation path (PKGBUILD installs launcher.sh here).
-    let system_path = Path::new("/usr/share/dock/launcher.sh");
-    if system_path.is_file() {
-        return Some(system_path.to_path_buf());
+    if let Some(installed_script) = crate::find_dock_data_file("launcher.sh") {
+        return Some(installed_script);
     }
 
     // Last-resort development lookup, retained for manually copied binaries.

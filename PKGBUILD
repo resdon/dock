@@ -1,10 +1,12 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.6.1
+pkgver=1.6.2
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
-license=('custom')
+# The bundled asset set contains separate and not-yet-fully-verified terms; see
+# docs/asset-licensing.md in the source tree and the installed documentation.
+license=('MIT' 'OFL-1.1' 'CC-BY-SA-4.0' 'custom')
 depends=(
   'wayland'
   'wayland-protocols'
@@ -27,6 +29,7 @@ makedepends=(
   'rust'
   'cargo'
   'pkgconf'
+  'clang'
 )
 # Source tarball contains the full project tree: wgpu-api/, Cargo.lock, scripts/,
 # assets/, src/, and Cargo.toml.
@@ -42,7 +45,16 @@ build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release --all-features --bins
+  cargo build --frozen --release --all-features \
+    --bin dock \
+    --bin dock-browser-bridge \
+    --bin volume-widget \
+    --bin monitor-widget \
+    --bin network-widget \
+    --bin keyboard-widget \
+    --bin audio-widget \
+    --bin bluetooth-widget \
+    --bin settings-widget
 }
 
 check() {
@@ -52,6 +64,18 @@ check() {
 
 package() {
   cd "$pkgname-$pkgver"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 assets/licenses/Unifont-OFL-1.1.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Unifont-OFL-1.1.txt"
+  install -Dm644 assets/licenses/Google-Fonts-OFL-1.1-NOTICE.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Google-Fonts-OFL-1.1-NOTICE.txt"
+  install -Dm644 assets/licenses/Paper-icons-NOTICE.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Paper-icons-NOTICE.txt"
+  install -Dm644 assets/licenses/flag-icons-MIT.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/flag-icons-MIT.txt"
+  install -Dm644 docs/asset-licensing.md \
+    "$pkgdir/usr/share/doc/$pkgname/asset-licensing.md"
+
   # Binary
   install -Dm755 "target/release/dock" "$pkgdir/usr/bin/dock"
   install -Dm755 "target/release/volume-widget" "$pkgdir/usr/bin/volume-widget"
@@ -81,12 +105,9 @@ package() {
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"
   install -Dm755 "scripts/install-browser-tabs.sh" \
     "$pkgdir/usr/share/dock/scripts/install-browser-tabs.sh"
-  install -d "$pkgdir/usr/share/dock/fonts" "$pkgdir/usr/share/dock/svg" \
-    "$pkgdir/usr/share/dock/widgets" "$pkgdir/usr/share/dock/browser-tabs"
-  cp -r assets/fonts/. "$pkgdir/usr/share/dock/fonts/"
-  cp -r assets/svg/. "$pkgdir/usr/share/dock/svg/"
+  install -d "$pkgdir/usr/share/dock/widgets"
+  cp -r assets/. "$pkgdir/usr/share/dock/"
   cp -r config/widgets/. "$pkgdir/usr/share/dock/widgets/"
-  cp -r assets/browser-tabs/. "$pkgdir/usr/share/dock/browser-tabs/"
 
   # Generate System Icon Cache Index
   chmod +x scripts/list_icons.sh

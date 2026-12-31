@@ -1,8 +1,8 @@
 # Dock
 
-[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.5.0)](https://github.com/resdon/dock/actions/workflows/ci.yml)
+[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.6.2)](https://github.com/resdon/dock/actions/workflows/ci.yml)
 
-A lightweight, high-performance Wayland dock written in Rust
+A GPU-accelerated Wayland dock and application launcher written in Rust.
 
 ![Dock Demo](showcase.gif)
 
@@ -15,24 +15,24 @@ A lightweight, high-performance Wayland dock written in Rust
 - **Context Menu**: Right-click an icon to access app-specific actions (e.g., "Open in Incognito Mode").
 - **Pins**: Pin or unpin applications, and drag-and-drop icons to reorder them anywhere on the dock.
 - **Wayland Native**: Built with Layer Shell and Foreign Toplevel protocols for smooth integration.
-- **Fast & Transparent**: Low resource consumption with seamless transparent animations.
-- **RAM & CPU**: ~152 MB PSS (exclusive) | ~6–13% CPU (0.1 cores), ~70 FPS continuous rendering.
+- **Animated transparency**: Smooth show/hide transitions and responsive dock interactions.
 - **Desktop & Steam Integration**: Resolves application icons, `.desktop` files, and Steam game launcher shortcuts dynamically.
 - **D-Bus Support**: Integrates with system protocols for dynamic window management, drag-and-drop handling, and running status indicators.
 - **Mounted-drive widget**: A separate 240×240 top-right Wayland panel displays mounted-volume icons, used/total/free capacity, and usage meters.
 - **Standalone media widgets**: Separate volume-mixer and Bluetooth panels provide audio sliders/mute controls, Bluetooth scanning, and device pairing/connection actions.
 - **Dock Settings**: Click the system icon beside the bottom visibility handle to configure dock position, auto-hide, date/time and status icons, and dock icon size; Apply saves the settings and restarts Dock to apply them.
 
-## Supported Compositors (Wayland)
+## Wayland compositor compatibility
 
-`dock` works on any Wayland compositor supporting `wlr-layer-shell-unstable-v1` and `wlr-foreign-toplevel-management-unstable-v1`:
+Dock requires the `wlr-layer-shell-unstable-v1` and
+`wlr-foreign-toplevel-management-unstable-v1` protocols for its main dock and
+window list. Protocol presence alone does not establish compositor compatibility.
+`labwc` is the documented development target; compositor-specific runtime
+verification is tracked in the [compatibility matrix](docs/testing/compositor-compatibility.md).
 
-- **labwc** (Primary target / recommended)
-- **Sway**
-- **Hyprland**
-- **Wayfire**
-- **river**
-- **COSMIC**
+The matrix lists `labwc`, `Sway`, `Hyprland`, `Wayfire`, `river`, and `COSMIC`
+as candidates to test. Do not treat them as verified support until their matrix
+entries have recorded a successful manual run.
 
 ## Prerequisites & Dependencies
 
@@ -43,39 +43,26 @@ A lightweight, high-performance Wayland dock written in Rust
 
 Ensure the following build tools and development libraries are installed on your system:
 
-- **Build Tools**: `make`, `gcc`, `pkg-config`
-- **Wayland Libraries**: `wayland-client`, `wayland-protocols`
-- **Input & Graphics**: `libxkbcommon`, `fontconfig`, `mesa` (Vulkan)
-- **System Services**: `dbus`, `pipewire`
+- **Build Tools**: `make`, a C toolchain, `pkg-config`, and `clang`/`libclang`
+- **Wayland & graphics development libraries**: Wayland protocols, XKB, Vulkan,
+  Fontconfig, GLib/GIO, and PipeWire/SPA headers
+- **Runtime integrations**: Wayland, D-Bus, and PipeWire; WirePlumber/`wpctl`,
+  BlueZ, and `nethogs` are needed only for their corresponding optional controls
 
 #### Installing Dependencies on Arch Linux:
 ```bash
-sudo pacman -S --needed base-devel cargo wayland wayland-protocols libxkbcommon fontconfig dbus mesa pipewire
+sudo pacman -S --needed base-devel cargo clang wayland wayland-protocols libxkbcommon fontconfig dbus mesa pipewire
 ```
 
 #### Installing Dependencies on Ubuntu / Debian:
 ```bash
 sudo apt update
-sudo apt install -y build-essential cargo pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libfontconfig1-dev libdbus-1-dev libegl1-mesa-dev pipewire
+sudo apt install -y build-essential cargo pkg-config clang libclang-dev libwayland-dev wayland-protocols libxkbcommon-dev libfontconfig1-dev libdbus-1-dev libglib2.0-dev libegl1-mesa-dev libvulkan-dev libpipewire-0.3-dev libspa-0.2-dev pipewire
 ```
 
 ## Installation
 
-### Pre-compiled Binary
-Download and extract the [latest release archive](https://github.com/resdon/dock/releases/latest/download/dock-linux-amd64.tar.gz):
-```bash
-tar -xzf dock-linux-amd64.tar.gz
-cd dock-linux-amd64
-make install
-```
-Or download via terminal:
-```bash
-curl -sSL https://github.com/resdon/dock/releases/latest/download/dock-linux-amd64.tar.gz | tar -xz
-cd dock-linux-amd64
-make install
-```
-
-### Building From Source
+### Build and install from source
 
 ### 1. Clone the Repository
 ```bash
@@ -84,22 +71,36 @@ cd dock
 ```
 
 ### 2. Build and Install
-Compile the binary in release mode and install it to system PATH (`/usr/local/bin`):
+By default, `make install` builds the required dock, widget, and browser-bridge
+binaries and installs them under `$HOME/.local`, including assets under
+`${XDG_DATA_HOME:-$HOME/.local/share}/dock`. It honors `DESTDIR` for staging
+and accepts `PREFIX`, `BINDIR`, and `DATADIR` overrides. When using a
+nonstandard data directory, set `DOCK_DATA_DIR` to that directory when running
+Dock. No prebuilt
+GitHub release archive is currently published; `make dist` only creates a local
+archive and does not upload it.
 
 ```bash
 make install
 ```
 
-*Alternatively, build manually via Cargo:*
+For quicker local iteration, `make install BUILD_PROFILE=release-fast` uses an
+opt-in profile with ThinLTO disabled and 16 codegen units. The default remains
+the normal optimized `release` profile; use it for release builds and runtime
+performance comparisons. Both profiles build only the dock, browser bridge,
+and widget binaries installed by this target (not the standalone `test` and
+`monitor` binaries), and use the checked-in lockfile.
+
+*Alternatively, build Dock alone manually via Cargo:*
 ```bash
-cargo build --release
+cargo build --release --locked --bin dock
 ```
 
 When running Dock from a debug build, build every binary before launching it:
 
 ```bash
-cargo build --bins
-cargo run --bin dock
+cargo build --bins --locked
+cargo run --locked --bin dock
 ```
 
 `cargo run --bin dock` alone builds only Dock. The status strip starts the
@@ -113,7 +114,7 @@ messaging host and load the matching unpacked extension. From a source checkout,
 build the native host and register it with:
 
 ```bash
-cargo build --release --bin dock-browser-bridge
+cargo build --release --locked --bin dock-browser-bridge
 DOCK_BROWSER_BRIDGE="$PWD/target/release/dock-browser-bridge" \
   bash scripts/install-browser-tabs.sh
 ```
@@ -122,11 +123,11 @@ For an installed package, run `/usr/share/dock/scripts/install-browser-tabs.sh`;
 for `make install`, run
 `DOCK_BROWSER_BRIDGE="$HOME/.local/bin/dock-browser-bridge" bash "$HOME/.local/share/dock/scripts/install-browser-tabs.sh"`.
 The script registers the native host but does not install or enable an extension.
-Then load the matching extension folder: in Firefox open `about:debugging`,
-choose **This Firefox → Load Temporary Add-on**, and select
-`assets/browser-tabs/firefox/manifest.json`; in Chromium-family browsers open
+The installer prints the installed extension directories. In Firefox open
+`about:debugging`, choose **This Firefox → Load Temporary Add-on**, and select
+the printed `firefox/manifest.json`; in Chromium-family browsers open
 `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and
-select `assets/browser-tabs/chromium/`. Restart the browser after registering
+select the printed `chromium/` directory. Restart the browser after registering
 the native host. Firefox's temporary add-on must be loaded again after a browser
 restart.
 
@@ -137,7 +138,7 @@ display volume as unavailable. URLs are not sent to Dock; arbitrary native
 applications with private tab models are not discoverable through a universal
 Wayland API.
 
-### 3. Launching the Dock
+### Launching the Dock
 
 #### Run in Background (CLI):
 ```bash
@@ -266,7 +267,8 @@ a **Bluetooth Devices** desktop entry with a Bluetooth icon.
 ### Widget configuration
 
 Bundled JSON templates for every standalone widget are in `config/widgets/` and
-are installed under `/usr/share/dock/widgets/`. To override a widget, copy its
+are installed under `$HOME/.local/share/dock/widgets` by the default
+`make install` target. To override a widget, copy its
 template to `~/.config/dock/widgets/<widget-name>.json`; user values are merged
 over the bundled defaults, and omitted keys retain their defaults. Values are
 validated and bounded before use.
@@ -298,7 +300,7 @@ binaries are resolved beside the dock executable or from `PATH`.
 
 ```text
 dock/
-├── assets/          # Bundled fonts and connection indicator icons
+├── assets/          # Bundled fonts, SVGs, browser extensions, and artwork
 ├── scripts/         # Launcher and icon listing scripts
 ├── src/             # Core Rust source files
 │   ├── app/         # Dock widgets, popups, and GPU draw command builders
@@ -320,90 +322,59 @@ dock/
 
 ## License
 
-Distributed under the MIT License.
+Dock's original source code is licensed under the [MIT License](LICENSE).
+Bundled fonts and other assets may have separate terms; see the
+[asset-licensing audit](docs/asset-licensing.md). The unresolved asset
+provenance listed there must be cleared before redistributing binaries.
 
 
-## Rendering Architecture
+## Rendering and resource use
 
-The dock uses **100% GPU rendering** via wgpu with DMA-BUF zero-copy sharing to the Wayland compositor. All surfaces — main dock, popups, side bars, and status panels — render through `DrawCommand`-based GPU pipelines. There is no CPU pixel buffer rendering or Slint dependency.
+The main dock and GPU-backed popup/widget surfaces use `wgpu`; Wayland
+DMA-BUF presentation depends on the compositor and graphics stack. Some
+auxiliary surfaces use cached Wayland shared-memory buffers, so not every pixel
+is rendered through the GPU. See the [renderer architecture](docs/architecture/renderer.md)
+and [GPU validation guide](docs/testing/gpu-validation.md) for implementation
+details and runtime checks. CPU, RAM, frame rate, and process VRAM vary by
+workload and hardware; optional `[RESOURCE]` telemetry can be enabled with
+`DOCK_RESOURCE_PROFILE=1` rather than relying on fixed performance claims.
 
-### GPU Features
-- **Persistent vertex buffers** — eliminates per-primitive GPU buffer allocation (~3,750/sec reduced to 2/sec)
-- **Cross-frame text cache** — skips cosmic-text shaping for static text, reducing CPU usage by ~20%
-- **Content-hash caching** — skips render passes for static popups (context menu, Bluetooth)
-- **Format-aware video upload** — BGRx/BGRA frames upload directly without intermediate copies
-- **Lazy TextManager** — defers GPU font loading until first popup needs text rendering
+## Tray and status widgets
 
-### Performance
-
-CPU, RAM, frame rate, and driver-reported process VRAM vary with compositor,
-hardware, output configuration, and active animations. Use the periodic
-`[RESOURCE]` telemetry when enabled for measurements from the current workload
-rather than treating historical point estimates as a fixed baseline. It is off
-by default; set `DOCK_RESOURCE_PROFILE=1` to enable it.
-
-## Tray and status strip
-
-The dock supports StatusNotifierItem (SNI) clients and renders the tray in a dedicated box to the left of the centered application dock. Right-clicking a tray icon opens a dock-native GPU-rendered context menu. The bottom status panel shows keyboard layout, network throughput, and date/time.
-
-Application icons are loaded at 512px source resolution when possible and downsampled with Lanczos-3 filtering. Icon cache format version 4 ensures older low-resolution cache entries are reloaded.
+The centered app row is flanked by a StatusNotifierItem tray and a utility
+shortcut panel. Keyboard layout, network throughput, and date/time appear in a
+pass-through strip below the row. The tray and status panels have independent
+surfaces and input regions; see the [layout](docs/architecture/layout.md) and
+[interaction](docs/architecture/interaction.md) documentation for details.
 
 ### PipeWire audio mixer
 
 A speaker control opens an in-dock quick mixer for output/input volume, mute,
 default device selection, and active application stream volume. It uses
 WirePlumber's `wpctl` from a background worker; `pavucontrol` is an optional
-launch target for its full mixer UI. See [AUDIO_WIDGET.md](AUDIO_WIDGET.md) for
-runtime requirements and troubleshooting.
+launch target for its full mixer UI. It requires a working PipeWire/WirePlumber
+session; `pavucontrol` is optional.
 ### Bluetooth device manager
 
 A Bluetooth glyph next to the speaker opens a compact BlueZ device panel. It
 shows the local adapter power state, connected devices first, paired devices,
 and newly discovered devices. The panel can power the adapter, start/stop its
 own discovery session, pair new devices, and connect or disconnect known ones.
-BlueZ D-Bus calls run in a dedicated worker thread so pairing and connection
-operations do not block the Wayland event loop. See [BLUETOOTH_WIDGET.md](BLUETOOTH_WIDGET.md)
-for the agent requirement and troubleshooting.
+BlueZ D-Bus operations run off the Wayland event loop. The app-row layout,
+input behavior, and application-launch policy are documented in the
+[layout](docs/architecture/layout.md), [interaction](docs/architecture/interaction.md),
+and [launch manager](docs/architecture/launch-manager.md) guides.
 
-### Tray and system widget sidecar
+## Reporting problems
 
-The Rclone, process, PipeWire audio, and Bluetooth controls are rendered in a
-separate compact subsurface immediately to the right of the main dock. Its
-position follows the negotiated dock width as running applications are added
-or removed; it does not contribute to the main app-row width. StatusNotifierItem
-registration supports both freedesktop and KDE watcher names, including a
-compatibility watcher when a Wayland session exposes only one. Right-clicking a
-tray icon opens the dock's action menu. See [`TRAY_AND_WIDGET_BAR.md`](TRAY_AND_WIDGET_BAR.md)
-for diagnostics and implementation notes.
+Report reproducible issues on the [GitHub issue tracker](https://github.com/resdon/dock/issues).
+Include the Dock version, compositor/version, GPU and driver, output scale, the
+steps that reproduce the problem, and relevant sanitized logs. Do not attach
+private configuration, browser URLs, or unredacted process information.
 
+## Further technical documentation
 
-### Sidecar status layout
-
-The native tray icons occupy a separate 76×72 rounded box to the left of the centered application dock. Steam and qBittorrent icons are laid out in a two-column grid, matching the right-hand 76×72 utility box. The right box contains Rclone, Processes, Audio, and Bluetooth. Keyboard layout, network throughput, and date/time are displayed in a 34px-high, 360px-minimum panel centered below the app row. These sidecars do not affect the main dock's width, and both side boxes follow the dock whenever the app row resizes. The bottom status panel is click-through; the layer surface remains overlay-only with exclusive zone 0.
-
-
-## Three-region dock status layout
-
-The application dock remains a compact centered app row. Native StatusNotifierItem
-icons (including Steam and qBittorrent when they register with the session watcher)
-render in a separate rounded tray box immediately to the left. Rclone, process,
-audio, and Bluetooth shortcuts render in a matching box immediately to the right.
-Both side boxes follow the current app-row geometry and do not contribute to the
-main layer-surface width. Keyboard layout, network transfer rates, and date/time
-render in a centered passive strip directly below the app row. The bottom strip
-is click-through; the dock's visible input region is limited to the app row and
-the side boxes retain their own input regions.
-
-
-### Recent layout and launcher fixes
-
-- The left SNI tray now uses the same 76×72 rounded box footprint as the right widget panel, arranging icons in a two-column grid.
-- Additional SNI icons wrap into extra rows instead of stretching the tray horizontally.
-- Application clicks, middle-click new-instance requests, file drops, and desktop actions go through `LaunchManager`. Linux desktop entries and URI targets use GIO; explicit command argv is never shell-parsed. `DBusActivatable` entries retain GIO semantics, and required environment/cwd/file/activation behavior is checked against backend capabilities. Ordinary WezTerm icon launches use Labwc's exact shell-free host command `wezterm` with Mesa's EGL vendor manifest selected; file opens and desktop actions remain GIO requests.
-- In Labwc sessions, Dock propagates the valid `QT_QPA_PLATFORMTHEME` assignment from `labwc/environment` to application launch routes so Qt apps use the same platform theme as Labwc keybind launches. Only plain `KEY=VALUE` lines are read (not shell `export` syntax); explicit per-pin environment set/remove values take precedence. D-Bus-activated services may not receive per-request environment overrides.
-- Ordered legacy pin arrays migrate to `~/.config/dock/pins.json` schema v3 with stable pin IDs and a compatibility target for unresolved app IDs. The UI continues to use an app-ID projection while the persistent target remains distinct from window/application identity.
-- The normalized GTK/Qt scale behavior is an explicit launch policy (opt out with `DOCK_PRESERVE_APP_SCALE=1`). WezTerm's bare host command keeps the Labwc-compatible scale policy and skips Dock's activation token; only its EGL vendor selection is changed, while its user configuration and other inherited launch environment remain available. The Mesa vendor override applies only to ordinary WezTerm icon activation, not file opens or desktop actions. Runtime errors and missing-window timeouts are diagnostic only and never trigger a second launch. Unsupported per-pin environment, cwd, or activation requirements are reported rather than silently discarded. GIO D-Bus activation may not inherit per-process environment overrides; Dock reports that limitation instead of silently retrying with a second process.
-- `scripts/launcher.sh` is an explicit compatibility adapter for unresolved legacy pins, not the general desktop-entry launch path. Source builds resolve it from `CARGO_MANIFEST_DIR`; installed Arch builds use `/usr/share/dock/launcher.sh`.
-- WezTerm pins retain the canonical `org.wezfurlong.wezterm.desktop` identity. Ordinary icon launches use the bare host `wezterm` command with `__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`; Dock does not force llvmpipe or override WezTerm's renderer/configuration. The previously tested container workaround is no longer part of Dock, packaging, or runtime requirements. File opens and desktop actions remain GIO desktop-entry requests.
-- Launch failures, unsupported capabilities, process exits, and no-window observation timeouts are reported through Dock's warning/error tracing. `DOCK_LAUNCH_DEBUG=1` additionally enables detailed output capture for the legacy launcher adapter; it does not change native GIO dispatch. Debug logs are written to `~/.local/state/dock/launch.log` (or `$XDG_STATE_HOME/dock/launch.log`); override the path with `DOCK_LAUNCH_DEBUG_LOG`. The file is user-only readable and may grow while debug mode is enabled, so unset the variable after reproducing an issue.
-- Dock and each GPU-backed standalone widget can print a `[RESOURCE]` process snapshot to stderr after startup and every 10 seconds: CPU, RSS/PSS, process GPU utilization, and process VRAM when the driver exposes those counters. Telemetry is disabled by default; set `DOCK_RESOURCE_PROFILE=1` to enable it, and use `DOCK_RESOURCE_INTERVAL_SECS=5` to sample every five seconds. PSS is proportional accounting, and GPU metrics show `N/A` rather than substituting device-wide values when per-process counters are unavailable.
+The [architecture index](docs/architecture/SYSTEM_MAP.md) and
+[known-issues list](docs/architecture/known_issues.md) contain engineering
+details and current limitations; they are maintained separately from this
+user-facing overview.

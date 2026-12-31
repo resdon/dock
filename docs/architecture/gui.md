@@ -245,7 +245,7 @@ remote/cloud mounts, with names sorted alphabetically within each group.
 Double-clicking a visible volume row opens its mount point with the user's default
 file manager through `xdg-open`; a single click does not launch anything. Capacity
 is best-effort: inaccessible or zero-sized mounts have no meter value.
-Mounted-volume text uses the bundled `Final Draft` font and the shared widget
+Mounted-volume text uses the bundled `Noto Serif` font and the shared widget
 palette: the heading and volume names are light blue, capacity/usage text and
 meters are green, empty/scanning states are yellow, and unavailable capacity or
 scan errors are red. The row layout and controls are unchanged. Shared typography
@@ -253,7 +253,7 @@ and semantic color tokens are maintained in `src/bin/shared/widget_style.rs` for
 reuse by standalone widgets.
 
 The standalone Dock Settings panel reuses this status-widget renderer and the
-bundled Final Draft font. It provides anchor selection, auto-hide/date-time/
+bundled Noto Serif font. It provides anchor selection, auto-hide/date-time/
 status-icon switches, a bounded dock icon-size control, and an Apply action
 that saves the complete existing `DockConfig` before requesting Dock restart.
 
@@ -371,7 +371,7 @@ application rows and their Kill buttons are included in each render model,
 keeping command-buffer size bounded even when the host has many processes. The
 close button exits the executable.
 The monitor follows the shared standalone-widget style template in
-`src/bin/shared/widget_style.rs`: it uses the bundled `Final Draft` font, light
+`src/bin/shared/widget_style.rs`: it uses the bundled `Noto Serif` font, light
 blue title/table headings, red Kill heading, and yellow unavailable values.
 
 `services::system_monitor` samples process CPU/RAM using `sysinfo`, process disk

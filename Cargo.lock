@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -632,12 +632,10 @@ dependencies = [
  "launch-core",
  "libc",
  "miette",
- "once_cell",
  "os_pipe",
  "parking_lot",
  "pipewire",
  "resvg",
- "rgb",
  "serde",
  "serde_json",
  "smithay-client-toolkit",
@@ -3771,7 +3769,6 @@ name = "wgpu-api"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "cosmic-text",
  "fontdb 0.23.0",
  "gif",
  "glam",
@@ -3779,7 +3776,6 @@ dependencies = [
  "half",
  "log",
  "miette",
- "once_cell",
  "raw-window-handle",
  "thiserror",
  "tracing",

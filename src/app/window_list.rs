@@ -1982,24 +1982,10 @@ fn audio_stream_for_application_at<'a>(
 }
 
 fn audio_mute_icon_path(filename: &str) -> Option<std::path::PathBuf> {
-    let filename = std::path::PathBuf::from(filename);
-    let mut paths = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/svg/systray/audio-widget")
-        .join(&filename)];
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
-        })
-    {
-        paths.push(
-            data_home
-                .join("dock/svg/systray/audio-widget")
-                .join(&filename),
-        );
+    if std::path::Path::new(filename).file_name()?.to_str()? != filename {
+        return None;
     }
-    paths.push(std::path::PathBuf::from("/usr/share/dock/svg/systray/audio-widget").join(filename));
-    paths.into_iter().find(|path| path.is_file())
+    crate::find_dock_data_file(format!("svg/systray/audio-widget/{filename}"))
 }
 
 fn ensure_audio_mute_textures(
@@ -2952,7 +2938,7 @@ mod tests {
                 item_bottom: 100.0,
                 scale: 1.0,
                 text_color: (255, 255, 255),
-                font_family: Some("Final Draft"),
+                font_family: Some("Noto Serif"),
                 unmuted_icon: Some(wgpu_api::TextureId::new(1)),
                 muted_icon: Some(wgpu_api::TextureId::new(2)),
             },
@@ -2994,7 +2980,7 @@ mod tests {
                 item_bottom: 100.0,
                 scale: 1.0,
                 text_color: (255, 255, 255),
-                font_family: Some("Final Draft"),
+                font_family: Some("Noto Serif"),
                 unmuted_icon: None,
                 muted_icon: None,
             },
@@ -3015,7 +3001,7 @@ mod tests {
             16.0,
             wgpu_api::Color::WHITE,
             0.0,
-            Some("Final Draft"),
+            Some("Noto Serif"),
         );
 
         assert!(matches!(
@@ -3024,7 +3010,7 @@ mod tests {
                 content,
                 font_family,
                 ..
-            } if content == "Firefox\ntitle" && font_family == "Final Draft"
+            } if content == "Firefox\ntitle" && font_family == "Noto Serif"
         ));
     }
 

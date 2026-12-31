@@ -1,19 +1,13 @@
 //! Reusable typography and semantic color template for standalone widgets.
 
-use std::path::PathBuf;
-
 /// Shared typography and semantic color tokens for standalone widgets.
-pub(super) const FONT_FAMILY: &str = "Final Draft";
-const FONT_FILE: &str = "Final Draft.otf";
+pub(super) const FONT_FAMILY: &str = "Noto Serif";
+const FONT_FILE: &str = "font.ttf";
 
 /// Loads the bundled widget font, falling back to the installed font directory.
 pub(super) fn font_data() -> Option<Vec<u8>> {
-    let project_font = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/fonts")
-        .join(FONT_FILE);
-    std::fs::read(project_font)
-        .or_else(|_| std::fs::read(PathBuf::from("/usr/share/dock/fonts").join(FONT_FILE)))
-        .ok()
+    let font_path = library::find_dock_data_file(format!("fonts/{FONT_FILE}"))?;
+    std::fs::read(font_path).ok()
 }
 
 /// Registers the shared widget font with the renderer when its asset is available.

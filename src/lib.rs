@@ -11,6 +11,7 @@ use std::path::Path;
 pub mod app;
 pub mod cache;
 pub mod config;
+pub mod data_files;
 pub mod diagnostics;
 pub mod dock_control;
 pub mod error;
@@ -36,6 +37,7 @@ pub mod resolvers;
 pub mod services;
 pub mod state;
 pub mod types;
+pub use data_files::find_dock_data_file;
 pub mod widget_config;
 
 pub use geometry::*;

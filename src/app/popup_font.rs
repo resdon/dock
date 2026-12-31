@@ -1,23 +1,16 @@
 //! Bundled font support for popup text.
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
-const POPUP_FONT_FAMILY: &str = "Final Draft";
-const POPUP_FONT_FILE: &str = "Final Draft.otf";
+const POPUP_FONT_FAMILY: &str = "Noto Serif";
+const POPUP_FONT_FILE: &str = "font.ttf";
 static POPUP_FONT_DATA: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
 fn popup_font_data() -> Option<&'static [u8]> {
     POPUP_FONT_DATA
         .get_or_init(|| {
-            let project_asset = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/fonts")
-                .join(POPUP_FONT_FILE);
-            std::fs::read(project_asset)
-                .or_else(|_| {
-                    std::fs::read(PathBuf::from("/usr/share/dock/fonts").join(POPUP_FONT_FILE))
-                })
-                .ok()
+            let font_path = crate::find_dock_data_file(format!("fonts/{POPUP_FONT_FILE}"))?;
+            std::fs::read(font_path).ok()
         })
         .as_deref()
 }
@@ -79,7 +72,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn popup_text_uses_final_draft_when_registered() {
+    fn popup_text_uses_noto_serif_when_registered() {
         let command = text_command(
             wgpu_api::Point::new(0.0, 0.0),
             "Window title".to_owned(),
@@ -97,11 +90,11 @@ mod tests {
     }
 
     #[test]
-    fn bundled_final_draft_font_is_available() {
-        let font_data = popup_font_data().expect("bundled Final Draft font should be available");
+    fn bundled_noto_serif_font_is_available() {
+        let font_data = popup_font_data().expect("bundled Noto Serif font should be available");
 
         assert!(font_data.starts_with(b"OTTO") || font_data.starts_with(b"\0\x01\0\0"));
-        assert_eq!(POPUP_FONT_FAMILY, "Final Draft");
+        assert_eq!(POPUP_FONT_FAMILY, "Noto Serif");
     }
 
     #[test]

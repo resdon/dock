@@ -7,7 +7,6 @@ use wayland_client::Proxy;
 
 use crate::config::DockConfig;
 use crate::types::DockInstance;
-use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use wgpu_api::Renderer as WgpuRenderer;
 
@@ -34,8 +33,8 @@ static DATE_TIME_CACHE: Mutex<CachedDateTime> = Mutex::new(CachedDateTime {
 
 const DEFAULT_ALIGNED_TIME_BASELINE: f32 = 108.0 - 60.0 + (60.0 + 48.0) / 2.0;
 const DEFAULT_DATE_TIME_BASELINE: f32 = DEFAULT_ALIGNED_TIME_BASELINE;
-const DATE_TIME_FONT_FAMILY: &str = "Final Draft";
-const DATE_TIME_FONT_FILE: &str = "Final Draft.otf";
+const DATE_TIME_FONT_FAMILY: &str = "Noto Serif";
+const DATE_TIME_FONT_FILE: &str = "font.ttf";
 const DATE_DETAILS_LEFT_SHIFT: f32 = 12.0;
 static DATE_TIME_FONT_DATA: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 /// Conservative glyph-width estimates used only to choose a safe initial text size.
@@ -45,14 +44,8 @@ const DETAILS_GLYPH_WIDTH_EM: f32 = 0.70;
 fn date_time_font_data() -> Option<&'static [u8]> {
     DATE_TIME_FONT_DATA
         .get_or_init(|| {
-            let project_asset = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/fonts")
-                .join(DATE_TIME_FONT_FILE);
-            std::fs::read(project_asset)
-                .or_else(|_| {
-                    std::fs::read(PathBuf::from("/usr/share/dock/fonts").join(DATE_TIME_FONT_FILE))
-                })
-                .ok()
+            let font_path = crate::find_dock_data_file(format!("fonts/{DATE_TIME_FONT_FILE}"))?;
+            std::fs::read(font_path).ok()
         })
         .as_deref()
 }
@@ -645,7 +638,7 @@ mod tests {
     #[test]
     fn date_time_text_commands_use_the_configured_font_families() {
         let config = crate::config::DockConfig::default();
-        assert_eq!(config.date_time_block_time_font_family, "Final Draft");
+        assert_eq!(config.date_time_block_time_font_family, "Noto Serif");
 
         let command = date_time_text_command(
             "08:47 PM".to_owned(),
@@ -662,7 +655,7 @@ mod tests {
                 font_family: Some(font_family),
                 max_width: 96.0,
                 ..
-            } if font_family == "Final Draft"
+            } if font_family == "Noto Serif"
         ));
 
         let date_command = date_time_text_command(
@@ -679,17 +672,16 @@ mod tests {
                 font_family: Some(font_family),
                 max_width: 96.0,
                 ..
-            } if font_family == "Final Draft"
+            } if font_family == "Noto Serif"
         ));
     }
 
     #[test]
-    fn bundled_final_draft_font_is_available_to_the_date_column() {
-        let font_data =
-            date_time_font_data().expect("bundled Final Draft font should be available");
+    fn bundled_noto_serif_font_is_available_to_the_date_column() {
+        let font_data = date_time_font_data().expect("bundled Noto Serif font should be available");
 
         assert!(font_data.starts_with(b"OTTO") || font_data.starts_with(b"\0\x01\0\0"));
-        assert_eq!(DATE_TIME_FONT_FAMILY, "Final Draft");
+        assert_eq!(DATE_TIME_FONT_FAMILY, "Noto Serif");
     }
 
     #[test]
@@ -776,7 +768,7 @@ mod tests {
             wgpu_api::Point::new(288.0, 98.0),
             16.0,
             wgpu_api::Color::WHITE,
-            Some("Final Draft"),
+            Some("Noto Serif"),
         );
         assert!(matches!(
             command,
@@ -784,7 +776,7 @@ mod tests {
                 content,
                 font_family,
                 ..
-            } if content == "23 December '26" && font_family == "Final Draft"
+            } if content == "23 December '26" && font_family == "Noto Serif"
         ));
     }
 

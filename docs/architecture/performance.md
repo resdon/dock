@@ -72,6 +72,16 @@ Input event → Wayland dispatch → Interaction processing → Physics step →
 - **Solution**: wgpu caches pipelines automatically; ensure consistent pipeline descriptors.
 - **Strategy**: Pre-create pipelines at initialization, not per-frame.
 
+### Standalone Widget Startup
+
+- Standalone widgets initialize their wgpu renderer on a temporary startup
+  worker while the main thread connects to Wayland, reads widget configuration,
+  and starts the widget's initial monitor.
+- The completed renderer is transferred to the main thread before the widget
+  is constructed; Wayland dispatch and all subsequent rendering stay on that
+  thread. The worker exists only during startup and does not add steady-state
+  CPU or memory work.
+
 ### Dock App-State Cache
 
 - The ordered dock app list and running-window grouping are invalidated only when pinned or window state changes.

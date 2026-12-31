@@ -50,7 +50,7 @@ active XKB group with the configured `grp:alt_shift_toggle` shortcut through
 `ydotool`; the current selection is updated after the helper succeeds. This
 requires the `ydotool` daemon and permission to access `/dev/uinput`. The widget
 does not modify compositor configuration. Keyboard text uses the bundled
-`Final Draft` font.
+`Noto Serif` font.
 
 ## Threading and Resource Ownership
 
@@ -64,7 +64,7 @@ when their visible snapshot changes.
 
 Both panels use non-exclusive `wlr-layer-shell` surfaces and require compositor
 DMA-BUF support. The network panel is 163×192 logical pixels and uses the bundled
-`Final Draft` font with 22px title and 16px body text to show link and interface
+`Noto Serif` font with 22px title and 16px body text to show link and interface
 labels, separate receive/transmit rates, link quality, and ping. Its
 conditional fault badge shares the title row instead of reserving a separate row. The
 `Ping` row reports round-trip time to the family-matched Cloudflare
@@ -73,7 +73,7 @@ the first output; launches from the dock place the panel beside the clicked
 status strip on that output.
 
 The keyboard panel is 148×104 logical pixels. It shows available and selected
-layouts in the bundled `Final Draft` font, with available text in light blue,
+layouts in the bundled `Noto Serif` font, with available text in light blue,
 the selected layout in green, and bundled flag icons for recognized layouts.
 Clicking a visible available-layout flag emits the configured XKB group-toggle
 chord until that layout is selected; clicking the selected flag does nothing.
@@ -110,7 +110,7 @@ remains capped at 100%. The output slider marks the 100% unity-gain point. The
 full-mixer button requests its existing `LaunchMixer` action. Audio
 snapshots stay off the Wayland thread and are polled by the host at up to
 one-second intervals; rapid slider actions are coalesced by the audio service.
-Its panel uses the bundled `Final Draft` font,
+Its panel uses the bundled `Noto Serif` font,
 with a light-blue title and output label, green available/input status, yellow
 stream heading, and red unavailable-service status, matching the status styling
 used by the Network and Keyboard panels. Output and input device identifiers are
@@ -119,8 +119,9 @@ The Output row uses the bundled speaker icon, switching to headphones when the
 default output name identifies a headset; Input uses the microphone icon, and
 the application-stream section uses the audio-card icon. These SVGs live in
 `assets/svg/systray/audio-widget/`, are rasterized and uploaded through the
-renderer-owned texture API, and resolve from the project tree, XDG user data, or
-`/usr/share/dock` when installed.
+renderer-owned texture API, and resolve through Dock's shared asset search:
+`DOCK_DATA_DIR`, the source tree for development builds, XDG user data,
+`/usr/local/share/dock`, or `/usr/share/dock`.
 Their current volume percentages appear below each slider, whose circular thumb
 tracks the displayed level. Output is bounded at 153% and input at 100%; streams
 remain bounded at 200%.
@@ -138,7 +139,7 @@ power and this widget's own discovery session, then pair/connect/disconnect
 visible devices by their BlueZ object paths. It displays up to five devices and
 keeps D-Bus calls off the Wayland/render thread. When BlueZ is unavailable, the
 panel reports that state rather than inventing device data. Its labels use the
-bundled `Final Draft` font with a 22px title and 16px primary text. The title and
+bundled `Noto Serif` font with a 22px title and 16px primary text. The title and
 available devices use light blue, powered/connected states use green, paired/off
 and scanning states use yellow, and service/action errors use red.
 

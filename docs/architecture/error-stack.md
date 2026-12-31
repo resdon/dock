@@ -25,7 +25,7 @@ This document defines the final, recommended error-handling stack for the Dock p
 | **Security checking** | `cargo-audit` | — | Known vulnerability detection |
 | **Dependency checking** | `cargo-deny` | — | License and policy enforcement |
 | **Performance diagnostics** | `perf` | — | CPU profiling and hotspot analysis |
-| **Benchmarking** | `criterion` | 0.5 | Microbenchmarks for physics, text, image ops |
+| **Benchmarking** | — | — | No benchmark dependency or targets are currently configured |
 | **Development backtraces** | `color-eyre` | 0.6 | Colored backtraces with diagnostic context |
 
 ---
@@ -244,13 +244,15 @@ perf script | stackcollapse-perf | flamegraph > perf.svg
 perf top -p $(pgrep dock)
 ```
 
-### 14. criterion (Benchmarking)
+### 14. Criterion (Not Currently Configured)
 
-**Why**: Statistical microbenchmarks for CPU-bound operations: physics simulation, text layout, image processing.
+Criterion can provide statistical microbenchmarks for CPU-bound operations such
+as physics simulation, text layout, and image processing, but Dock currently
+defines no benchmark targets and does not include Criterion.
 
 **In Dock**:
-- `wgpu-api/Cargo.toml`: `criterion` as dev-dependency
-- Place benchmarks in `wgpu-api/benches/`
+- Add Criterion as a dev-dependency only when a concrete benchmark target is
+  introduced; place standalone `wgpu-api` benchmarks in `wgpu-api/benches/`.
 
 **Pattern**:
 ```rust

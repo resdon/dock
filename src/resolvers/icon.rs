@@ -180,12 +180,14 @@ pub fn find_icon_path(root_dir: &str, target_name: &str) -> Option<PathBuf> {
 pub fn search_icon_list_file(query: &str) -> Option<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
 
-    let candidate_paths = [
+    let mut candidate_paths = vec![
         get_icon_list_path(),
         PathBuf::from("./icon_list.txt"),
         PathBuf::from(format!("{}/.local/share/dock/icon_list.txt", home)),
-        PathBuf::from("/usr/share/dock/icon_list.txt"),
     ];
+    if let Some(installed_index) = crate::find_dock_data_file("icon_list.txt") {
+        candidate_paths.push(installed_index);
+    }
 
     let list_path = candidate_paths.into_iter().find(|p| p.exists())?;
     let file = File::open(list_path).ok()?;
@@ -322,32 +324,25 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
 fn find_bundled_ui_icon(icon_name: &str) -> Option<PathBuf> {
     // Keep this list explicit so unrelated nested assets, such as keyboard flags, are not scanned.
     let asset_dirs = ["systray", "systray/volume-widget", "buttons"];
-    let mut roots: Vec<PathBuf> = asset_dirs
-        .iter()
-        .map(|directory| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/svg")
-                .join(directory)
-        })
-        .collect();
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        roots.extend(
-            asset_dirs
-                .iter()
-                .map(|directory| data_home.join("dock/svg").join(directory)),
-        );
+    let icon_path = Path::new(icon_name);
+    if icon_path.file_name()?.to_str()? != icon_name {
+        return None;
     }
-    roots.extend(
-        asset_dirs
-            .iter()
-            .map(|directory| PathBuf::from("/usr/share/dock/svg").join(directory)),
-    );
-    find_icon_in_roots(icon_name, roots)
+    let filename = match icon_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some("svg") => icon_path.file_name()?.to_os_string(),
+        Some(_) => return None,
+        None => format!("{icon_name}.svg").into(),
+    };
+
+    asset_dirs.iter().find_map(|directory| {
+        crate::find_dock_data_file(Path::new("svg").join(directory).join(&filename))
+    })
 }
 
+#[cfg(test)]
 fn find_icon_in_roots(
     icon_name: &str,
     roots: impl IntoIterator<Item = PathBuf>,

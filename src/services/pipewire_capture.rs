@@ -61,10 +61,11 @@
 //! ## Monitor Task
 //!
 //! `start_monitor_inner()` runs as a background tokio task that reacts to
-//! `probe_signal` notifications (fired on `WindowEvent::Created`). It
-//! incrementally adds/removes streams when windows open/close, without
-//! disrupting existing capture streams. On startup, a 1-second timeout
-//! ensures the monitor runs at least once even if no probe fires.
+//! `probe_signal` notifications (fired on `WindowEvent::Created` or a terminal
+//! stream state). It incrementally adds/removes streams when windows open or
+//! close, and recaptures workers that exit while their window remains available.
+//! On startup, a 1-second timeout ensures the monitor runs at least once even if
+//! no probe fires.
 //!
 //! ## Dependencies
 //!
@@ -324,6 +325,18 @@ fn should_process_pipewire_frame(
     stream_node_id: u32,
 ) -> bool {
     popup_open && selected_node_id == u64::from(stream_node_id)
+}
+
+fn should_recover_stream_state(new_state: &pw::stream::StreamState, was_ready: bool) -> bool {
+    matches!(new_state, pw::stream::StreamState::Error(_))
+        || (was_ready && matches!(new_state, pw::stream::StreamState::Unconnected))
+}
+
+fn stream_worker_finished(stream: &StreamFrameData) -> bool {
+    stream
+        .thread_handle
+        .try_lock()
+        .is_some_and(|handle| handle.as_ref().is_some_and(|worker| worker.is_finished()))
 }
 
 const PREVIEW_SNAPSHOT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -1976,6 +1989,7 @@ pub async fn init_capture_service(
         let vis = StreamVisibility {
             window_list_open: Arc::clone(&service.window_list_open),
             selected_node_id: Arc::clone(&service.selected_stream_node_id),
+            probe_signal: Arc::clone(&service.probe_signal),
         };
         let handle = spawn_stream_thread(
             fd,
@@ -2622,6 +2636,8 @@ struct StreamVisibility {
     window_list_open: Arc<AtomicBool>,
     /// Stable node ID selected by the popup; stream indices can change as windows close.
     selected_node_id: Arc<AtomicU64>,
+    /// Wakes the monitor when a PipeWire worker enters a terminal state.
+    probe_signal: Arc<tokio::sync::Notify>,
 }
 
 /// Spawn a dedicated thread for a single PipeWire capture stream.
@@ -2685,9 +2701,13 @@ fn spawn_stream_thread(
         let format_info_for_param = Arc::clone(&stream_data.format_info);
         let ready_flag_for_param = Arc::clone(&stream_data.ready);
         let shutdown_flag = Arc::clone(&stream_data.shutdown);
+        let ready_flag_for_state = Arc::clone(&stream_data.ready);
+        let shutdown_flag_for_state = Arc::clone(&stream_data.shutdown);
+        let probe_signal_for_state = Arc::clone(&visibility.probe_signal);
         let crop_meta_param_bytes = video_crop_metadata_param_bytes();
         let stream_idx_for_log = idx;
         let title_for_log = stream_data.title.clone();
+        let title_for_state = title_for_log.clone();
         let title_for_process = title_for_log.clone();
         let title_for_param = title_for_log.clone();
         let mut fps_window_start = Instant::now();
@@ -2696,7 +2716,26 @@ fn spawn_stream_thread(
 
         let _listener = stream
             .add_local_listener_with_user_data(())
-            .state_changed(move |_stream, _user_data: &mut (), _old, _new| {})
+            .state_changed(move |_stream, _user_data: &mut (), old, new| {
+                let was_ready = ready_flag_for_state.load(Ordering::Acquire);
+                if !should_recover_stream_state(&new, was_ready)
+                    || shutdown_flag_for_state.swap(true, Ordering::AcqRel)
+                {
+                    return;
+                }
+
+                ready_flag_for_state.store(false, Ordering::Release);
+                tracing::warn!(
+                    target: "dock::services::pipewire_capture",
+                    stream_index = stream_idx_for_log,
+                    node_id,
+                    title = %title_for_state,
+                    old_state = ?old,
+                    new_state = ?new,
+                    "PipeWire stream entered a terminal state; requesting recapture"
+                );
+                probe_signal_for_state.notify_one();
+            })
             .param_changed(move |stream, _user_data: &mut (), id, param| {
                 let Some(param) = param else {
                     return;
@@ -3143,13 +3182,13 @@ fn spawn_stream_thread(
 
 /// Start a background monitor task that incrementally manages PipeWire streams.
 ///
-/// Reacts to `probe_signal` notifications (fired on `WindowEvent::Created`)
-/// instead of polling, so it only runs when windows actually change.
+/// Reacts to `probe_signal` notifications (fired on `WindowEvent::Created` or a
+/// terminal PipeWire stream state) instead of relying only on periodic checks.
 ///
 /// Each monitor cycle has two phases:
 ///
 /// **Phase 1 — Remove stale streams**: Compares current stream titles against
-/// the portal's window list. Streams whose titles no longer exist are removed.
+/// the portal's window list and removes streams whose workers have exited.
 /// Uses count-based matching to handle duplicate titles (e.g., two "New tab" windows).
 ///
 /// **Phase 2 — Add new streams**: For windows that don't have a stream yet,
@@ -3442,10 +3481,19 @@ pub async fn start_monitor_inner(
             std::time::Duration::from_millis(PipewireCaptureService::LOCK_TIMEOUT_MS),
         ) {
             let mut to_remove = Vec::new();
+            let mut failed_workers = HashSet::new();
 
-            // First pass: mark streams whose window_id is no longer valid
+            // First pass: remove streams whose worker exited or whose window_id
+            // is no longer valid. Phase 2 will recapture failed workers if the
+            // portal still lists their window.
             let mut bound_kept: std::collections::HashSet<usize> = std::collections::HashSet::new();
             for (i, stream) in frames.iter().enumerate() {
+                if stream_worker_finished(stream) {
+                    failed_workers.insert(i);
+                    to_remove.push(i);
+                    continue;
+                }
+
                 let wid = stream
                     .window_id
                     .try_lock_for(std::time::Duration::from_millis(
@@ -3476,7 +3524,7 @@ pub async fn start_monitor_inner(
             let mut kept_counts: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
             for (i, stream) in frames.iter().enumerate() {
-                if bound_kept.contains(&i) {
+                if failed_workers.contains(&i) || bound_kept.contains(&i) {
                     continue;
                 }
                 let clean_title = PipewireCaptureService::strip_portal_hash(&stream.title);
@@ -4043,6 +4091,7 @@ pub async fn start_monitor_inner(
                             let vis = StreamVisibility {
                                 window_list_open: service_window_list_open.clone(),
                                 selected_node_id: service_selected_node_id.clone(),
+                                probe_signal: probe_signal.clone(),
                             };
                             let handle = spawn_stream_thread(
                                 fd,
@@ -4376,6 +4425,7 @@ pub async fn start_monitor_inner(
                                 let vis = StreamVisibility {
                                     window_list_open: service_window_list_open.clone(),
                                     selected_node_id: service_selected_node_id.clone(),
+                                    probe_signal: probe_signal.clone(),
                                 };
                                 let handle = spawn_stream_thread(
                                     fd,
@@ -5093,6 +5143,38 @@ mod tests {
         assert!(!should_process_pipewire_frame(true, 42, 43));
         assert!(!should_process_pipewire_frame(false, 42, 42));
         assert!(!should_process_pipewire_frame(true, NO_SELECTED_STREAM, 42));
+    }
+
+    #[test]
+    fn terminal_pipewire_stream_states_request_recovery() {
+        use pw::stream::StreamState;
+
+        assert!(should_recover_stream_state(
+            &StreamState::Error("remote disconnected".to_owned()),
+            false,
+        ));
+        assert!(should_recover_stream_state(&StreamState::Unconnected, true));
+        assert!(!should_recover_stream_state(
+            &StreamState::Unconnected,
+            false
+        ));
+        assert!(!should_recover_stream_state(&StreamState::Connecting, true));
+        assert!(!should_recover_stream_state(&StreamState::Paused, true));
+        assert!(!should_recover_stream_state(&StreamState::Streaming, true));
+    }
+
+    #[test]
+    fn monitor_detects_finished_pipewire_stream_workers() {
+        let stream = test_stream_frame_data(42);
+        assert!(!stream_worker_finished(&stream));
+
+        let worker = std::thread::spawn(|| {});
+        while !worker.is_finished() {
+            std::thread::yield_now();
+        }
+        *stream.thread_handle.lock() = Some(worker);
+
+        assert!(stream_worker_finished(&stream));
     }
 
     #[test]

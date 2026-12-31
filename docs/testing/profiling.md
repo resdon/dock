@@ -19,6 +19,24 @@ cargo build --profile profiling
 ./target/profiling/dock
 ```
 
+For compile-time experiments, `release-fast` inherits the normal release
+optimization level but disables ThinLTO and uses 16 codegen units:
+
+```bash
+make build BUILD_PROFILE=release-fast
+```
+
+This profile is opt-in; the normal `release` profile remains the default and
+should be used for release artifacts and runtime-performance comparisons. To
+inspect crate compile timings, run:
+
+```bash
+cargo build --release --bins --locked --timings
+```
+
+Cargo writes an HTML report under `target/cargo-timings/`. Compare builds with
+equivalent cache state, since a warm build is not comparable to a clean build.
+
 ## Optional Runtime Telemetry
 
 Dock and its GPU-backed standalone widgets can write a `[RESOURCE]` process
