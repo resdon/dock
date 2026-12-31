@@ -92,9 +92,9 @@ samply record ./target/profiling/dock
 - Time spent in cosmic-text → text shaping cost
 - Time spent in PipeWire → frame conversion overhead
 
-### wgpu-profiler — GPU Pass Timing
+### GPU Timestamp Query Support
 
-**GPU investigation** tool for measuring individual GPU rendering passes using timestamp queries.
+The wgpu device can expose timestamp-query support for GPU profiling when this feature is enabled.
 
 **Build:**
 ```bash
@@ -102,7 +102,7 @@ samply record ./target/profiling/dock
 cargo build --profile profiling --features wgpu-api/profiler
 ```
 
-**Note:** The `wgpu-profiler` crate is available as a dependency but requires manual integration due to API complexity with wgpu 30. The `profiler` feature enables `TIMESTAMP_QUERY` on the wgpu device, which is the prerequisite for GPU timestamp queries. For now, use Tracy's GPU profiling or RenderDoc for GPU timing.
+**Note:** The `profiler` feature enables `TIMESTAMP_QUERY` on the wgpu device, but this project does not currently integrate a GPU pass profiler. Use Tracy or RenderDoc for GPU timing.
 
 **What to measure:**
 - Is the GPU doing unnecessary work while the dock is idle?
@@ -279,7 +279,7 @@ What to measure for each component:
 |-----------|---------|------|
 | Main event loop | CPU time, wakeups, iterations/sec | Tracy, perf |
 | Animation system | CPU time, frame rate, invalidations | Tracy |
-| Render engine | CPU time, GPU time, frames rendered | Tracy, wgpu-profiler |
+| Render engine | CPU time, GPU time, frames rendered | Tracy, RenderDoc |
 | Font manager | Allocations, cache misses, memory | DHAT, heaptrack |
 | Icon manager | Allocations, image cache size, loading time | DHAT, heaptrack |
 | Window list | CPU time, memory, update frequency | Tracy, heaptrack |
@@ -291,7 +291,7 @@ What to measure for each component:
 ## Recommended Workflow
 
 1. **Start with Tracy** — gives a unified view of CPU activity, GPU timing, thread synchronization, and manually instrumented memory events
-2. **Add wgpu-profiler** — for per-render-pass timings (when API is compatible)
+2. **Use RenderDoc** — to inspect GPU frames and draw calls
 3. **Use Samply** — when you need deeper CPU investigation with flamegraphs
 4. **Use nvtop** — for real-time GPU/VRAM monitoring alongside other profilers
 5. **Use DHAT/Massif** — for memory investigation when heap profiling is needed
@@ -302,7 +302,6 @@ What to measure for each component:
 |------|------|-----|-----|--------|-----------|-------|
 | Tracy | Timeline | ✓ | ✓ | ✓ | ✓ | Build with `--features tracy` |
 | Samply | Flamegraph | ✓ | — | — | — | `cargo install samply` |
-| wgpu-profiler | GPU timing | — | ✓ | — | — | Build with `--features wgpu-api/profiler` |
 | nvtop | Hardware monitor | — | ✓ | ✓ | ✓ | `sudo pacman -S nvtop` |
 | DHAT | Heap profiler | — | — | ✓ | — | Build with `--features dhat-heap` |
 | Massif | Heap growth | — | — | ✓ | — | `sudo apt install valgrind` |
@@ -390,7 +389,6 @@ After profiling, fill in this template:
 | Samply | `cargo install samply` | CPU flamegraphs | Interactive SVG |
 | cargo flamegraph | `cargo install flamegraph` | Visual CPU profiling (perf-based) | SVG flamegraph |
 | cargo bloat | `cargo install cargo-bloat` | Binary size analysis | Text report |
-| wgpu-profiler | `--features wgpu-api/profiler` | GPU pass timing | Timestamp queries |
 | nvtop | `sudo pacman -S nvtop` | GPU/VRAM monitoring | Real-time TUI |
 | DHAT | `--features dhat-heap` | Heap allocation patterns | JSON report |
 | Massif | `sudo apt install valgrind` | Peak heap analysis | Text report |

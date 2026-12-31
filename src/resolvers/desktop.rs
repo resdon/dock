@@ -26,7 +26,7 @@ pub fn clean_exec_field(exec: &str) -> String {
         .join(" ")
 }
 
-/// Parses [Desktop Entry] Actions= and [Desktop Action <ID>] sections
+/// Parses `Actions=` in the `[Desktop Entry]` section and `[Desktop Action <ID>]` sections.
 pub fn parse_desktop_actions(desktop_path: &Path) -> Vec<DesktopAction> {
     let file = match File::open(desktop_path) {
         Ok(f) => f,

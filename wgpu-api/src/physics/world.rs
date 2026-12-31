@@ -13,13 +13,13 @@
 //! ## B. Rigid-body Physics
 //!
 //! Collision detection and impulse-based resolution for objects that
-//! physically collide, bounce, slide, or stack.  Uses the [`solver`]
-//! and [`collision`] modules.
+//! physically collide, bounce, slide, or stack. Uses the
+//! [`solver`](crate::physics::solver) and [`collision`](crate::physics::collision) modules.
 //!
 //! ## C. Field-based Interaction Physics
 //!
 //! Force fields (magnetic, cohesion, separation, radial, directional)
-//! provide expressive group-level behavior.  See the [`fields`] module.
+//! provide expressive group-level behavior. See the [`fields`](crate::physics::fields) module.
 //!
 //! ## Simulation Loop
 //!

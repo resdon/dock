@@ -8,25 +8,20 @@ bytemuck = { version = "1", features = ["extern_crate_alloc", "derive"] }
 log = "0.4"
 # Structured logging and performance tracing
 tracing = { version = "0.1", features = ["std"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# Error handling: thiserror for typed errors, anyhow for propagation, miette for diagnostics
+# Error handling: thiserror for typed errors, miette for diagnostics
 thiserror = "2"
-anyhow = "1"
 miette = { version = "7", features = ["fancy"] }
 once_cell = "1.21"
 raw-window-handle = "0.6"
 # GPU rendering backend — wgpu 30 with Vulkan support
 wgpu = { version = "30", features = ["vulkan"] }
 wgpu-dmabuf = "0.1"
-# GPU profiling — optional, requires TIMESTAMP_QUERY wgpu feature
-wgpu-profiler = { version = "0.16", optional = true }
 # GPU text rendering — glyphon uses cosmic-text for shaping, etagere for atlas packing.
 # Pinned to upstream PR #182 until a crates.io release updates its vulnerable lru range.
 glyphon = { git = "https://github.com/grovesNL/glyphon", rev = "030adffcda5a4c2683fa9ee3383399171d4ad0db" }
 # Keep cosmic-text for direct text layout (glyphon re-exports it)
 cosmic-text = "0.19"
 fontdb = "0.16"
-swash = "0.1.18"
 # GIF decoding for animated images
 gif = "0.13"
 half = "2.7"
@@ -34,7 +29,8 @@ half = "2.7"
 glam = "0.29"
 
 [features]
-profiler = ["dep:wgpu-profiler"]
+# Enable wgpu timestamp queries; profiler integration is not provided by this crate.
+profiler = []
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

@@ -156,7 +156,7 @@ pub struct StreamFrameData {
     /// cache without blocking the stream thread's frame updates.
     ///
     /// **FIX (v1.5.5)**: Added to cache the result of `convert_to_rgba()`, which
-    /// performs bilinear interpolation and allocates a new Vec<u8> on every call.
+    /// performs bilinear interpolation and allocates a new `Vec<u8>` on every call.
     /// When the generation hasn't changed, the cache is returned directly, avoiding
     /// redundant conversions. The Arc<[u8]> payload ensures cache hits are cheap.
     ///

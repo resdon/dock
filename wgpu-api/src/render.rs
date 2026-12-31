@@ -1,6 +1,6 @@
 //! Rendering pipeline — the bridge between the scene graph and the GPU backend.
 //!
-//! This module provides the types and methods that traverse a [`Scene`], collect
+//! This module provides the types and methods that traverse a [`Scene`](crate::scene::Scene), collect
 //! visible nodes, resolve transforms and clipping, and produce draw commands
 //! that the GPU backend can execute.
 //!

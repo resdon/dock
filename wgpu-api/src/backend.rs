@@ -308,10 +308,7 @@ impl GpuBackend {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("wgpu-api Device"),
-                // FIX (v1.5.5): Add TIMESTAMP_QUERY features when profiler feature is active
-                // for GPU timestamp query-based timing. Note: wgpu-profiler crate is
-                // available as a dependency but requires manual integration due to API
-                // complexity; the TIMESTAMP_QUERY feature enables the underlying support.
+                // Add TIMESTAMP_QUERY when the profiler feature is active for GPU timing support.
                 required_features: {
                     let mut features = wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
                     #[cfg(feature = "profiler")]
