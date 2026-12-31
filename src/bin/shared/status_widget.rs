@@ -4082,7 +4082,7 @@ mod tests {
                 pixels.len(),
                 (AUDIO_WIDGET_ICON_SIZE * AUDIO_WIDGET_ICON_SIZE * 4) as usize
             );
-            assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         }
         assert!(audio_widget_icon_path("../flags/us.svg").is_none());
     }

@@ -912,7 +912,9 @@ fn select_pixmap(pixmaps: &[(i32, i32, Vec<u8>)]) -> Option<TrayIcon> {
                 && *h > 0
                 && data.len() >= (*w as usize).saturating_mul(*h as usize).saturating_mul(4)
                 && data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .take((*w as usize).saturating_mul(*h as usize))
                     .any(|pixel| pixel[0] != 0)
         })
@@ -925,7 +927,7 @@ fn select_pixmap(pixmaps: &[(i32, i32, Vec<u8>)]) -> Option<TrayIcon> {
     let pixel_count = (*width as usize).saturating_mul(*height as usize);
     let mut rgba = Vec::with_capacity(pixel_count * 4);
 
-    for chunk in data.chunks_exact(4).take(pixel_count) {
+    for chunk in data.as_chunks::<4>().0.iter().take(pixel_count) {
         // SNI transmits ARGB32 in network byte order: A,R,G,B.
         rgba.extend_from_slice(&[chunk[1], chunk[2], chunk[3], chunk[0]]);
     }

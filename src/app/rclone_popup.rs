@@ -193,8 +193,7 @@ pub fn draw_rclone_popup(
         let rows_per_page = 8;
         let start = page * rows_per_page;
         let end = (start + rows_per_page).min(snapshot.mounts.len());
-        for i in start..end {
-            let mount = &snapshot.mounts[i];
+        for (i, mount) in snapshot.mounts.iter().enumerate().take(end).skip(start) {
             let row_y = (24.0 + (i - start) as f32 * 20.0) * scale_f32;
 
             // Mount name

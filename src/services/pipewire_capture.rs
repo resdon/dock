@@ -1011,13 +1011,9 @@ impl PipewireCaptureService {
                 return None;
             }
         };
-        let max_scale = match self
+        let max_scale = *self
             .scale_factor
-            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-        {
-            Some(g) => *g,
-            None => return None,
-        };
+            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))?;
 
         // Lock stream_frames briefly to get the stream reference, then release it
         // before acquiring the per-stream frame lock. This prevents deadlock where
@@ -1160,13 +1156,9 @@ impl PipewireCaptureService {
         let _cpu_scope = crate::services::cpu_profiler::scope(
             crate::services::cpu_profiler::Phase::PipewireFrameDelivery,
         );
-        let row = match self
+        let row = *self
             .active_row
-            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-        {
-            Some(g) => *g,
-            None => return None,
-        };
+            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))?;
 
         // Lock stream_frames briefly to get the stream reference
         let stream = {
@@ -4564,7 +4556,7 @@ fn convert_to_rgba(
                     }
                 }
             } else {
-                for chunk in bytes.chunks_exact(4) {
+                for chunk in bytes.as_chunks::<4>().0 {
                     let dst = ((chunk.as_ptr() as usize - bytes.as_ptr() as usize) / 4) * 4;
                     if dst + 3 < rgba.len() {
                         rgba[dst] = chunk[2];
@@ -4698,7 +4690,7 @@ fn convert_to_rgba(
                     }
                 }
             } else {
-                for chunk in bytes.chunks_exact(3) {
+                for chunk in bytes.as_chunks::<3>().0 {
                     let dst = ((chunk.as_ptr() as usize - bytes.as_ptr() as usize) / 3) * 4;
                     if dst + 3 < rgba.len() {
                         rgba[dst] = chunk[0];

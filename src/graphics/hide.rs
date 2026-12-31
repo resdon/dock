@@ -184,7 +184,7 @@ impl AutoHideState {
             canvas.fill(0);
             return;
         }
-        for chunk in canvas.chunks_exact_mut(4) {
+        for chunk in canvas.as_chunks_mut::<4>().0 {
             chunk[0] = ((chunk[0] as u16 * alpha + 127) / 255) as u8;
             chunk[1] = ((chunk[1] as u16 * alpha + 127) / 255) as u8;
             chunk[2] = ((chunk[2] as u16 * alpha + 127) / 255) as u8;

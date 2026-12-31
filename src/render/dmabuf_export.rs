@@ -148,7 +148,7 @@ impl DmabufPool {
         // First check pooled slots
         {
             let mut slots = self.slots.borrow_mut();
-            for (_key, entry) in slots.iter_mut() {
+            for entry in slots.values_mut() {
                 for slot in entry.slots.iter_mut() {
                     if slot.last_buffer_id.as_ref() == Some(&buffer_id) {
                         slot.available = true;

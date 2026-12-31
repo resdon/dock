@@ -846,7 +846,7 @@ fn fill_rect(buffer: &mut PixelBuffer<'_>, rect: PixelRect, color: (u8, u8, u8, 
             continue;
         };
 
-        for pixel in row_pixels.chunks_exact_mut(4) {
+        for pixel in row_pixels.as_chunks_mut::<4>().0 {
             if alpha == 255 || (pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 0) {
                 pixel.copy_from_slice(&source_pixel);
                 continue;

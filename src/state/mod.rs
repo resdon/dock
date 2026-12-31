@@ -897,7 +897,7 @@ pub(crate) fn load_generic_fallback_bytes() -> Option<(Vec<u8>, u32)> {
     let mut rgba = vec![0u8; total_bytes];
 
     // Efficiently fill buffer using fixed 4-byte RGBA chunks (128, 128, 128, 180)
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.copy_from_slice(&[128, 128, 128, 180]);
     }
 

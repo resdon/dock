@@ -9,8 +9,8 @@ pub fn parse_window_states(state_bytes: &[u8]) -> (bool, bool) {
     let mut activated = false;
     let mut minimized = false;
 
-    for chunk in state_bytes.chunks_exact(4) {
-        let value = u32::from_ne_bytes(chunk.try_into().unwrap());
+    for chunk in state_bytes.as_chunks::<4>().0 {
+        let value = u32::from_ne_bytes(*chunk);
         match value {
             2 => activated = true,
             1 => minimized = true,

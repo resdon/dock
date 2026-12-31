@@ -212,7 +212,9 @@ pub mod terminal_graphics {
             assert_eq!((width, height), (48, 48));
             assert_eq!(rgba.len(), 48 * 48 * 4);
             assert!(rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[0] > 200 && pixel[3] > 0));
         }
 

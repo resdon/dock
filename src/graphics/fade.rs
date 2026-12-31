@@ -182,7 +182,7 @@ impl FadeAnimation {
             return;
         }
 
-        for chunk in canvas.chunks_exact_mut(4) {
+        for chunk in canvas.as_chunks_mut::<4>().0 {
             chunk[3] = ((chunk[3] as u16 * alpha + 127) / 255) as u8;
         }
     }

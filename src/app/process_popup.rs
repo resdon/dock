@@ -199,8 +199,7 @@ pub fn draw_process_popup(
     let rows_per_page = 8;
     let start = page * rows_per_page;
     let end = (start + rows_per_page).min(snapshot.processes.len());
-    for i in start..end {
-        let proc = &snapshot.processes[i];
+    for (i, proc) in snapshot.processes.iter().enumerate().take(end).skip(start) {
         let row_y = (24.0 + (i - start) as f32 * 20.0) * scale_f32;
 
         // Process name
