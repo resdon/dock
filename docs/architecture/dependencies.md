@@ -65,6 +65,13 @@ than duplicating every manifest entry.
 | **swash** | `0.2.10` | Transitive via `cosmic-text` | Glyph rasterization |
 | **skrifa** | `0.40`, `0.44`, `0.50` | Transitive font-stack dependencies | Font parsing and glyph data |
 
+The two font graphs are constrained by released upstream manifests:
+`cosmic-text 0.19` requires the older `fontdb 0.23`/HarfRust/Skrifa line,
+while `usvg 0.51` uses `fontdb 0.24`, HarfRust `0.16`, and Skrifa `0.50`.
+`fontdb 0.23` still depends on `ttf-parser 0.25`; `fontdb 0.24` no longer
+does, but changing only Dock's direct dependency cannot change the fontdb
+types required by `cosmic-text`.
+
 ### Async & Concurrency
 
 | Library | Version | Purpose |
@@ -79,7 +86,7 @@ than duplicating every manifest entry.
 | Library | Version | Purpose |
 |---------|---------|---------|
 | **zbus** | `6` (tokio) | D-Bus client/server (system service communication) |
-| **sysinfo** | `0.40` | System monitoring (CPU, memory, processes) |
+| **sysinfo** | `0.38.4` (manifest range `0.38`) | System monitoring; compatible with Rust 1.89 |
 | **libc** | `0.2` | Low-level C FFI bindings |
 
 **Note**: `zvariant` is no longer a separate dependency — it's merged into `zbus` 6.0.
@@ -114,6 +121,22 @@ than duplicating every manifest entry.
 
 ## Compatibility Notes
 
+### Minimum Rust Version
+
+The root workspace and standalone `wgpu-api` both declare Rust `1.89`. CI
+checks each independent graph with Rust `1.89.0`; run the same checks locally
+with these commands:
+
+```sh
+cargo +1.89.0 check --workspace --all-targets --all-features --locked
+cargo +1.89.0 check --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked
+```
+
+Root `sysinfo 0.38.x` supports Rust `1.88` and uses infallible `System`
+constructors; the `0.39+` line requires Rust `1.95`. The standalone `wgpu-api`
+lockfile keeps `ordered-float 5.4.0` because `5.5.1` requires Rust `1.90`,
+while wgpu-hal 30 accepts `5.4.0`.
+
 ### Critical Compatibility Pairs
 
 | Pair | Constraint |
@@ -138,6 +161,7 @@ than duplicating every manifest entry.
 | 2026-12-31 | fontdb `0.16` → `0.23`, gif `0.13` → `0.14` | Align direct versions with existing transitive dependencies |
 | 2026-12-31 | resvg/usvg `0.47` → `0.51` | Use maintained HarfRust/Skrifa SVG text shaping instead of rustybuzz |
 | 2026-12-31 | base64 `0.22` → `0.23` | Unify the direct root dependency with usvg's base64 version |
+| 2026-12-31 | sysinfo `0.40` → `0.38` | Keep root dependency compatible with declared Rust `1.89` MSRV |
 | 2026-11-10 | zbus `4.0` → `6` | Major upgrade; `zvariant` merged into zbus |
 | 2026-11-10 | sysinfo `0.33` → `0.40` | Recommended upgrade; constructors now return `Result` |
 | 2026-11-10 | tokio `1.0` → `1.54` | Latest stable version |

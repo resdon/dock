@@ -121,6 +121,58 @@ jobs:
         run: cargo build --release --all-features --bins --locked
 
   # ============================================================
+  # Minimum Supported Rust Version
+  # ============================================================
+  msrv:
+    name: MSRV Compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            libclang-dev \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            libpipewire-0.3-dev \
+            libglib2.0-dev \
+            libfontconfig1-dev \
+            libegl1-mesa-dev \
+            libgles2-mesa-dev \
+            libvulkan-dev
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@1.89.0
+
+      - name: Verify Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo downloads for MSRV
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-msrv-1.89-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check root workspace on Rust 1.89.0
+        run: cargo check --workspace --all-targets --all-features --locked
+
+      - name: Check wgpu-api on Rust 1.89.0
+        run: cargo check --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked
+
+  # ============================================================
   # Dependency Security Audit
   # ============================================================
   dependency-audit:

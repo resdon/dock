@@ -116,14 +116,17 @@ swash provides font outline extraction and glyph rasterization. Dock uses it for
 ## Font-stack boundaries
 
 GPU-rendered UI text uses `glyphon 0.12` with `cosmic-text 0.19` and the
-`fontdb 0.23` database exposed by `wgpu-api`. Its shaping and rasterization
-dependencies include HarfRust `0.5.2`, Swash `0.2.10`, and multiple compatible
-Skrifa/read-fonts versions.
+`fontdb 0.23` database exposed by `wgpu-api`. `fontdb` discovers and loads
+system fonts and depends on `ttf-parser 0.25`; HarfRust `0.5.2` shapes text,
+Skrifa `0.40` supplies font data, and Swash `0.2.10` rasterizes glyphs.
 
 SVG text uses the separately coupled `resvg/usvg 0.51` stack. `usvg` brings
-`fontdb 0.24`, HarfRust `0.16.2`, and Skrifa `0.50`; Dock shares one lazy
-system-font resolver across SVG parses. These upstream version splits are
-intentional and must not be forced together with Cargo overrides.
+`fontdb 0.24`, HarfRust `0.16.2`, and Skrifa `0.50`/`read-fonts 0.47` for
+font discovery, shaping, and parsing. `fontdb 0.24` no longer uses
+`ttf-parser`, but the released `cosmic-text 0.19` stack still requires
+`fontdb 0.23`, so the active GPU text path retains the parser advisory. Dock
+shares one lazy system-font resolver across SVG parses. These upstream version
+splits are intentional and must not be forced together with Cargo overrides.
 
 The glyphon Git revision `030adffcda5a4c2683fa9ee3383399171d4ad0db` retains
 PR #182's `lru 0.18.2` update; the crates.io `0.12.0` release still requests
@@ -193,6 +196,7 @@ These are essential references for correct international text, glyph shaping, fo
 | harfrust | `0.5.2` / `0.16.2` | Transitive via cosmic-text / usvg |
 | swash | `0.2.10` | Transitive via cosmic-text |
 | skrifa | `0.40` / `0.44` / `0.50` | Transitive, upstream-constrained font stack |
+| ttf-parser | `0.25.1` | Transitive via fontdb 0.23; RustSec unmaintained advisory, no fixed release |
 
 ## Common Issues
 

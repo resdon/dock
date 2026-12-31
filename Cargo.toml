@@ -64,7 +64,7 @@ xkbcommon = "0.8.0"
 
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
-sysinfo = "0.40"
+sysinfo = "0.38"
 
 # Add your image lookup dependencies from your proof-of-concept scripts:
 image = { version = "0.25.10", default-features = false, features = [

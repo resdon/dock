@@ -64,11 +64,15 @@ SVG file → usvg (parse + layout) → resvg (rasterize) → pixel buffer → GP
   `FontdbResolver::system`. This preserves system-font discovery for SVG text
   without constructing a font database for every icon.
 - `usvg` 0.51 uses HarfRust and Skrifa for SVG text shaping and font parsing.
+- Its SVG text path uses `fontdb 0.24` and the newer HarfRust/Skrifa stack;
+  this is intentionally separate from `fontdb 0.23` required by
+  `cosmic-text 0.19` in `wgpu-api`.
 - usvg produces a tree of SVG elements; resvg renders that tree to pixels.
 - Compressed SVGZ icons are gzip-decoded before parsing, with expanded input
   limited to 16 MiB to avoid unbounded decompression.
 - The output is typically RGBA8 pixel data ready for GPU upload.
 - SVG rendering is CPU-bound; cache rendered results for frequently used icons.
+- `resvg`/`usvg 0.51` require Rust 1.89; the MSRV job checks both Cargo graphs.
 
 ---
 

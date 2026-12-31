@@ -131,15 +131,8 @@ pub fn spawn_background_app_monitor(snapshot_tx: Sender<Vec<BackgroundApp>>) {
         .name("dock-background-app-monitor".into())
         .spawn(move || {
             let process_refresh = ProcessRefreshKind::nothing().with_cpu().with_memory();
-            let mut system = match System::new_with_specifics(
-                RefreshKind::nothing().with_processes(process_refresh),
-            ) {
-                Ok(system) => system,
-                Err(error) => {
-                    tracing::warn!("Background app monitor could not initialize sysinfo: {error}");
-                    return;
-                }
-            };
+            let mut system =
+                System::new_with_specifics(RefreshKind::nothing().with_processes(process_refresh));
             let mut icon_cache: HashMap<&'static str, Option<TrayIcon>> = HashMap::new();
             let mut previous_keys: Option<Vec<&'static str>> = None;
 

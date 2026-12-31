@@ -270,13 +270,10 @@ pub fn start_resource_monitor() {
 }
 
 fn run_resource_monitor() {
-    let Ok(mut sys) = System::new_with_specifics(
+    let mut sys = System::new_with_specifics(
         sysinfo::RefreshKind::nothing()
             .with_processes(ProcessRefreshKind::nothing().with_cpu().with_memory()),
-    ) else {
-        eprintln!("[RESOURCE] failed to initialize process sampler");
-        return;
-    };
+    );
     let Ok(pid) = sysinfo::get_current_pid() else {
         eprintln!("[RESOURCE] failed to determine current process ID");
         return;

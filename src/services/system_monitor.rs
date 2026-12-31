@@ -118,15 +118,8 @@ pub fn spawn_system_monitor(
         .name("system-monitor-widget".to_owned())
         .spawn(move || {
             let process_refresh = ProcessRefreshKind::nothing().with_cpu();
-            let mut system = match System::new_with_specifics(
-                RefreshKind::nothing().with_processes(process_refresh),
-            ) {
-                Ok(system) => system,
-                Err(error) => {
-                    tracing::warn!(%error, "Could not initialize process monitor");
-                    return;
-                }
-            };
+            let mut system =
+                System::new_with_specifics(RefreshKind::nothing().with_processes(process_refresh));
 
             let mut process_io = HashMap::new();
             let mut nethogs = match NethogsSampler::start() {
@@ -1991,8 +1984,7 @@ mod tests {
         let process_refresh = sysinfo::ProcessRefreshKind::nothing().with_cpu();
         let mut system = sysinfo::System::new_with_specifics(
             sysinfo::RefreshKind::nothing().with_processes(process_refresh),
-        )
-        .unwrap();
+        );
         system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, process_refresh);
 
         let current_pid = sysinfo::get_current_pid().unwrap();

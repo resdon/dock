@@ -384,7 +384,7 @@ mod tests {
                 std::slice::from_ref(&root),
                 "gamescope",
                 "Counter-Strike 2",
-                &sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()).unwrap(),
+                &sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing()),
                 None,
             ),
             Some("730".to_string())

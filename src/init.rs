@@ -309,8 +309,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
                     .with_cpu()
                     .with_memory(),
             ),
-        )
-        .expect("Failed to create sysinfo System"),
+        ),
         last_process_scan: Instant::now() - std::time::Duration::from_secs(1),
         current_output: None,
         docks: Vec::new(),

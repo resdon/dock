@@ -148,7 +148,12 @@ cargo tree -i zbus
 | glyphon | 0.12.0 pinned Git revision | Direct in wgpu-api; lru update |
 | cosmic-text | 0.19.x | Direct in wgpu-api; text shaping |
 | fontdb | 0.23.x / 0.24.x | Direct wgpu-api / transitive usvg |
+| font-types | 0.11.3 / 0.12.7 | Root and wgpu-api; required by upstream font stacks |
+| harfrust | 0.5.2 / 0.16.2 | Transitive via cosmic-text / usvg |
+| read-fonts | 0.37.x / 0.41.x / 0.47.x | Root; wgpu-api uses 0.37.x / 0.41.x |
+| skrifa | 0.40.x / 0.44.x / 0.50.x | Transitive font parsing and glyph data |
 | swash | 0.2.x | Transitive through cosmic-text |
+| ttf-parser | 0.25.1 | Transitive via fontdb 0.23; unmaintained advisory remains |
 
 ### Async & Concurrency
 
@@ -164,7 +169,7 @@ cargo tree -i zbus
 | Library | Version | Notes |
 |---------|---------|-------|
 | zbus | 6.0 | D-Bus client/server |
-| sysinfo | 0.40 | System monitoring |
+| sysinfo | 0.38.4 locked (`0.38` manifest range) | System monitoring; compatible with Rust 1.89 |
 | libc | 0.2.x | C FFI |
 
 ### Serialization & Utils
@@ -189,6 +194,22 @@ These dependencies must be upgraded together:
 | **wgpu-api ↔ wgpu** | wgpu-api depends on wgpu 30 |
 | **wgpu-dmabuf ↔ wgpu** | wgpu-dmabuf 0.1 depends on wgpu 30 |
 | **glyphon ↔ cosmic-text ↔ wgpu** | Pinned glyphon revision expects cosmic-text 0.19 and wgpu 30 |
+
+## Minimum Rust Version
+
+Both root and standalone `wgpu-api` manifests declare Rust `1.89`. CI installs
+exactly Rust `1.89.0` and runs these checks independently:
+
+```sh
+cargo +1.89.0 check --workspace --all-targets --all-features --locked
+cargo +1.89.0 check --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked
+```
+
+The root graph uses `sysinfo 0.38.x` (MSRV 1.88); `sysinfo 0.39+` requires
+Rust 1.95. The standalone lockfile pins `ordered-float 5.4.0`, accepted by
+wgpu-hal 30 and compatible with Rust 1.89; `5.5.1` requires Rust 1.90. Stable
+CI keeps its separate build-artifact cache, while the MSRV job caches Cargo
+registry/Git downloads only.
 
 ## Accepted Security Advisories and Pins
 
@@ -217,6 +238,7 @@ These dependencies must be upgraded together:
 | 2026-11 | cosmic-text | 0.12 → 0.18 | Major upgrade |
 | 2026-11 | tokio | 1.0 → 1.54 | Latest release |
 | 2026-11 | sysinfo | 0.33 → 0.40 | Major upgrade, API changes |
+| 2026-12 | sysinfo | 0.40 → 0.38.x | Preserve the declared Rust 1.89 minimum |
 | 2026-11 | zbus | 4.0 → 6.0 | Major upgrade, API changes |
 | 2026-11 | serde | 1.0 → 1.0.229 | Latest release |
 | 2026-11 | image | 0.25 → 0.25.10 | Patch release |
