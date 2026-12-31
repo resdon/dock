@@ -1,6 +1,6 @@
 # Image & SVG Processing Reference
 
-Covers: **image**, **resvg**, **usvg**, **tiny-skia**, **cairo-rs**, **fast_image_resize**, **imgref**, **rgb**, **gif**, **linicon**, **base64**, **sixel-rs**, **icy_sixel**
+Covers: **image**, **resvg**, **usvg**, **tiny-skia**, **cairo-rs**, **fast_image_resize**, **rgb**, **gif**, **linicon**, **base64**, **sixel-rs**, **icy_sixel**
 
 ---
 
@@ -155,9 +155,6 @@ fast_image_resize provides SIMD-optimized image resizing. Dock uses it to:
 ---
 
 ## 6. Supporting Libraries
-
-### imgref (`1.10`)
-Immutable image reference type. Used for passing image data without ownership transfers.
 
 ### rgb (`0.8`)
 RGB pixel type. Used for pixel-level image manipulation.

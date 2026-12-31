@@ -629,7 +629,6 @@ dependencies = [
  "futures-util",
  "gio",
  "image",
- "imgref",
  "launch-core",
  "libc",
  "miette",

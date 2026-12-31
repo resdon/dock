@@ -46,7 +46,6 @@
 | **tiny-skia** | `0.12.0` | 2D Canvas API (Skia subset) for raster operations |
 | **cairo-rs** | `0.19` | Cairo 2D graphics bindings |
 | **fast_image_resize** | `5.0` | SIMD-optimized image resizing |
-| **imgref** | `1.10` | Immutable image reference type |
 | **rgb** | `0.8` | RGB pixel type |
 | **gif** | `0.14` | GIF decoding for animated images (wgpu-api) |
 | **linicon** | `2.3` | Linux icon theme lookup |

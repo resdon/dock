@@ -102,7 +102,6 @@ futures-util = "0.3"
 # wgpu GPU rendering (via wgpu-api crate)
 wgpu = { version = "30", features = ["vulkan"] }
 wgpu-dmabuf = "0.1"
-imgref = "1.10"
 rgb = "0.8"
 
 # PipeWire for window capture (list-widget integration)
