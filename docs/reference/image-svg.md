@@ -162,7 +162,7 @@ Immutable image reference type. Used for passing image data without ownership tr
 ### rgb (`0.8`)
 RGB pixel type. Used for pixel-level image manipulation.
 
-### gif (`0.13`)
+### gif (`0.14`)
 GIF decoding for animated images. Used in wgpu-api for animated icon support.
 
 ### linicon (`2.3`)
@@ -180,7 +180,7 @@ Sixel image format encoding and terminal output. Used for displaying images in t
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| image | `0.25.10` | Raster image I/O |
+| image | `0.25.10` | Raster image I/O; AVIF encoding disabled because Dock does not use it |
 | resvg | `0.47.0` | SVG rasterization |
 | usvg | `0.48.1` | SVG parsing |
 | tiny-skia | `0.12.0` | 2D Canvas API |

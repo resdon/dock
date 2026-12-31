@@ -147,14 +147,15 @@ cargo tree -i zbus
 | tiny-skia | 0.12.x | 2D canvas |
 | cairo-rs | 0.19.x | Cairo bindings |
 | fast_image_resize | 5.x | SIMD resize |
+| gif | 0.14.x | Animated image decoding (aligned with image) |
 
 ### Text & Fonts
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| cosmic-text | 0.18.x | Text shaping |
-| fontdb | 0.16.x | Font discovery |
-| swash | 0.1.x | Glyph outlines |
+| cosmic-text | 0.19.x | Text shaping |
+| fontdb | 0.23.x | Font discovery (aligned with cosmic-text) |
+| swash | 0.2.x | Glyph outlines (transitive through cosmic-text) |
 | fontdue | 0.9.x | Glyph rasterization |
 
 ### Async & Concurrency
@@ -217,6 +218,9 @@ These dependencies must be upgraded together:
 | 2026-11 | serde | 1.0 → 1.0.229 | Latest release |
 | 2026-11 | image | 0.25 → 0.25.10 | Patch release |
 | 2026-11 | once_cell | 1.19 → 1.21 | Unified version |
+| 2026-12 | cosmic-text | 0.18 → 0.19 | Compatible release |
+| 2026-12 | fontdb | 0.16 → 0.23 | Align with cosmic-text and remove duplicate fontdb version |
+| 2026-12 | gif | 0.13 → 0.14 | Align with image and remove duplicate GIF decoder version |
 
 ## Removed Dependencies
 

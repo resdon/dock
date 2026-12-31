@@ -40,7 +40,7 @@
 
 | Library | Version | Purpose |
 |---------|---------|---------|
-| **image** | `0.25.10` | Raster image loading/saving (PNG, JPEG, etc.) |
+| **image** | `0.25.10` | Raster image loading/saving; unused AVIF encoder disabled |
 | **resvg** | `0.47.0` | SVG-to-pixel conversion (Resvg) |
 | **usvg** | `0.48.1` | SVG parsing/layout (used by resvg) |
 | **tiny-skia** | `0.12.0` | 2D Canvas API (Skia subset) for raster operations |
@@ -48,7 +48,7 @@
 | **fast_image_resize** | `5.0` | SIMD-optimized image resizing |
 | **imgref** | `1.10` | Immutable image reference type |
 | **rgb** | `0.8` | RGB pixel type |
-| **gif** | `0.13` | GIF decoding for animated images (wgpu-api) |
+| **gif** | `0.14` | GIF decoding for animated images (wgpu-api) |
 | **linicon** | `2.3` | Linux icon theme lookup |
 | **base64** | `0.22` | Base64 encoding for image bytes |
 | **sixel-rs** | `0.5.0` | Sixel image format encoding |
@@ -58,9 +58,9 @@
 
 | Library | Version | Purpose |
 |---------|---------|---------|
-| **cosmic-text** | `0.18` | Text shaping and layout (wgpu-api) |
-| **fontdb** | `0.16` | Font discovery and database (wgpu-api) |
-| **swash** | `0.1.18` | Font outline extraction and glyph rasterization (wgpu-api) |
+| **cosmic-text** | `0.19` | Text shaping and layout (wgpu-api) |
+| **fontdb** | `0.23` | Font discovery and database (wgpu-api) |
+| **swash** | `0.2` | Font outline extraction and glyph rasterization (via cosmic-text) |
 | **fontdue** | `0.9` | Simple font glyph rasterization |
 
 ### Async & Concurrency
@@ -135,6 +135,7 @@
 | 2026-11-10 | rapier2d, nalgebra **removed** | ADR 005: analytical springs over general-purpose physics |
 | 2026-11-10 | glam `0.28` → `0.29` | Latest compatible version |
 | 2026-11-10 | cosmic-text `0.12` → `0.18` | Recommended upgrade |
+| 2026-12-31 | fontdb `0.16` → `0.23`, gif `0.13` → `0.14` | Align direct versions with existing transitive dependencies |
 | 2026-11-10 | zbus `4.0` → `6` | Major upgrade; `zvariant` merged into zbus |
 | 2026-11-10 | sysinfo `0.33` → `0.40` | Recommended upgrade; constructors now return `Result` |
 | 2026-11-10 | tokio `1.0` → `1.54` | Latest stable version |

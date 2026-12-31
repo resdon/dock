@@ -1,6 +1,6 @@
 //! GIF decoding and animation support.
 //!
-//! This module provides GIF file decoding using the `gif` crate (0.13),
+//! This module provides GIF file decoding using the `gif` crate (0.14),
 //! converting decoded frames to [`ImageData`] for rendering. Animated GIFs
 //! are managed as frame sequences with timing information.
 //!
@@ -76,6 +76,7 @@ impl From<gif::DecodingError> for GifError {
         match err {
             gif::DecodingError::Format(_) => Self::InvalidGif,
             gif::DecodingError::Io(io_err) => Self::IoError(io_err.to_string()),
+            other => Self::FrameDecodeError(other.to_string()),
         }
     }
 }
@@ -734,6 +735,15 @@ mod tests {
             encoder.write_frame(&green_data).unwrap();
         }
         output
+    }
+
+    #[test]
+    fn test_other_decoding_errors_are_preserved() {
+        let error = GifError::from(gif::DecodingError::OutOfMemory);
+        assert_eq!(
+            error,
+            GifError::FrameDecodeError("Out of Memory".to_string())
+        );
     }
 
     #[test]

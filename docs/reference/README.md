@@ -36,7 +36,7 @@ This library enables AI coding agents to understand not just how individual libr
 | wgpu | `30` (Vulkan) | (no dependency) |
 | glam | — | `0.29` |
 | rapier2d | — | **Removed** (ADR 005) |
-| cosmic-text | — | `0.18` |
+| cosmic-text | — | `0.19` |
 | tokio | `1.54` (full) | — |
 | pipewire | `0.10.1` | — |
 | zbus | `6` | — |

@@ -6,7 +6,7 @@ Covers: **cosmic-text**, **fontdb**, **swash**, **fontdue**
 
 ## 1. cosmic-text
 
-**Version:** `0.18`
+**Version:** `0.19`
 
 ### Official Documentation
 
@@ -50,7 +50,7 @@ Text string → cosmic-text (shape + layout) → swash (rasterize glyphs) → pi
 
 ## 2. fontdb
 
-**Version:** `0.16`
+**Version:** `0.23`
 
 ### Official Documentation
 
@@ -82,7 +82,7 @@ fontdb provides font discovery and database management. Dock uses it for:
 
 ## 3. swash
 
-**Version:** `0.1.18`
+**Version:** `0.2`
 
 ### Official Documentation
 
@@ -197,9 +197,9 @@ These are essential references for correct international text, glyph shaping, fo
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| cosmic-text | `0.18` | Text shaping and layout |
-| fontdb | `0.16` | Font discovery |
-| swash | `0.1.18` | Glyph rasterization |
+| cosmic-text | `0.19` | Text shaping and layout |
+| fontdb | `0.23` | Font discovery |
+| swash | `0.2` | Glyph rasterization (transitive through cosmic-text) |
 | fontdue | `0.9` | Simple glyph rasterization |
 
 ## Common Issues
