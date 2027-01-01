@@ -3,9 +3,9 @@ name: CI
 
 on:
   push:
-    branches: ["1.6.2"]
+    branches: ["1.6.3"]
   pull_request:
-    branches: ["1.6.2"]
+    branches: ["1.6.3"]
   workflow_dispatch:
 
 permissions:

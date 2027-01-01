@@ -1,0 +1,17 @@
+“Moka Icons” by Sam Hewitt is licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0).
+
+Required attribution:
+“Moka Icons” by Sam Hewitt
+http://snwh.org/moka
+http://samuelhewitt.com/
+
+Bundled file: assets/svg/gui/dialog-warning.png
+SHA-256: 4034d450f76cd6fdfc38ea9d8c16ca26b0e639df91afdaab156c89c5d1fa9f73
+Byte-identical to:
+Moka/16x16/status/dialog-warning.png
+Source revision:
+https://github.com/snwh/moka-icon-theme/tree/c0355ea31e5cfdb6b44d8108f602d66817546a09/Moka/16x16/status
+
+The full CC BY-SA 4.0 license text is included as
+Paper-icons-CC-BY-SA-4.0.txt.

@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "anyhow",
  "base64",

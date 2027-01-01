@@ -1,7 +1,8 @@
 "Paper Icons" by Sam Hewitt.
 
-The following bundled NetworkManager animation frames are byte-identical to
-the corresponding files in Paper Icon Theme at the source revision below:
+The first 11 bundled NetworkManager animation frames are byte-identical to
+their corresponding Paper Icon Theme files at the source revision below. The
+12th frame is the same upstream SVG with a whitespace-only line removed.
 
 Paper/24x24/animations/nm-stage01-connecting01.svg
 Paper/24x24/animations/nm-stage01-connecting02.svg
@@ -14,6 +15,7 @@ Paper/24x24/animations/nm-stage01-connecting08.svg
 Paper/24x24/animations/nm-stage01-connecting09.svg
 Paper/24x24/animations/nm-stage01-connecting10.svg
 Paper/24x24/animations/nm-stage01-connecting11.svg
+Paper/24x24/animations/nm-stage01-connecting12.svg
 
 Source: https://github.com/snwh/paper-icon-theme/tree/aa3e8af7a1f0831a51fd7e638a4acb077a1e5188/Paper/24x24/animations
 License: Creative Commons Attribution-ShareAlike 4.0 International

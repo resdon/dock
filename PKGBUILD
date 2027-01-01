@@ -1,12 +1,11 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.6.2
+pkgver=1.6.3
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
-# The bundled asset set contains separate and not-yet-fully-verified terms; see
-# docs/asset-licensing.md in the source tree and the installed documentation.
-license=('MIT' 'OFL-1.1' 'CC-BY-SA-4.0' 'custom')
+# Papirus per-file terms remain unresolved; see the installed audit and notices.
+license=('MIT' 'OFL-1.1' 'CC-BY-SA-4.0' 'CC-BY-SA-3.0-US' 'GPL-3.0-only' 'custom')
 depends=(
   'wayland'
   'wayland-protocols'
@@ -71,8 +70,22 @@ package() {
     "$pkgdir/usr/share/licenses/$pkgname/Google-Fonts-OFL-1.1-NOTICE.txt"
   install -Dm644 assets/licenses/Paper-icons-NOTICE.txt \
     "$pkgdir/usr/share/licenses/$pkgname/Paper-icons-NOTICE.txt"
+  install -Dm644 assets/licenses/Paper-icons-CC-BY-SA-4.0.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Paper-icons-CC-BY-SA-4.0.txt"
+  install -Dm644 assets/licenses/Moka-icons-NOTICE.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Moka-icons-NOTICE.txt"
   install -Dm644 assets/licenses/flag-icons-MIT.txt \
     "$pkgdir/usr/share/licenses/$pkgname/flag-icons-MIT.txt"
+  install -Dm644 assets/licenses/Papirus-icons-NOTICE.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Papirus-icons-NOTICE.txt"
+  install -Dm644 assets/licenses/Papirus-GPL-3.0.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Papirus-GPL-3.0.txt"
+  install -Dm644 assets/licenses/Papirus-AUTHORS.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/Papirus-AUTHORS.txt"
+  install -Dm644 assets/licenses/GNOME-Adwaita-NOTICE.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/GNOME-Adwaita-NOTICE.txt"
+  install -Dm644 assets/licenses/GNOME-Adwaita-COPYING_CCBYSA3.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/GNOME-Adwaita-COPYING_CCBYSA3.txt"
   install -Dm644 docs/asset-licensing.md \
     "$pkgdir/usr/share/doc/$pkgname/asset-licensing.md"
 

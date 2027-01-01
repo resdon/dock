@@ -56,6 +56,31 @@ A stream can exist for hours without being rendered. Only the active stream's fr
 
 When frames arrive faster than they are rendered, only the newest frame is kept. Obsolete frames are immediately discarded to avoid latency buildup.
 
+### 2.1. Application Window-Preview Recovery
+
+The root application capture service in `src/services/pipewire_capture.rs`
+tracks monotonic PipeWire buffer-arrival times for each window stream. While
+the window-list popup is open, a lightweight watchdog checks the selected
+preview every five seconds. It requests the existing portal recapture flow only
+after buffers were observed across at least five seconds and then stopped for
+15 seconds. This avoids restarting streams that never demonstrated ongoing
+activity, such as a static window whose capture source only sends damage
+updates. The heuristic addresses silent delivery stalls; it cannot detect a
+stream that continues delivering buffers which the renderer cannot use.
+
+Chooser-refresh sessions and failed capture attempts are explicitly closed.
+Sessions backing active streams stay open until the last stream using that
+session is removed, after its PipeWire worker has been shut down.
+
+Portal-side messages such as `frame capture failed: buffer constraint mismatch`
+originate in the compositor portal backend, before Dock receives a usable
+frame. Upstream `xdg-desktop-portal-wlr` issue
+[#411](https://github.com/emersion/xdg-desktop-portal-wlr/issues/411) reports
+first-frame stalls on version `0.8.4`; release `0.9.0` includes further
+screencast graph-trigger and buffer-lifetime changes. Dock cannot repair a
+backend's internal screencopy/format negotiation failure. Retest with a current
+portal backend before attributing remaining capture failures to Dock.
+
 ### 3. Texture Reuse
 
 When a stream's dimensions and format haven't changed, the existing GPU texture is reused — no destroy/recreate cycle on stream switch.

@@ -1,0 +1,20 @@
+GNOME Adwaita Icon Theme artwork notice
+
+The following unchanged icons are byte-identical to the files at the pinned
+upstream revision:
+
+- assets/svg/buttons/applications-system-symbolic.svg
+  Adwaita/symbolic/categories/applications-system-symbolic.svg
+- assets/svg/systray/volume-widget/drive-harddisk.svg
+  Adwaita/scalable/devices/drive-harddisk.svg
+- assets/svg/systray/audio-widget/audio-speaker-muted.svg
+  Adwaita/symbolic/status/audio-volume-muted-symbolic.svg
+- assets/svg/systray/audio-widget/audio-microphone-muted.svg
+  Adwaita/symbolic/status/microphone-sensitivity-muted-symbolic.svg
+
+Source: https://github.com/GNOME/adwaita-icon-theme/tree/a71ffae0f17ad79d00a693513e0f75a00235e82f
+Required attribution: GNOME Project; link to https://www.gnome.org/ where available.
+License selected from the upstream alternatives: Creative Commons
+Attribution-ShareAlike 3.0 United States (CC BY-SA 3.0 US).
+The upstream license statement is GNOME-Adwaita-COPYING_CCBYSA3.txt; the
+Canonical license text: https://creativecommons.org/licenses/by-sa/3.0/us/.
