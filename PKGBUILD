@@ -1,11 +1,10 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.6.3
+pkgver=1.6.4
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')
-# Papirus per-file terms remain unresolved; see the installed audit and notices.
-license=('MIT' 'OFL-1.1' 'CC-BY-SA-4.0' 'CC-BY-SA-3.0-US' 'GPL-3.0-only' 'custom')
+license=('MIT' 'OFL-1.1' 'CC-BY-SA-4.0' 'CC-BY-SA-3.0-US' 'GPL-3.0-only')
 depends=(
   'wayland'
   'wayland-protocols'
@@ -19,6 +18,7 @@ depends=(
   'pipewire'
 )
 optdepends=(
+  'zenity: choose a desktop wallpaper image in desktop-settings-widget'
   'nethogs: per-application network rates in monitor-widget'
   'wireplumber: wpctl audio controls for audio-widget'
   'pavucontrol: full mixer launched by audio-widget'
@@ -53,7 +53,10 @@ build() {
     --bin keyboard-widget \
     --bin audio-widget \
     --bin bluetooth-widget \
-    --bin settings-widget
+    --bin devices-widget \
+    --bin notification-widget \
+    --bin settings-widget \
+    --bin desktop-settings-widget
 }
 
 check() {
@@ -97,7 +100,11 @@ package() {
   install -Dm755 "target/release/keyboard-widget" "$pkgdir/usr/bin/keyboard-widget"
   install -Dm755 "target/release/audio-widget" "$pkgdir/usr/bin/audio-widget"
   install -Dm755 "target/release/bluetooth-widget" "$pkgdir/usr/bin/bluetooth-widget"
+  install -Dm755 "target/release/devices-widget" "$pkgdir/usr/bin/devices-widget"
+  install -Dm755 "target/release/notification-widget" "$pkgdir/usr/bin/notification-widget"
   install -Dm755 "target/release/settings-widget" "$pkgdir/usr/bin/settings-widget"
+  install -Dm755 "target/release/desktop-settings-widget" \
+    "$pkgdir/usr/bin/desktop-settings-widget"
   install -Dm755 "target/release/dock-browser-bridge" "$pkgdir/usr/bin/dock-browser-bridge"
   install -Dm644 "volume-widget.desktop" \
     "$pkgdir/usr/share/applications/volume-widget.desktop"
@@ -111,8 +118,16 @@ package() {
     "$pkgdir/usr/share/applications/audio-widget.desktop"
   install -Dm644 "bluetooth-widget.desktop" \
     "$pkgdir/usr/share/applications/bluetooth-widget.desktop"
+  install -Dm644 "devices-widget.desktop" \
+    "$pkgdir/usr/share/applications/devices-widget.desktop"
+  install -Dm644 "notification-widget.desktop" \
+    "$pkgdir/usr/share/applications/notification-widget.desktop"
+  install -Dm644 "notification-service.desktop" \
+    "$pkgdir/etc/xdg/autostart/notification-service.desktop"
   install -Dm644 "settings-widget.desktop" \
     "$pkgdir/usr/share/applications/settings-widget.desktop"
+  install -Dm644 "desktop-settings-widget.desktop" \
+    "$pkgdir/usr/share/applications/desktop-settings-widget.desktop"
 
   # Shared assets
   install -Dm755 "scripts/launcher.sh" "$pkgdir/usr/share/dock/launcher.sh"

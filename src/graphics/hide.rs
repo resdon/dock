@@ -4,7 +4,7 @@
 
 // In src/graphics/hide.rs
 
-pub const HIDDEN_ALPHA: f32 = 0.2; // Adjust target alpha here (0.2 = 80% transparency)
+pub const HIDDEN_ALPHA: f32 = 0.0;
 
 use std::time::{Duration, Instant};
 
@@ -18,15 +18,15 @@ pub enum Mode {
     Visible,
     /// Dock is currently fading out.
     Hiding,
-    /// Dock has finished fading and is hidden (reduced alpha).
+    /// Dock has finished fading and is fully transparent.
     Hidden,
 }
 
 /// Manages the dock's auto-hide/show animation state.
 ///
 /// When the pointer leaves the dock area, a timer starts. If the pointer
-/// doesn't return before the timer expires, the dock fades to a reduced
-/// alpha (`HIDDEN_ALPHA`). Moving the pointer back to the dock area
+/// doesn't return before the timer expires, the dock fades to fully transparent
+/// (`HIDDEN_ALPHA`). Moving the pointer back to the dock area
 /// immediately restores full visibility.
 ///
 /// # Invariants
@@ -190,5 +190,27 @@ impl AutoHideState {
             chunk[2] = ((chunk[2] as u16 * alpha + 127) / 255) as u8;
             chunk[3] = ((chunk[3] as u16 * alpha + 127) / 255) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutoHideState, Mode, HIDDEN_ALPHA};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn auto_hide_reaches_fully_transparent_state() {
+        let mut state = AutoHideState::new();
+        state.duration_secs = 0.0;
+        state.start_hide_timer();
+        state.hide_timer = Some(Instant::now() - Duration::from_secs(1));
+
+        state.update_timer(0);
+        assert_eq!(state.target_alpha, HIDDEN_ALPHA);
+        assert!(state.tick());
+
+        assert_eq!(state.current_alpha, 0.0);
+        assert_eq!(state.mode, Mode::Hidden);
+        assert!(state.is_fully_hidden());
     }
 }

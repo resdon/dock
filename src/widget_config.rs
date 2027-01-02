@@ -1,38 +1,50 @@
 //! Per-widget settings loaded from the user's Dock configuration directory.
 
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::MountedVolumesWidgetConfig;
 
 /// Configurable presentation and sampling settings shared by standalone widgets.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WidgetSettings {
     /// Panel width in logical pixels, when this widget supports resizing.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_width: Option<u32>,
     /// Panel height in logical pixels, when this widget supports resizing.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_height: Option<u32>,
     /// Distance from the output edge in logical pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_margin: Option<i32>,
     /// Rounded-corner radius in logical pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_radius: Option<f64>,
     /// Background monitor refresh interval in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_interval_ms: Option<u64>,
     /// Maximum number of repeated devices or streams shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_visible_items: Option<usize>,
     /// Delay before applying a requested monitor sort, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sort_debounce_ms: Option<u64>,
     /// Text scaling multiplier; 1.0 preserves the widget's default typography.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub font_scale: Option<f64>,
     /// Per-widget keyboard-layout helper executable.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_helper: Option<String>,
     /// Arguments passed to the keyboard-layout helper.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_helper_args: Option<Vec<String>>,
     /// Mounted-volume controls and scan cadence.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mounted_volumes_widget: Option<MountedVolumesWidgetConfig>,
 }
 
@@ -98,12 +110,48 @@ pub fn user_widget_config_path(widget_name: &str) -> Option<PathBuf> {
     )
 }
 
+/// Saves effective settings for one standalone widget without dropping other JSON keys.
+///
+/// The user configuration is written under `$XDG_CONFIG_HOME/dock/widgets/`; bundled
+/// defaults remain untouched. Existing user-only keys are preserved while supported
+/// fields from `settings` are updated.
+pub fn save_widget_settings(widget_name: &str, settings: &WidgetSettings) -> io::Result<()> {
+    let path = user_widget_config_path(widget_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the widget configuration path is invalid or unavailable",
+        )
+    })?;
+    let mut merged = bundled_defaults(widget_name)
+        .and_then(|contents| serde_json::from_str::<Value>(contents).ok())
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    if path.exists() {
+        let contents = fs::read_to_string(&path)?;
+        let overrides = serde_json::from_str(&contents).map_err(io::Error::other)?;
+        merge_json(&mut merged, overrides);
+    }
+
+    let update = serde_json::to_value(settings).map_err(io::Error::other)?;
+    merge_json(&mut merged, update);
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the widget configuration path has no parent directory",
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+    let contents = serde_json::to_string_pretty(&merged).map_err(io::Error::other)?;
+    fs::write(path, contents)
+}
+
 fn bundled_defaults(widget_name: &str) -> Option<&'static str> {
     Some(match widget_name {
         "network-widget" => include_str!("../config/widgets/network-widget.json"),
         "keyboard-widget" => include_str!("../config/widgets/keyboard-widget.json"),
         "audio-widget" => include_str!("../config/widgets/audio-widget.json"),
         "bluetooth-widget" => include_str!("../config/widgets/bluetooth-widget.json"),
+        "devices-widget" => include_str!("../config/widgets/devices-widget.json"),
+        "notification-widget" => include_str!("../config/widgets/notification-widget.json"),
         "monitor-widget" => include_str!("../config/widgets/monitor-widget.json"),
         "volume-widget" => include_str!("../config/widgets/volume-widget.json"),
         _ => return None,
@@ -173,6 +221,8 @@ mod tests {
             "keyboard-widget",
             "audio-widget",
             "bluetooth-widget",
+            "devices-widget",
+            "notification-widget",
             "monitor-widget",
             "volume-widget",
         ] {
@@ -220,6 +270,26 @@ mod tests {
             .expect("mounted-volume settings");
         assert_eq!(volume.button_size, 40);
         assert_eq!(volume.button_gap, 6);
+    }
+
+    #[test]
+    fn serialized_widget_settings_omit_absent_values_and_preserve_unknown_json() {
+        let mut existing = json!({
+            "panel_margin": 12,
+            "custom_option": "keep me"
+        });
+        let update = serde_json::to_value(WidgetSettings {
+            panel_margin: Some(20),
+            font_scale: Some(1.2),
+            ..WidgetSettings::default()
+        })
+        .expect("serialize widget settings");
+        merge_json(&mut existing, update);
+
+        assert_eq!(existing["panel_margin"], 20);
+        assert_eq!(existing["font_scale"], 1.2);
+        assert_eq!(existing["custom_option"], "keep me");
+        assert!(existing.get("panel_width").is_none());
     }
 
     #[test]

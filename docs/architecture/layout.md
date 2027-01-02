@@ -105,6 +105,48 @@ resynchronization use the same calculations.
 3. **Insertion recalculates all target positions.** Neighboring items move aside through spring constraints.
 4. **Projection aligns to axes.** Items constrained to the dock's axis cannot leave it.
 
+## Desktop File Grid Settings
+
+The full-output desktop file grid is implemented by `src/app/desktop_files.rs`
+and `src/app/screen_grid.rs`. Right-clicking an empty grid cell opens a context
+menu with **Settings**, which launches the separately packaged
+`desktop-settings-widget` using the shared standalone-widget theme and renderer.
+
+The widget edits `~/.config/dock/desktop.json`, separate from the Dock layout
+config. Desktop can be enabled or disabled from the main Settings → Desktop tab.
+When disabled, Dock does not create the full-output interactive grid surface or
+run its desktop-file scanner. The validated defaults are enabled, 12 logical
+pixels for icon size, 20 columns, 13 rows, a visible Trash item, and no
+wallpaper; supported bounds are 4–48 pixels, 4–40 columns, and 3–30 rows. Trash uses the bundled `user-trash.svg`
+icon and occupies the final grid cell when enabled. The previous Dock-level
+desktop icon-size setting is used only when the new file does not exist.
+Applying settings saves the file and requests Dock reconfiguration so enabling
+or disabling the desktop updates surface and scanner lifecycles.
+
+Desktop file icons use GIO's content-type guess for MIME classification, with
+known extensions retained as a fallback when content type is generic or
+unrecognized. The corresponding bundled Papirus icons live in
+`assets/svg/desktop/mimetypes/` and are decoded once through the desktop icon
+cache; an explicit icon from a `.desktop` launcher takes precedence, then the
+system icon theme is tried if a bundled asset cannot be loaded. Directories and
+the virtual Trash item continue to use `folder-yellow.svg` and `user-trash.svg`.
+The MIME artwork is from the Papirus revision recorded in
+`docs/asset-licensing.md` and is covered by the included GPL-3.0-only text and
+Papirus attribution notice.
+
+Wallpaper selection runs through the optional `zenity` file picker on a worker
+thread. After validation, the chosen image is atomically copied into
+`$XDG_CONFIG_HOME/dock/` (or the user config directory selected by `dirs`) and
+the desktop settings store that managed path, so the source file can later move.
+The empty-cell `New Symlink` action uses the same optional `zenity` dependency
+to choose a target without blocking the dock event loop; canceling leaves the
+desktop unchanged.
+The desktop scanner decodes the managed image, rejects images over 32
+megapixels, and shares the decoded pixels with output surfaces. Each surface
+caches a cover-scaled wallpaper for its physical size so redraws do not resample
+the image; grid hit testing, saved capacity, and painting use the same configured
+row/column dimensions.
+
 ## Dependencies
 
 - **Depends on**: `geometry` (Point, Rect, Size, Vector2D)

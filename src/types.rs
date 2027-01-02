@@ -35,6 +35,25 @@ use crate::models::MediaWindowLink;
 use crate::state::AppState;
 use crate::DesktopAction;
 
+/// Local calendar minute and date/time placement settings used to invalidate clock rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateTimeRenderKey {
+    pub(crate) year: i32,
+    pub(crate) month: i32,
+    pub(crate) day: i32,
+    pub(crate) hour: i32,
+    pub(crate) minute: i32,
+    pub(crate) account_enabled: bool,
+    pub(crate) account_on_right: bool,
+    pub(crate) account_font_size: u32,
+    pub(crate) account_offset_x: i32,
+    pub(crate) account_offset_y: i32,
+    pub(crate) time_offset_x: i32,
+    pub(crate) time_offset_y: i32,
+    pub(crate) date_offset_x: i32,
+    pub(crate) date_offset_y: i32,
+}
+
 // --- Unified Interaction State ---
 
 /// Internal dock state used to build the rendered icon layout and animations.
@@ -236,6 +255,18 @@ pub struct DateTimeBlockSurface {
     pub cached_content: Vec<u8>,
     pub cached_phys_width: i32,
     pub cached_phys_height: i32,
+    /// Bounds of the current account-row Wayland input region.
+    pub user_menu_input_region: (i32, i32, i32, i32),
+    /// Whether the account actions menu is currently mapped.
+    pub user_menu_open: bool,
+    /// Whether the pointer is over the account button or its open popup.
+    pub user_menu_pointer_inside: bool,
+    /// Start time for the account popup's delayed auto-hide after pointer leave.
+    pub user_menu_close_timer: Option<std::time::Instant>,
+    /// Currently hovered account-menu row, when the popup is mapped.
+    pub user_menu_hovered_row: Option<usize>,
+    /// Interactive account menu rendered above or below this layer surface.
+    pub user_menu_popup: Option<PopupSurface>,
 }
 
 /// A full-output layer surface containing the interactive Desktop-file grid.
@@ -255,9 +286,17 @@ pub struct ScreenGridSurface {
     /// Border/grid color used for the currently attached buffer.
     pub cached_color: Option<(u8, u8, u8)>,
     /// Grid and rectangle appearance key used for the attached buffer.
-    pub cached_style: Option<[u32; 12]>,
+    pub cached_style: Option<[u32; 14]>,
     /// File-grid revision used for the currently attached buffer.
     pub cached_revision: u64,
+    /// Source wallpaper pixels currently represented by `cached_wallpaper_pixels`.
+    pub cached_wallpaper_source: Option<std::sync::Arc<[u8]>>,
+    /// Scaled wallpaper pixels for this surface's physical dimensions.
+    pub cached_wallpaper_pixels: Option<std::sync::Arc<[u8]>>,
+    /// Physical dimensions associated with the cached wallpaper pixels.
+    pub cached_wallpaper_size: (i32, i32),
+    /// Whether the wallpaper cache has been initialized, including an empty image.
+    pub wallpaper_cache_valid: bool,
 }
 
 /// A separate layer surface for the dashed block widget (left side of dock).
@@ -436,8 +475,8 @@ pub struct DockInstance {
     pub menu_fade: FadeAnimation,
     pub window_list_fade: FadeAnimation,
     pub active_hovered_app: Option<(usize, String)>,
-    /// Last date/time minute key to skip rendering when unchanged.
-    pub last_date_time_key: Option<(i32, i32, i32, i32, i32)>,
+    /// Last date/time render key to skip rendering when time and account-row settings are unchanged.
+    pub last_date_time_key: Option<DateTimeRenderKey>,
     /// Last alpha value for date/time block to skip rendering when unchanged.
     pub last_date_time_alpha: f32,
     /// Last alpha value for dashed block to skip rendering when unchanged.

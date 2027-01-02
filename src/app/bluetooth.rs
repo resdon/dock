@@ -128,7 +128,7 @@ pub fn spawn_bluetooth_monitor(
         .ok();
 }
 
-async fn read_snapshot(connection: &Connection) -> BluetoothSnapshot {
+pub(crate) async fn read_snapshot(connection: &Connection) -> BluetoothSnapshot {
     let proxy = match Proxy::new(
         connection,
         BLUEZ_SERVICE,

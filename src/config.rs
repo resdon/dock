@@ -422,17 +422,29 @@ pub struct DockConfig {
     /// Clock baseline position relative to the default dock-aligned baseline.
     #[serde(default = "default_date_time_block_time_text_y")]
     pub date_time_block_time_text_y: u32,
+    /// Additional horizontal shift for the time label in logical pixels.
+    #[serde(default = "default_date_time_block_time_offset_x")]
+    pub date_time_block_time_offset_x: i32,
     /// Additional vertical shift for the time label, in logical pixels.
     /// Positive values move it down; this is separate from the configured base y-position.
     /// The default +11px retains the established dock-aligned baseline.
     #[serde(default = "default_date_time_block_time_offset_y")]
     pub date_time_block_time_offset_y: i32,
+    /// Top-dock clock offset; `None` keeps legacy/default values compatible.
+    #[serde(default)]
+    pub date_time_block_top_time_offset_y: Option<i32>,
     /// Date/time block date font size in points
     #[serde(default = "default_date_time_block_date_font_size")]
     pub date_time_block_date_font_size: u32,
     /// Font family used by the weekday and date, defaulting to the bundled Noto Serif font.
     #[serde(default = "default_date_time_block_date_font_family")]
     pub date_time_block_date_font_family: String,
+    /// Additional horizontal shift for both date labels in logical pixels.
+    #[serde(default = "default_date_time_block_date_offset_x")]
+    pub date_time_block_date_offset_x: i32,
+    /// Additional vertical shift for both date labels in logical pixels.
+    #[serde(default = "default_date_time_block_date_offset_y")]
+    pub date_time_block_date_offset_y: i32,
     /// Date-row baseline offset in the right column (legacy JSON key: date_time_block_day_month_y).
     #[serde(default = "default_date_time_block_day_month_y")]
     pub date_time_block_day_month_y: u32,
@@ -442,6 +454,24 @@ pub struct DockConfig {
     /// Date/time block gap from the dock's right edge in pixels.
     #[serde(default = "default_date_time_block_gap_from_dock")]
     pub date_time_block_gap_from_dock: u32,
+    /// Gap between the main dock and the separate system tray surface, in logical pixels.
+    #[serde(default = "default_system_tray_gap_from_dock")]
+    pub system_tray_gap_from_dock: u32,
+    /// Show the interactive account row above the clock.
+    #[serde(default = "default_date_time_block_account_enabled")]
+    pub date_time_block_account_enabled: bool,
+    /// Username font size in logical pixels.
+    #[serde(default = "default_date_time_block_account_font_size")]
+    pub date_time_block_account_font_size: u32,
+    /// Additional horizontal shift for the account row in logical pixels.
+    #[serde(default = "default_date_time_block_account_offset_x")]
+    pub date_time_block_account_offset_x: i32,
+    /// Additional vertical shift for the account row in logical pixels.
+    #[serde(default = "default_date_time_block_account_offset_y")]
+    pub date_time_block_account_offset_y: i32,
+    /// Top-dock account-row offset; `None` keeps legacy/default values compatible.
+    #[serde(default)]
+    pub date_time_block_top_account_offset_y: Option<i32>,
 
     // ═══════════════════════════════════════════════════════════
     // TRAY BOX — Status icons and keyboard layout (left side)
@@ -500,6 +530,9 @@ pub struct DockConfig {
     /// Dashed block gap from the dock's left edge in pixels
     #[serde(default = "default_dashed_block_gap_from_dock")]
     pub dashed_block_gap_from_dock: u32,
+    /// Gap between the main dock and the running-app grid, in logical pixels.
+    #[serde(default = "default_running_apps_block_gap_from_dock")]
+    pub running_apps_block_gap_from_dock: u32,
 
     // ── Running-app grid dashed border ──
     /// Show the dashed outline around the running-app grid.
@@ -648,7 +681,7 @@ fn default_margin() -> i32 {
 }
 
 fn default_hover_highlight() -> bool {
-    false
+    true
 }
 
 fn default_click_animation() -> bool {
@@ -1000,6 +1033,9 @@ fn default_date_time_block_time_font_family() -> String {
 fn default_date_time_block_time_text_y() -> u32 {
     91
 }
+fn default_date_time_block_time_offset_x() -> i32 {
+    0
+}
 /// Default: +11 logical px — alignment correction in the larger layout.
 fn default_date_time_block_time_offset_y() -> i32 {
     11
@@ -1010,6 +1046,12 @@ fn default_date_time_block_date_font_size() -> u32 {
 }
 fn default_date_time_block_date_font_family() -> String {
     "Noto Serif".to_owned()
+}
+fn default_date_time_block_date_offset_x() -> i32 {
+    0
+}
+fn default_date_time_block_date_offset_y() -> i32 {
+    0
 }
 /// Default: 78px — date baseline 24px above the dock-aligned clock.
 fn default_date_time_block_day_month_y() -> u32 {
@@ -1022,6 +1064,21 @@ fn default_date_time_block_year_y() -> u32 {
 /// Default: 4px — gap from the dock's right edge to the date/time block.
 fn default_date_time_block_gap_from_dock() -> u32 {
     4
+}
+fn default_system_tray_gap_from_dock() -> u32 {
+    4
+}
+fn default_date_time_block_account_enabled() -> bool {
+    true
+}
+fn default_date_time_block_account_font_size() -> u32 {
+    24
+}
+fn default_date_time_block_account_offset_x() -> i32 {
+    12
+}
+fn default_date_time_block_account_offset_y() -> i32 {
+    24
 }
 
 // === Dashed block widget defaults (icons and keyboard layout, left side of dock) ===
@@ -1092,6 +1149,9 @@ fn default_dashed_block_kb_text_offset_y() -> i32 {
 }
 /// Default: 4px — gap from the dock's left edge to the block.
 fn default_dashed_block_gap_from_dock() -> u32 {
+    4
+}
+fn default_running_apps_block_gap_from_dock() -> u32 {
     4
 }
 
@@ -1270,12 +1330,22 @@ impl Default for DockConfig {
             date_time_block_time_font_size: default_date_time_block_time_font_size(),
             date_time_block_time_font_family: default_date_time_block_time_font_family(),
             date_time_block_time_text_y: default_date_time_block_time_text_y(),
+            date_time_block_time_offset_x: default_date_time_block_time_offset_x(),
             date_time_block_time_offset_y: default_date_time_block_time_offset_y(),
+            date_time_block_top_time_offset_y: None,
             date_time_block_date_font_size: default_date_time_block_date_font_size(),
             date_time_block_date_font_family: default_date_time_block_date_font_family(),
+            date_time_block_date_offset_x: default_date_time_block_date_offset_x(),
+            date_time_block_date_offset_y: default_date_time_block_date_offset_y(),
             date_time_block_day_month_y: default_date_time_block_day_month_y(),
             date_time_block_year_y: default_date_time_block_year_y(),
             date_time_block_gap_from_dock: default_date_time_block_gap_from_dock(),
+            system_tray_gap_from_dock: default_system_tray_gap_from_dock(),
+            date_time_block_account_enabled: default_date_time_block_account_enabled(),
+            date_time_block_account_font_size: default_date_time_block_account_font_size(),
+            date_time_block_account_offset_x: default_date_time_block_account_offset_x(),
+            date_time_block_account_offset_y: default_date_time_block_account_offset_y(),
+            date_time_block_top_account_offset_y: None,
             // Dashed block widget (icons and keyboard layout, left side of dock)
             dashed_block_enabled: default_dashed_block_enabled(),
             dashed_block_width: default_dashed_block_width(),
@@ -1294,6 +1364,7 @@ impl Default for DockConfig {
             dashed_block_kb_layout: default_dashed_block_kb_layout(),
             dashed_block_kb_text_offset_y: default_dashed_block_kb_text_offset_y(),
             dashed_block_gap_from_dock: default_dashed_block_gap_from_dock(),
+            running_apps_block_gap_from_dock: default_running_apps_block_gap_from_dock(),
             // Running-app grid border
             running_apps_block_border_enabled: default_running_apps_block_border_enabled(),
             running_apps_block_border_color: default_running_apps_block_border_color(),
@@ -1321,6 +1392,87 @@ impl Default for DockConfig {
 }
 
 impl DockConfig {
+    /// Returns the configured clock vertical offset for the active dock anchor.
+    ///
+    /// Values are logical pixels. Top docks use their own optional offset and
+    /// otherwise retain legacy custom values or the top-dock default.
+    pub fn date_time_block_time_offset_y_for_anchor(&self) -> i32 {
+        if self.anchor == DockAnchor::Top {
+            self.date_time_block_top_time_offset_y.unwrap_or_else(|| {
+                if self.date_time_block_time_offset_y == default_date_time_block_time_offset_y() {
+                    -19
+                } else {
+                    self.date_time_block_time_offset_y
+                }
+            })
+        } else {
+            self.date_time_block_time_offset_y
+        }
+    }
+
+    /// Returns the configured account-row vertical offset for the active dock anchor.
+    ///
+    /// Values are logical pixels. Top docks use their own optional offset and
+    /// otherwise retain legacy custom values or the top-dock default.
+    pub fn date_time_block_account_offset_y_for_anchor(&self) -> i32 {
+        if self.anchor == DockAnchor::Top {
+            self.date_time_block_top_account_offset_y
+                .unwrap_or_else(|| {
+                    if self.date_time_block_account_offset_y
+                        == default_date_time_block_account_offset_y()
+                    {
+                        16
+                    } else {
+                        self.date_time_block_account_offset_y
+                    }
+                })
+        } else {
+            self.date_time_block_account_offset_y
+        }
+    }
+
+    /// Returns the clock's rendered vertical offset, including side-dock placement.
+    pub fn date_time_block_time_position_offset_y_for_anchor(&self) -> i32 {
+        match &self.anchor {
+            DockAnchor::Left => self
+                .date_time_block_time_offset_y_for_anchor()
+                .saturating_add(24),
+            DockAnchor::Right => self
+                .date_time_block_time_offset_y_for_anchor()
+                .saturating_add(32),
+            DockAnchor::Top | DockAnchor::Bottom => self.date_time_block_time_offset_y_for_anchor(),
+        }
+    }
+
+    /// Returns the date column's rendered horizontal offset for the active dock anchor.
+    pub fn date_time_block_date_position_offset_x_for_anchor(&self) -> i32 {
+        self.date_time_block_date_offset_x
+            .saturating_add(match &self.anchor {
+                DockAnchor::Left => 12,
+                DockAnchor::Right => 16,
+                DockAnchor::Top | DockAnchor::Bottom => 0,
+            })
+    }
+
+    /// Returns the date column's rendered vertical offset, including side-dock placement.
+    pub fn date_time_block_date_position_offset_y_for_anchor(&self) -> i32 {
+        match &self.anchor {
+            DockAnchor::Left => self.date_time_block_date_offset_y.saturating_add(18),
+            DockAnchor::Right => self.date_time_block_date_offset_y.saturating_add(20),
+            DockAnchor::Top | DockAnchor::Bottom => self.date_time_block_date_offset_y,
+        }
+    }
+
+    /// Returns the account row's rendered vertical offset, including side-dock placement.
+    pub fn date_time_block_account_position_offset_y_for_anchor(&self) -> i32 {
+        if self.anchor == DockAnchor::Left || self.anchor == DockAnchor::Right {
+            self.date_time_block_account_offset_y_for_anchor()
+                .saturating_add(20)
+        } else {
+            self.date_time_block_account_offset_y_for_anchor()
+        }
+    }
+
     /// Parse a hex color string like "#RRGGBB" or "RRGGBB" into (R, G, B) tuple.
     /// Returns None if the format is invalid.
     pub fn parse_hex_color_opt(hex: &str) -> Option<(u8, u8, u8)> {
@@ -1903,7 +2055,11 @@ impl DockConfig {
                 &default_cfg.date_time_block_time_font_family,
             ),
             date_time_block_time_text_y: self.date_time_block_time_text_y,
-            date_time_block_time_offset_y: self.date_time_block_time_offset_y,
+            date_time_block_time_offset_x: self.date_time_block_time_offset_x.clamp(-128, 128),
+            date_time_block_time_offset_y: self.date_time_block_time_offset_y.clamp(-128, 128),
+            date_time_block_top_time_offset_y: self
+                .date_time_block_top_time_offset_y
+                .map(|value| value.clamp(-128, 128)),
             date_time_block_date_font_size: Self::validate_size(
                 self.date_time_block_date_font_size,
                 "date_time_block_date_font_size",
@@ -1915,9 +2071,25 @@ impl DockConfig {
                 &self.date_time_block_date_font_family,
                 &default_cfg.date_time_block_date_font_family,
             ),
+            date_time_block_date_offset_x: self.date_time_block_date_offset_x.clamp(-128, 128),
+            date_time_block_date_offset_y: self.date_time_block_date_offset_y.clamp(-128, 128),
             date_time_block_day_month_y: self.date_time_block_day_month_y,
             date_time_block_year_y: self.date_time_block_year_y,
             date_time_block_gap_from_dock: self.date_time_block_gap_from_dock,
+            system_tray_gap_from_dock: self.system_tray_gap_from_dock,
+            date_time_block_account_enabled: self.date_time_block_account_enabled,
+            date_time_block_account_font_size: Self::validate_size(
+                self.date_time_block_account_font_size,
+                "date_time_block_account_font_size",
+                8,
+                32,
+                default_cfg.date_time_block_account_font_size,
+            ),
+            date_time_block_account_offset_x: self.date_time_block_account_offset_x.clamp(-32, 32),
+            date_time_block_account_offset_y: self.date_time_block_account_offset_y.clamp(-32, 32),
+            date_time_block_top_account_offset_y: self
+                .date_time_block_top_account_offset_y
+                .map(|value| value.clamp(-32, 32)),
 
             // Dashed block widget (icons and keyboard layout, left side of dock)
             dashed_block_enabled: self.dashed_block_enabled,
@@ -1987,6 +2159,7 @@ impl DockConfig {
             dashed_block_kb_layout: self.dashed_block_kb_layout,
             dashed_block_kb_text_offset_y: self.dashed_block_kb_text_offset_y,
             dashed_block_gap_from_dock: self.dashed_block_gap_from_dock,
+            running_apps_block_gap_from_dock: self.running_apps_block_gap_from_dock,
             // Running-app grid border
             running_apps_block_border_enabled: self.running_apps_block_border_enabled,
             running_apps_block_border_color: Self::validate_color(
@@ -2272,7 +2445,113 @@ impl DockConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockConfig, MountedVolumesWidgetConfig};
+    use super::{DockAnchor, DockConfig, MountedVolumesWidgetConfig};
+
+    #[test]
+    fn top_date_time_offsets_have_anchor_specific_defaults_and_keep_custom_values() {
+        let top_defaults = DockConfig {
+            anchor: DockAnchor::Top,
+            ..DockConfig::default()
+        };
+        assert_eq!(top_defaults.date_time_block_time_offset_y_for_anchor(), -19);
+        assert_eq!(
+            top_defaults.date_time_block_account_offset_y_for_anchor(),
+            16
+        );
+
+        let bottom_defaults = DockConfig::default();
+        assert_eq!(
+            bottom_defaults.date_time_block_time_offset_y_for_anchor(),
+            11
+        );
+        assert_eq!(
+            bottom_defaults.date_time_block_account_offset_y_for_anchor(),
+            24
+        );
+
+        let old_custom_top = DockConfig {
+            anchor: DockAnchor::Top,
+            date_time_block_time_offset_y: -7,
+            date_time_block_account_offset_y: 9,
+            ..DockConfig::default()
+        };
+        assert_eq!(
+            old_custom_top.date_time_block_time_offset_y_for_anchor(),
+            -7
+        );
+        assert_eq!(
+            old_custom_top.date_time_block_account_offset_y_for_anchor(),
+            9
+        );
+
+        let explicit_top = DockConfig {
+            anchor: DockAnchor::Top,
+            date_time_block_top_time_offset_y: Some(11),
+            date_time_block_top_account_offset_y: Some(24),
+            ..DockConfig::default()
+        };
+        assert_eq!(explicit_top.date_time_block_time_offset_y_for_anchor(), 11);
+        assert_eq!(
+            explicit_top.date_time_block_account_offset_y_for_anchor(),
+            24
+        );
+    }
+
+    #[test]
+    fn side_date_time_positions_apply_requested_offsets_without_changing_settings_values() {
+        let left = DockConfig {
+            anchor: DockAnchor::Left,
+            ..DockConfig::default()
+        };
+        assert_eq!(left.date_time_block_time_offset_y_for_anchor(), 11);
+        assert_eq!(left.date_time_block_time_position_offset_y_for_anchor(), 35);
+        assert_eq!(left.date_time_block_date_position_offset_x_for_anchor(), 12);
+        assert_eq!(left.date_time_block_date_position_offset_y_for_anchor(), 18);
+        assert_eq!(left.date_time_block_account_offset_y_for_anchor(), 24);
+        assert_eq!(
+            left.date_time_block_account_position_offset_y_for_anchor(),
+            44
+        );
+
+        let right = DockConfig {
+            anchor: DockAnchor::Right,
+            ..DockConfig::default()
+        };
+        assert_eq!(
+            right.date_time_block_time_position_offset_y_for_anchor(),
+            43
+        );
+        assert_eq!(
+            right.date_time_block_date_position_offset_x_for_anchor(),
+            16
+        );
+        assert_eq!(
+            right.date_time_block_date_position_offset_y_for_anchor(),
+            20
+        );
+        assert_eq!(
+            right.date_time_block_account_position_offset_y_for_anchor(),
+            44
+        );
+
+        let bottom = DockConfig::default();
+        assert_eq!(
+            bottom.date_time_block_time_position_offset_y_for_anchor(),
+            11
+        );
+        assert_eq!(
+            bottom.date_time_block_date_position_offset_x_for_anchor(),
+            0
+        );
+        assert_eq!(
+            bottom.date_time_block_date_position_offset_y_for_anchor(),
+            0
+        );
+        assert_eq!(
+            bottom.date_time_block_account_position_offset_y_for_anchor(),
+            24
+        );
+    }
 
     #[test]
     fn context_menu_width_increases_and_migrates_only_the_old_default() {
@@ -2525,6 +2804,13 @@ mod tests {
         assert_eq!(defaults.date_time_block_width, 384);
         assert_eq!(defaults.date_time_block_time_column_ratio, 0.5);
         assert_eq!(defaults.date_time_block_column_padding, 8);
+        assert!(defaults.date_time_block_account_enabled);
+        assert_eq!(defaults.date_time_block_account_font_size, 24);
+        assert_eq!(defaults.date_time_block_account_offset_x, 12);
+        assert_eq!(defaults.date_time_block_account_offset_y, 24);
+        assert_eq!(defaults.date_time_block_time_offset_x, 0);
+        assert_eq!(defaults.date_time_block_date_offset_x, 0);
+        assert_eq!(defaults.date_time_block_date_offset_y, 0);
 
         let validated = defaults.clone().validate();
         assert_eq!(validated.date_time_block_width, 384);
@@ -2535,32 +2821,78 @@ mod tests {
             .expect("serialized config should be an object");
         fields.remove("date_time_block_time_column_ratio");
         fields.remove("date_time_block_column_padding");
+        fields.remove("date_time_block_account_enabled");
+        fields.remove("date_time_block_account_font_size");
+        fields.remove("date_time_block_account_offset_x");
+        fields.remove("date_time_block_account_offset_y");
+        fields.remove("date_time_block_time_offset_x");
+        fields.remove("date_time_block_time_offset_y");
+        fields.remove("date_time_block_date_offset_x");
+        fields.remove("date_time_block_date_offset_y");
         let loaded: DockConfig =
             serde_json::from_value(serialized).expect("load config without new layout fields");
         assert_eq!(loaded.date_time_block_time_column_ratio, 0.5);
         assert_eq!(loaded.date_time_block_column_padding, 8);
+        assert!(loaded.date_time_block_account_enabled);
+        assert_eq!(loaded.date_time_block_account_font_size, 24);
+        assert_eq!(loaded.date_time_block_account_offset_x, 12);
+        assert_eq!(loaded.date_time_block_account_offset_y, 24);
+        assert_eq!(loaded.date_time_block_time_offset_x, 0);
+        assert_eq!(loaded.date_time_block_time_offset_y, 11);
+        assert_eq!(loaded.date_time_block_date_offset_x, 0);
+        assert_eq!(loaded.date_time_block_date_offset_y, 0);
 
         let custom = DockConfig {
             date_time_block_width: 500,
             date_time_block_time_column_ratio: 0.65,
             date_time_block_column_padding: 12,
+            date_time_block_account_enabled: false,
+            date_time_block_account_font_size: 20,
+            date_time_block_account_offset_x: -12,
+            date_time_block_account_offset_y: -6,
+            date_time_block_time_offset_x: 20,
+            date_time_block_time_offset_y: -18,
+            date_time_block_date_offset_x: 35,
+            date_time_block_date_offset_y: -42,
             ..defaults.clone()
         }
         .validate();
         assert_eq!(custom.date_time_block_width, 500);
         assert_eq!(custom.date_time_block_time_column_ratio, 0.65);
         assert_eq!(custom.date_time_block_column_padding, 12);
+        assert!(!custom.date_time_block_account_enabled);
+        assert_eq!(custom.date_time_block_account_font_size, 20);
+        assert_eq!(custom.date_time_block_account_offset_x, -12);
+        assert_eq!(custom.date_time_block_account_offset_y, -6);
+        assert_eq!(custom.date_time_block_time_offset_x, 20);
+        assert_eq!(custom.date_time_block_time_offset_y, -18);
+        assert_eq!(custom.date_time_block_date_offset_x, 35);
+        assert_eq!(custom.date_time_block_date_offset_y, -42);
 
         let clamped = DockConfig {
             date_time_block_width: 900,
             date_time_block_time_column_ratio: 1.0,
             date_time_block_column_padding: 100,
+            date_time_block_account_font_size: 40,
+            date_time_block_account_offset_x: 40,
+            date_time_block_account_offset_y: 40,
+            date_time_block_time_offset_x: 200,
+            date_time_block_time_offset_y: -200,
+            date_time_block_date_offset_x: -200,
+            date_time_block_date_offset_y: 200,
             ..defaults
         }
         .validate();
         assert_eq!(clamped.date_time_block_width, 512);
         assert_eq!(clamped.date_time_block_time_column_ratio, 0.8);
         assert_eq!(clamped.date_time_block_column_padding, 64);
+        assert_eq!(clamped.date_time_block_account_font_size, 32);
+        assert_eq!(clamped.date_time_block_account_offset_x, 32);
+        assert_eq!(clamped.date_time_block_account_offset_y, 32);
+        assert_eq!(clamped.date_time_block_time_offset_x, 128);
+        assert_eq!(clamped.date_time_block_time_offset_y, -128);
+        assert_eq!(clamped.date_time_block_date_offset_x, -128);
+        assert_eq!(clamped.date_time_block_date_offset_y, 128);
     }
 
     #[test]

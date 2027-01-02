@@ -504,6 +504,7 @@ mod tests {
                 std::slice::from_ref(&tab),
                 crate::app::window_list::PopupRowPointerContext {
                     row_titles: &titles,
+                    row_process_ids: &[],
                     config: &config,
                     scale: 1.0,
                     popup_width: config.popup_width as f32,
@@ -533,6 +534,7 @@ mod tests {
                 std::slice::from_ref(&controllable_tab),
                 crate::app::window_list::PopupRowPointerContext {
                     row_titles: &["Media tab"],
+                    row_process_ids: &[],
                     config: &config,
                     scale: 1.0,
                     popup_width: config.popup_width as f32,

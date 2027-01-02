@@ -10,11 +10,13 @@ This directory contains Dock testing procedures, tooling, and validation status.
 | Static analysis | Local check script; CI runs root formatting, compilation, Clippy, tests, and release build | `../../scripts/check.sh`, `../../.github/workflows/ci.yml` |
 | Profiling | Optional local CPU/RAM measurement procedures | `profiling.md` |
 | GPU validation | Manual GPU/Vulkan debugging procedures; no GPU device is provided by standard CI | `gpu-validation.md` |
+| PipeWire capture | Portal, stream, frame-update, and resource-soak troubleshooting; requires a real desktop session for live capture | `pipewire-capture.md`, `../architecture/pipewire.md` |
 | Compositor compatibility | Four ignored placeholder tests; actual compositor behavior needs the manual matrix | `compositor-compatibility.md`, `../../tests/compatibility.rs` |
 | Visual regression | Manual screenshot comparison procedures | `visual-regression.md` |
+| Rendered screen positions | OCR measurement of actual on-screen text bounds and corner gaps | `screen-layout-diagnostic.md` |
 | Fuzzing | Optional fuzz targets and stress procedures | `fuzzing.md` |
 | Independent audit | Human/agent review checklist | `AI_AUDIT.md` |
-| CI pipeline | Automated checks on pushes/PRs to `1.6.3` | `../../.github/workflows/ci.yml` |
+| CI pipeline | Automated checks on pushes/PRs to `1.6.4` | `../../.github/workflows/ci.yml` |
 
 ## Testing Protocol
 
@@ -106,7 +108,7 @@ See [AI_AUDIT.md](AI_AUDIT.md) for the independent code audit template covering:
 ## CI Pipeline
 
 The single GitHub Actions workflow (`../../.github/workflows/ci.yml`) runs on pushes
-and pull requests to `1.6.3`, and contains these independent jobs:
+and pull requests to `1.6.4`, and contains these independent jobs:
 
 1. **Rust Static Analysis** — root formatting, check, strict Clippy, workspace
    tests, browser extension tests, dependency baseline, and release binaries.
@@ -119,6 +121,10 @@ The four tests in `tests/compatibility.rs` are ignored placeholders, not live
 integration tests. Standard GitHub-hosted CI does not provide a compositor or a
 representative DMA-BUF GPU setup, so GPU/Wayland behavior requires the manual
 procedure or a suitably provisioned self-hosted runner.
+
+For live window-preview capture, use [pipewire-capture.md](pipewire-capture.md).
+It describes how to separate portal/backend errors from Dock stream, frame
+packing, and renderer failures, and what evidence to collect during a soak.
 
 ## Testing Stack Summary
 

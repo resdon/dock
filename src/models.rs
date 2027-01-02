@@ -169,6 +169,10 @@ pub struct AudioStream {
     pub name: String,
     /// PipeWire application ID or process binary used for matching a stream to a window.
     pub application_id: Option<String>,
+    /// Process ID reported by PipeWire, when available.
+    pub process_id: Option<u32>,
+    /// Window title reported by PipeWire, when available.
+    pub window_title: Option<String>,
     pub volume: f32,
     pub muted: bool,
 }

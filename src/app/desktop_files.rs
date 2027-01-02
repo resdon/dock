@@ -1,10 +1,10 @@
 //! Background scanning and persistent cell assignments for Desktop files.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,7 +15,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::screen_grid::{GRID_CAPACITY, GRID_COLUMNS, GRID_HEIGHT, GRID_ROWS, GRID_WIDTH};
+#[cfg(test)]
+use super::screen_grid::GRID_CAPACITY;
+use super::screen_grid::{GRID_COLUMNS, GRID_HEIGHT, GRID_ROWS, GRID_WIDTH};
+use crate::desktop_config::DesktopConfig;
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
@@ -32,15 +35,16 @@ const CONTEXT_MENU_WIDTH: usize = 56;
 const CONTEXT_MENU_ROW_HEIGHT: usize = 8;
 const MAX_FILE_NAME_BYTES: usize = 255;
 const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
+const TRASH_URI: &str = "trash:///";
 
 /// A Desktop file and the cell assigned to it in the screen grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopFile {
-    /// Absolute path identifying the file across scans and restarts.
+    /// Stable file path, or the Trash URI for the virtual desktop item.
     pub path: PathBuf,
     /// Name shown in the grid, shortened to fit its cell.
     pub display_name: String,
-    /// Row-major cell index in `[0, GRID_CAPACITY)`.
+    /// Row-major cell index in `[0, grid_columns * grid_rows)`.
     pub slot: usize,
     /// Resolved icon pixels, when a matching XDG icon is installed.
     pub icon: Option<DesktopFileIcon>,
@@ -55,6 +59,23 @@ pub struct DesktopFileIcon {
     pub rgba: Arc<[u8]>,
     /// Width and height in pixels (the resolver loads square icons).
     pub size: u32,
+}
+
+/// Decoded wallpaper image shared by output grid surfaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopWallpaper {
+    /// RGBA8 pixels in row-major order.
+    pub rgba: Arc<[u8]>,
+    /// Source image width in pixels.
+    pub width: u32,
+    /// Source image height in pixels.
+    pub height: u32,
+}
+
+#[derive(Clone, Debug)]
+struct GridSnapshot {
+    items: Vec<DesktopFile>,
+    wallpaper: Option<DesktopWallpaper>,
 }
 
 /// One pending drag of a Desktop file between grid cells.
@@ -95,11 +116,21 @@ pub struct DesktopFileSelection {
     pub dragging: bool,
 }
 
+#[derive(Clone, Copy)]
+struct GridGeometry {
+    width: u32,
+    height: u32,
+    columns: usize,
+    rows: usize,
+}
+
 /// The object targeted by a Desktop-grid context menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopFileMenuTarget {
     /// A file shown in the grid.
     File(PathBuf),
+    /// The virtual Trash location.
+    Trash,
     /// The Desktop directory, used when opening the menu over an empty cell.
     DesktopFolder(PathBuf),
 }
@@ -117,6 +148,8 @@ pub enum DesktopFileMenuAction {
     Rename,
     /// Move the selected items to the desktop environment's Trash.
     MoveToTrash,
+    /// Open the desktop environment's Trash location.
+    OpenTrash,
     /// Open the Desktop directory.
     OpenDesktopFolder,
     /// Create an empty regular file in the Desktop directory.
@@ -125,6 +158,8 @@ pub enum DesktopFileMenuAction {
     NewFolder,
     /// Create a symbolic link in the Desktop directory.
     NewSymlink,
+    /// Open the desktop-specific settings panel.
+    OpenSettings,
 }
 
 /// Kind of item being created from the empty-space context menu.
@@ -134,8 +169,6 @@ pub enum DesktopFileCreationKind {
     File,
     /// A new directory.
     Folder,
-    /// A symbolic link whose name is derived from its target path.
-    Symlink,
 }
 
 /// Inline text-entry state for creating an item in the Desktop directory.
@@ -147,7 +180,7 @@ pub struct DesktopFileCreation {
     pub kind: DesktopFileCreationKind,
     /// Empty grid cell where the input prompt is shown.
     pub slot: usize,
-    /// Name for a file/folder, or target path for a symlink.
+    /// Name for the new file or folder.
     pub value: String,
     /// Inline validation message shown while the entry is active.
     pub error: Option<&'static str>,
@@ -169,7 +202,6 @@ impl DesktopFileCreation {
         match self.kind {
             DesktopFileCreationKind::File => "FILE NAME",
             DesktopFileCreationKind::Folder => "FOLDER NAME",
-            DesktopFileCreationKind::Symlink => "LINK TARGET",
         }
     }
 }
@@ -230,10 +262,13 @@ impl DesktopFileContextMenu {
         y: f64,
         grid_width: u32,
         grid_height: u32,
+        grid_columns: usize,
+        grid_rows: usize,
     ) -> Self {
         let row_count = match &target {
             DesktopFileMenuTarget::File(_) => 5,
-            DesktopFileMenuTarget::DesktopFolder(_) => 4,
+            DesktopFileMenuTarget::Trash => 1,
+            DesktopFileMenuTarget::DesktopFolder(_) => 5,
         };
         let fit_scale =
             (grid_width as f64 / GRID_WIDTH as f64).min(grid_height as f64 / GRID_HEIGHT as f64);
@@ -263,7 +298,14 @@ impl DesktopFileContextMenu {
             row_height,
             hovered_row: None,
             pressed_row: None,
-            anchor_slot: slot_at_dimensions(x, y, grid_width, grid_height),
+            anchor_slot: slot_at_grid_dimensions(
+                x,
+                y,
+                grid_width,
+                grid_height,
+                grid_columns,
+                grid_rows,
+            ),
         }
     }
 
@@ -271,7 +313,8 @@ impl DesktopFileContextMenu {
     pub fn row_count(&self) -> usize {
         match &self.target {
             DesktopFileMenuTarget::File(_) => 5,
-            DesktopFileMenuTarget::DesktopFolder(_) => 4,
+            DesktopFileMenuTarget::Trash => 1,
+            DesktopFileMenuTarget::DesktopFolder(_) => 5,
         }
     }
 
@@ -288,10 +331,12 @@ impl DesktopFileContextMenu {
             (DesktopFileMenuTarget::File(_), 2) => Some("OPEN FOLDER"),
             (DesktopFileMenuTarget::File(_), 3) => Some("RENAME"),
             (DesktopFileMenuTarget::File(_), 4) => Some("MOVE TO TRASH"),
+            (DesktopFileMenuTarget::Trash, 0) => Some("OPEN TRASH"),
             (DesktopFileMenuTarget::DesktopFolder(_), 0) => Some("OPEN DESKTOP"),
             (DesktopFileMenuTarget::DesktopFolder(_), 1) => Some("NEW FILE"),
             (DesktopFileMenuTarget::DesktopFolder(_), 2) => Some("NEW FOLDER"),
             (DesktopFileMenuTarget::DesktopFolder(_), 3) => Some("NEW SYMLINK"),
+            (DesktopFileMenuTarget::DesktopFolder(_), 4) => Some("SETTINGS"),
             _ => None,
         }
     }
@@ -306,12 +351,16 @@ impl DesktopFileContextMenu {
             }
             (DesktopFileMenuTarget::File(_), 3) => Some(DesktopFileMenuAction::Rename),
             (DesktopFileMenuTarget::File(_), 4) => Some(DesktopFileMenuAction::MoveToTrash),
+            (DesktopFileMenuTarget::Trash, 0) => Some(DesktopFileMenuAction::OpenTrash),
             (DesktopFileMenuTarget::DesktopFolder(_), 0) => {
                 Some(DesktopFileMenuAction::OpenDesktopFolder)
             }
             (DesktopFileMenuTarget::DesktopFolder(_), 1) => Some(DesktopFileMenuAction::NewFile),
             (DesktopFileMenuTarget::DesktopFolder(_), 2) => Some(DesktopFileMenuAction::NewFolder),
             (DesktopFileMenuTarget::DesktopFolder(_), 3) => Some(DesktopFileMenuAction::NewSymlink),
+            (DesktopFileMenuTarget::DesktopFolder(_), 4) => {
+                Some(DesktopFileMenuAction::OpenSettings)
+            }
             _ => None,
         }
     }
@@ -340,6 +389,7 @@ impl DesktopFileContextMenu {
             (DesktopFileMenuTarget::File(path), 2) => path.parent().map(Path::to_path_buf),
             (DesktopFileMenuTarget::File(path), 3) => Some(path.clone()),
             (DesktopFileMenuTarget::File(path), 4) => Some(path.clone()),
+            (DesktopFileMenuTarget::Trash, _) => None,
             (DesktopFileMenuTarget::DesktopFolder(path), 0..=3) => Some(path.clone()),
             _ => None,
         }
@@ -382,6 +432,8 @@ enum GridCommand {
 
 /// Main-thread state for the Desktop-file grid, fed by a non-blocking scanner.
 pub struct DesktopFileGrid {
+    /// Whether the full-output Desktop surface and scanner are enabled.
+    pub enabled: bool,
     /// Currently visible files, ordered by saved cell index.
     pub items: Vec<DesktopFile>,
     /// Active press/drag, if any.
@@ -400,24 +452,45 @@ pub struct DesktopFileGrid {
     pub creation: Option<DesktopFileCreation>,
     /// Whether the Wayland keyboard currently focuses a Desktop-grid surface.
     pub keyboard_focused: bool,
+    /// Configured number of columns and rows, shared with the pointer/render paths.
+    pub grid_columns: usize,
+    pub grid_rows: usize,
+    /// Configured icon size in reference logical pixels.
+    pub icon_size: u32,
+    capacity: usize,
     /// Monotonically increasing render invalidation key.
     pub revision: u64,
-    snapshots: Receiver<Vec<DesktopFile>>,
+    /// Decoded optional wallpaper sent with background scan results.
+    pub wallpaper: Option<DesktopWallpaper>,
+    snapshots: Receiver<GridSnapshot>,
     commands: Sender<GridCommand>,
 }
 
 impl DesktopFileGrid {
     /// Start a worker that scans `~/Desktop` and persists positions under the
     /// user's cache directory. All file and icon I/O stays off the Wayland thread.
-    pub fn start() -> Self {
+    pub fn start(config: &DesktopConfig) -> Self {
+        let config = config.clone().validate();
+        let capacity = config.grid_capacity();
         let (snapshot_tx, snapshots) = mpsc::channel();
         let (commands, command_rx) = mpsc::channel();
-        thread::Builder::new()
-            .name("dock-desktop-grid".to_string())
-            .spawn(move || desktop_grid_worker(snapshot_tx, command_rx))
-            .expect("Failed to spawn Desktop grid scanner");
+        if config.enabled {
+            thread::Builder::new()
+                .name("dock-desktop-grid".to_string())
+                .spawn(move || {
+                    desktop_grid_worker(
+                        snapshot_tx,
+                        command_rx,
+                        capacity,
+                        config.show_trash,
+                        config.wallpaper_path,
+                    )
+                })
+                .expect("Failed to spawn Desktop grid scanner");
+        }
 
         Self {
+            enabled: config.enabled,
             items: Vec::new(),
             pressed: None,
             selection: None,
@@ -427,6 +500,11 @@ impl DesktopFileGrid {
             rename: None,
             creation: None,
             keyboard_focused: false,
+            grid_columns: config.grid_columns,
+            grid_rows: config.grid_rows,
+            capacity,
+            icon_size: config.icon_size,
+            wallpaper: None,
             revision: 1,
             snapshots,
             commands,
@@ -439,18 +517,18 @@ impl DesktopFileGrid {
         while let Ok(snapshot) = self.snapshots.try_recv() {
             latest = Some(snapshot);
         }
-        let Some(mut next_items) = latest else {
+        let Some(mut snapshot) = latest else {
             return false;
         };
+        preserve_current_positions(&self.items, &mut snapshot.items, self.capacity);
 
-        preserve_current_positions(&self.items, &mut next_items);
-        if self.items == next_items {
+        if self.items == snapshot.items && same_wallpaper(&self.wallpaper, &snapshot.wallpaper) {
             return false;
         }
 
         let pressed_path = self.pressed.as_ref().map(|press| press.path.clone());
         if let Some(pressed_path) = pressed_path {
-            if let Some(item) = next_items.iter().find(|item| item.path == pressed_path) {
+            if let Some(item) = snapshot.items.iter().find(|item| item.path == pressed_path) {
                 if let Some(press) = self.pressed.as_mut() {
                     press.source_slot = item.slot;
                 }
@@ -458,7 +536,8 @@ impl DesktopFileGrid {
                 self.pressed = None;
             }
         }
-        self.items = next_items;
+        self.items = snapshot.items;
+        self.wallpaper = snapshot.wallpaper;
         self.selected_paths
             .retain(|path| self.items.iter().any(|item| item.path == *path));
         if self
@@ -488,7 +567,10 @@ impl DesktopFileGrid {
 
     /// Reconcile the current positions and persist them on the worker thread.
     pub fn move_file(&mut self, source_slot: usize, target_slot: usize) -> bool {
-        if !move_slot(&mut self.items, source_slot, target_slot) {
+        if target_slot >= self.capacity {
+            return false;
+        }
+        if !move_slot(&mut self.items, source_slot, target_slot, self.capacity) {
             return false;
         }
         self.revision = self.revision.wrapping_add(1);
@@ -511,7 +593,18 @@ impl DesktopFileGrid {
         anchor_path: &Path,
         target_slot: usize,
     ) -> bool {
-        if !move_paths(&mut self.items, paths, anchor_path, target_slot) {
+        if target_slot >= self.capacity {
+            return false;
+        }
+        if !move_paths(
+            &mut self.items,
+            paths,
+            anchor_path,
+            target_slot,
+            self.grid_columns,
+            self.grid_rows,
+            self.capacity,
+        ) {
             return false;
         }
         self.revision = self.revision.wrapping_add(1);
@@ -526,31 +619,67 @@ impl DesktopFileGrid {
         let _ = self.commands.send(GridCommand::SavePositions(entries));
         true
     }
+
+    /// Drop a dragged group onto a grid cell, moving it to Trash when the cell is the Trash item.
+    pub fn drop_files(
+        &mut self,
+        paths: &[PathBuf],
+        anchor_path: &Path,
+        target_slot: usize,
+    ) -> bool {
+        if target_slot >= self.capacity {
+            return false;
+        }
+        if let Some(paths) = trash_paths_for_drop(&self.items, paths, target_slot) {
+            return !paths.is_empty()
+                && self.commands.send(GridCommand::MoveToTrash(paths)).is_ok();
+        }
+        self.move_files(paths, anchor_path, target_slot)
+    }
 }
 
-fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiver<GridCommand>) {
+fn desktop_grid_worker(
+    snapshot_tx: Sender<GridSnapshot>,
+    command_rx: Receiver<GridCommand>,
+    capacity: usize,
+    show_trash: bool,
+    wallpaper_path: Option<PathBuf>,
+) {
     let desktop_dir = desktop_directory();
     let cache_path = dirs::cache_dir().map(|path| path.join("dock/desktop_grid_index.json"));
     let mut positions = cache_path
         .as_deref()
-        .map(load_positions)
+        .map(|path| load_positions(path, capacity))
         .unwrap_or_default();
-    let mut last_snapshot = Vec::new();
+    let wallpaper = wallpaper_path.as_deref().and_then(load_wallpaper);
+    let mut last_snapshot: Option<GridSnapshot> = None;
     let mut icon_cache: HashMap<FileIconKind, Option<DesktopFileIcon>> = HashMap::new();
 
     loop {
         if let Some(desktop_dir) = desktop_dir.as_deref() {
             let saved_before = positions.clone();
-            if let Some(items) = scan_desktop(desktop_dir, &mut positions, &mut icon_cache) {
-                if last_snapshot != items {
-                    if snapshot_tx.send(items.clone()).is_err() {
+            if let Some(items) = scan_desktop(
+                desktop_dir,
+                &mut positions,
+                &mut icon_cache,
+                capacity,
+                show_trash,
+            ) {
+                if last_snapshot.as_ref().is_none_or(|last| {
+                    last.items != items || !same_wallpaper(&last.wallpaper, &wallpaper)
+                }) {
+                    let snapshot = GridSnapshot {
+                        items: items.clone(),
+                        wallpaper: wallpaper.clone(),
+                    };
+                    if snapshot_tx.send(snapshot.clone()).is_err() {
                         return;
                     }
-                    last_snapshot = items;
+                    last_snapshot = Some(snapshot);
                 }
                 if positions != saved_before {
                     if let Some(path) = cache_path.as_deref() {
-                        let _ = save_positions(path, &positions);
+                        let _ = save_positions(path, &positions, capacity);
                     }
                 }
             }
@@ -558,16 +687,18 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
 
         match command_rx.recv_timeout(SCAN_INTERVAL) {
             Ok(GridCommand::SavePositions(entries)) => {
-                positions = positions_from_entries(entries);
+                positions = positions_from_entries(entries, capacity);
                 if let Some(path) = cache_path.as_deref() {
-                    let _ = save_positions(path, &positions);
+                    let _ = save_positions(path, &positions, capacity);
                 }
-                for item in &mut last_snapshot {
-                    if let Some(slot) = positions.get(&item.path) {
-                        item.slot = *slot;
+                if let Some(snapshot) = last_snapshot.as_mut() {
+                    for item in &mut snapshot.items {
+                        if let Some(slot) = positions.get(&item.path) {
+                            item.slot = *slot;
+                        }
                     }
+                    snapshot.items.sort_by_key(|item| item.slot);
                 }
-                last_snapshot.sort_by_key(|item| item.slot);
             }
             Ok(GridCommand::Rename {
                 source,
@@ -578,7 +709,7 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
                         positions.insert(destination, slot);
                     }
                     if let Some(path) = cache_path.as_deref() {
-                        let _ = save_positions(path, &positions);
+                        let _ = save_positions(path, &positions, capacity);
                     }
                 }
                 Err(error) => tracing::warn!(
@@ -602,9 +733,9 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
                 if let Err(error) = create_empty_file(&path) {
                     tracing::warn!(path = %path.display(), %error, "Could not create Desktop-grid file");
                 } else {
-                    remember_created_position(&path, slot, &mut positions);
+                    remember_created_position(&path, slot, &mut positions, capacity);
                     if let Some(cache_path) = cache_path.as_deref() {
-                        let _ = save_positions(cache_path, &positions);
+                        let _ = save_positions(cache_path, &positions, capacity);
                     }
                 }
             }
@@ -612,9 +743,9 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
                 if let Err(error) = fs::create_dir(&path) {
                     tracing::warn!(path = %path.display(), %error, "Could not create Desktop-grid folder");
                 } else {
-                    remember_created_position(&path, slot, &mut positions);
+                    remember_created_position(&path, slot, &mut positions, capacity);
                     if let Some(cache_path) = cache_path.as_deref() {
-                        let _ = save_positions(cache_path, &positions);
+                        let _ = save_positions(cache_path, &positions, capacity);
                     }
                 }
             }
@@ -622,9 +753,9 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
                 if let Err(error) = symlink(&target, &path) {
                     tracing::warn!(path = %path.display(), target = %target.display(), %error, "Could not create Desktop-grid symlink");
                 } else {
-                    remember_created_position(&path, slot, &mut positions);
+                    remember_created_position(&path, slot, &mut positions, capacity);
                     if let Some(cache_path) = cache_path.as_deref() {
-                        let _ = save_positions(cache_path, &positions);
+                        let _ = save_positions(cache_path, &positions, capacity);
                     }
                 }
             }
@@ -632,6 +763,47 @@ fn desktop_grid_worker(snapshot_tx: Sender<Vec<DesktopFile>>, command_rx: Receiv
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+fn same_wallpaper(left: &Option<DesktopWallpaper>, right: &Option<DesktopWallpaper>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.width == right.width
+                && left.height == right.height
+                && Arc::ptr_eq(&left.rgba, &right.rgba)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn load_wallpaper(path: &Path) -> Option<DesktopWallpaper> {
+    const MAX_WALLPAPER_PIXELS: u64 = 32_000_000;
+
+    let (width, height) = match image::image_dimensions(path) {
+        Ok(dimensions) => dimensions,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "Could not inspect desktop wallpaper");
+            return None;
+        }
+    };
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_WALLPAPER_PIXELS {
+        tracing::warn!(path = %path.display(), width, height, "Desktop wallpaper dimensions exceed the supported limit");
+        return None;
+    }
+    let image = match image::open(path) {
+        Ok(image) => image.into_rgba8(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "Could not decode desktop wallpaper");
+            return None;
+        }
+    };
+
+    Some(DesktopWallpaper {
+        width: image.width(),
+        height: image.height(),
+        rgba: Arc::from(image.into_raw()),
+    })
 }
 
 fn desktop_directory() -> Option<PathBuf> {
@@ -642,15 +814,16 @@ fn remember_created_position(
     path: &Path,
     preferred_slot: usize,
     positions: &mut HashMap<PathBuf, usize>,
+    capacity: usize,
 ) {
-    let slot = if preferred_slot < GRID_CAPACITY
+    let slot = if preferred_slot < capacity
         && !positions
             .iter()
             .any(|(existing, slot)| existing != path && *slot == preferred_slot)
     {
         Some(preferred_slot)
     } else {
-        (0..GRID_CAPACITY).find(|slot| !positions.values().any(|current| current == slot))
+        (0..capacity).find(|slot| !positions.values().any(|current| current == slot))
     };
     if let Some(slot) = slot {
         positions.insert(path.to_path_buf(), slot);
@@ -661,7 +834,10 @@ fn scan_desktop(
     desktop_dir: &Path,
     positions: &mut HashMap<PathBuf, usize>,
     icon_cache: &mut HashMap<FileIconKind, Option<DesktopFileIcon>>,
+    capacity: usize,
+    show_trash: bool,
 ) -> Option<Vec<DesktopFile>> {
+    let file_capacity = capacity.saturating_sub(usize::from(show_trash));
     let mut paths = fs::read_dir(desktop_dir)
         .ok()?
         .filter_map(Result::ok)
@@ -680,15 +856,30 @@ fn scan_desktop(
             .to_lowercase()
             .cmp(&b.1.to_string_lossy().to_lowercase())
     });
-    paths.truncate(GRID_CAPACITY);
+    paths.truncate(file_capacity);
 
     let path_set = paths
         .iter()
         .map(|(path, _, _)| path.clone())
         .collect::<HashSet<_>>();
-    positions.retain(|path, slot| path_set.contains(path) && *slot < GRID_CAPACITY);
+    let trash_slot = show_trash.then(|| {
+        positions
+            .get(Path::new(TRASH_URI))
+            .copied()
+            .filter(|slot| *slot < capacity)
+            .unwrap_or(file_capacity)
+    });
+    positions.retain(|path, slot| {
+        if is_trash_path(path) {
+            return trash_slot == Some(*slot);
+        }
+        path_set.contains(path) && *slot < capacity && trash_slot != Some(*slot)
+    });
 
-    let mut occupied = [false; GRID_CAPACITY];
+    let mut occupied = vec![false; capacity];
+    if let Some(slot) = trash_slot {
+        occupied[slot] = true;
+    }
     let mut assigned = HashMap::with_capacity(paths.len());
     for (path, _, _) in &paths {
         if let Some(slot) = positions.get(path).copied() {
@@ -708,9 +899,12 @@ fn scan_desktop(
         occupied[slot] = true;
         assigned.insert(path.clone(), slot);
     }
+    if let Some(slot) = trash_slot {
+        assigned.insert(PathBuf::from(TRASH_URI), slot);
+    }
     *positions = assigned;
 
-    let items = paths
+    let mut items: Vec<DesktopFile> = paths
         .into_iter()
         .filter_map(|(path, name, is_dir)| {
             let slot = *positions.get(&path)?;
@@ -729,12 +923,28 @@ fn scan_desktop(
         })
         .collect();
 
+    if show_trash && file_capacity < capacity {
+        let kind = FileIconKind::Trash;
+        let icon = icon_cache
+            .entry(kind.clone())
+            .or_insert_with(|| load_file_icon(&kind))
+            .clone();
+        items.push(DesktopFile {
+            path: PathBuf::from(TRASH_URI),
+            display_name: "Trash".to_owned(),
+            slot: trash_slot.unwrap_or(file_capacity),
+            icon,
+            fallback_color: kind.fallback_color(),
+        });
+    }
+
     Some(items)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum FileIconKind {
     Folder,
+    Trash,
     Image,
     Audio,
     Video,
@@ -770,7 +980,94 @@ impl FileIconKind {
                 .map(Self::Desktop)
                 .unwrap_or(Self::Application);
         }
-        match extension.as_str() {
+        let extension_kind = Self::from_extension(&extension);
+        let (content_type, _) = gio::content_type_guess(Some(path), None::<&[u8]>);
+        match Self::from_mime_type(content_type.as_str()) {
+            Some(Self::Text) if extension_kind == Self::Code => Self::Code,
+            Some(kind) => kind,
+            None => extension_kind,
+        }
+    }
+
+    fn from_mime_type(mime_type: &str) -> Option<Self> {
+        let mime_type = mime_type.to_ascii_lowercase();
+        if mime_type.starts_with("image/") {
+            return Some(Self::Image);
+        }
+        if mime_type.starts_with("audio/") {
+            return Some(Self::Audio);
+        }
+        if mime_type.starts_with("video/") {
+            return Some(Self::Video);
+        }
+
+        Some(match mime_type.as_str() {
+            "application/pdf" | "application/x-pdf" => Self::Pdf,
+            "application/msword"
+            | "application/rtf"
+            | "application/vnd.oasis.opendocument.text"
+            | "application/vnd.oasis.opendocument.text-template"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+            | "application/x-abiword" => Self::Document,
+            "application/vnd.ms-excel"
+            | "application/vnd.oasis.opendocument.spreadsheet"
+            | "application/vnd.oasis.opendocument.spreadsheet-template"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
+            | "text/csv" => Self::Spreadsheet,
+            "application/vnd.ms-powerpoint"
+            | "application/vnd.oasis.opendocument.presentation"
+            | "application/vnd.oasis.opendocument.presentation-template"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+            | "application/vnd.openxmlformats-officedocument.presentationml.template" => {
+                Self::Presentation
+            }
+            "text/html"
+            | "text/css"
+            | "text/javascript"
+            | "application/javascript"
+            | "application/x-shellscript"
+            | "text/x-script" => Self::Code,
+            "font/otf"
+            | "font/ttf"
+            | "font/woff"
+            | "font/woff2"
+            | "application/x-font-otf"
+            | "application/x-font-ttf"
+            | "application/font-sfnt" => Self::Font,
+            "application/zip"
+            | "application/x-7z-compressed"
+            | "application/x-bzip"
+            | "application/x-bzip2"
+            | "application/x-compressed-tar"
+            | "application/x-gzip"
+            | "application/x-rar"
+            | "application/x-tar"
+            | "application/x-xz"
+            | "application/zstd" => Self::Archive,
+            "application/vnd.debian.binary-package"
+            | "application/x-arch-package"
+            | "application/x-rpm" => Self::Package,
+            "application/x-executable"
+            | "application/x-pie-executable"
+            | "application/x-sharedlib"
+            | "application/x-ms-dos-executable" => Self::Executable,
+            "application/x-cd-image"
+            | "application/x-iso9660-image"
+            | "application/x-raw-disk-image" => Self::DiskImage,
+            "application/x-bittorrent" => Self::Torrent,
+            "application/x-desktop" => Self::Application,
+            "application/json" | "application/xml" | "application/yaml" | "text/markdown"
+            | "text/plain" | "text/xml" => Self::Text,
+            _ if mime_type.starts_with("text/x-") => Self::Code,
+            _ => return None,
+        })
+    }
+
+    fn from_extension(extension: &str) -> Self {
+        match extension {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" => Self::Image,
             "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" => Self::Audio,
             "mp4" | "mkv" | "webm" | "mov" | "avi" => Self::Video,
@@ -794,9 +1091,34 @@ impl FileIconKind {
         }
     }
 
+    fn bundled_icon_filename(&self) -> Option<&'static str> {
+        match self {
+            Self::Folder => Some("folder-yellow.svg"),
+            Self::Trash => Some("user-trash.svg"),
+            Self::Image => Some("mimetypes/image-x-generic.svg"),
+            Self::Audio => Some("mimetypes/audio-x-generic.svg"),
+            Self::Video => Some("mimetypes/video-x-generic.svg"),
+            Self::Pdf => Some("mimetypes/application-pdf.svg"),
+            Self::Document => Some("mimetypes/application-msword.svg"),
+            Self::Spreadsheet => Some("mimetypes/application-vnd.ms-excel.svg"),
+            Self::Presentation => Some("mimetypes/application-vnd.ms-powerpoint.svg"),
+            Self::Text => Some("mimetypes/text-x-generic.svg"),
+            Self::Code => Some("mimetypes/text-x-script.svg"),
+            Self::Font => Some("mimetypes/font-x-generic.svg"),
+            Self::Archive | Self::Package => Some("mimetypes/application-x-archive.svg"),
+            Self::Executable | Self::Application | Self::Desktop(_) => {
+                Some("mimetypes/application-x-executable.svg")
+            }
+            Self::DiskImage => Some("mimetypes/application-x-cd-image.svg"),
+            Self::Torrent => Some("mimetypes/application-x-bittorrent.svg"),
+            Self::Generic => Some("mimetypes/application-x-generic.svg"),
+        }
+    }
+
     fn icon_names(&self) -> &'static [&'static str] {
         match self {
-            Self::Folder => &["folder", "inode-directory"],
+            Self::Folder => &["folder-yellow", "folder", "inode-directory"],
+            Self::Trash => &["user-trash"],
             Self::Image => &["image-x-generic", "image"],
             Self::Audio => &["audio-x-generic", "audio"],
             Self::Video => &["video-x-generic", "video"],
@@ -834,6 +1156,7 @@ impl FileIconKind {
     fn fallback_color(&self) -> (u8, u8, u8) {
         match self {
             Self::Folder => (230, 184, 70),
+            Self::Trash => (145, 155, 168),
             Self::Image => (91, 177, 139),
             Self::Audio => (155, 112, 203),
             Self::Video => (203, 91, 91),
@@ -891,9 +1214,23 @@ fn load_file_icon(kind: &FileIconKind) -> Option<DesktopFileIcon> {
             return Some(icon);
         }
     }
+    if let Some(filename) = kind.bundled_icon_filename() {
+        if let Some(icon) = load_bundled_desktop_icon(filename) {
+            return Some(icon);
+        }
+    }
     kind.icon_names()
         .iter()
         .find_map(|name| load_icon_by_name(name))
+}
+
+fn load_bundled_desktop_icon(filename: &str) -> Option<DesktopFileIcon> {
+    let path = crate::find_dock_data_file(Path::new("svg/desktop").join(filename))?;
+    let (size, _, rgba) = crate::terminal_graphics::load_image_raw_rgba(&path, ICON_SIZE)?;
+    Some(DesktopFileIcon {
+        rgba: Arc::from(rgba),
+        size,
+    })
 }
 
 fn load_icon_by_name(name: &str) -> Option<DesktopFileIcon> {
@@ -910,19 +1247,36 @@ fn load_icon_by_name(name: &str) -> Option<DesktopFileIcon> {
     })
 }
 
-fn preserve_current_positions(current: &[DesktopFile], next: &mut [DesktopFile]) {
+fn preserve_current_positions(current: &[DesktopFile], next: &mut [DesktopFile], capacity: usize) {
     let current_slots = current
         .iter()
         .map(|item| (item.path.as_path(), item.slot))
         .collect::<HashMap<_, _>>();
-    let mut used = [false; GRID_CAPACITY];
+    let mut used = vec![false; capacity];
     let mut assigned_paths = HashSet::with_capacity(next.len());
 
-    for item in next.iter_mut() {
+    for item in next.iter_mut().filter(|item| is_trash_path(&item.path)) {
         if let Some(slot) = current_slots
             .get(item.path.as_path())
             .copied()
-            .filter(|slot| *slot < GRID_CAPACITY)
+            .filter(|slot| *slot < capacity && !used[*slot])
+        {
+            item.slot = slot;
+            used[slot] = true;
+        } else if item.slot < capacity && !used[item.slot] {
+            used[item.slot] = true;
+        }
+        assigned_paths.insert(item.path.clone());
+    }
+
+    for item in next.iter_mut() {
+        if is_trash_path(&item.path) {
+            continue;
+        }
+        if let Some(slot) = current_slots
+            .get(item.path.as_path())
+            .copied()
+            .filter(|slot| *slot < capacity)
         {
             if !used[slot] {
                 item.slot = slot;
@@ -932,10 +1286,13 @@ fn preserve_current_positions(current: &[DesktopFile], next: &mut [DesktopFile])
         }
     }
     for item in next.iter_mut() {
+        if is_trash_path(&item.path) {
+            continue;
+        }
         if assigned_paths.contains(&item.path) {
             continue;
         }
-        if item.slot < GRID_CAPACITY && !used[item.slot] {
+        if item.slot < capacity && !used[item.slot] {
             used[item.slot] = true;
             assigned_paths.insert(item.path.clone());
             continue;
@@ -949,11 +1306,14 @@ fn preserve_current_positions(current: &[DesktopFile], next: &mut [DesktopFile])
     next.sort_by_key(|item| item.slot);
 }
 
-fn positions_from_entries(entries: Vec<CachedPosition>) -> HashMap<PathBuf, usize> {
+fn positions_from_entries(
+    entries: Vec<CachedPosition>,
+    capacity: usize,
+) -> HashMap<PathBuf, usize> {
     let mut positions = HashMap::new();
-    let mut used = [false; GRID_CAPACITY];
+    let mut used = vec![false; capacity];
     for entry in entries {
-        if !positions.contains_key(&entry.path) && entry.slot < GRID_CAPACITY && !used[entry.slot] {
+        if !positions.contains_key(&entry.path) && entry.slot < capacity && !used[entry.slot] {
             used[entry.slot] = true;
             positions.insert(entry.path, entry.slot);
         }
@@ -961,7 +1321,7 @@ fn positions_from_entries(entries: Vec<CachedPosition>) -> HashMap<PathBuf, usiz
     positions
 }
 
-fn load_positions(path: &Path) -> HashMap<PathBuf, usize> {
+fn load_positions(path: &Path, capacity: usize) -> HashMap<PathBuf, usize> {
     let Ok(data) = fs::read(path) else {
         return HashMap::new();
     };
@@ -971,17 +1331,21 @@ fn load_positions(path: &Path) -> HashMap<PathBuf, usize> {
     if cache.version != 1 {
         return HashMap::new();
     }
-    positions_from_entries(cache.entries)
+    positions_from_entries(cache.entries, capacity)
 }
 
-fn save_positions(path: &Path, positions: &HashMap<PathBuf, usize>) -> std::io::Result<()> {
+fn save_positions(
+    path: &Path,
+    positions: &HashMap<PathBuf, usize>,
+    capacity: usize,
+) -> std::io::Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
     fs::create_dir_all(parent)?;
     let mut entries = positions
         .iter()
-        .filter(|(_, slot)| **slot < GRID_CAPACITY)
+        .filter(|(_, slot)| **slot < capacity)
         .map(|(path, slot)| CachedPosition {
             path: path.clone(),
             slot: *slot,
@@ -1002,8 +1366,15 @@ fn move_paths(
     paths: &[PathBuf],
     anchor_path: &Path,
     target_slot: usize,
+    grid_columns: usize,
+    grid_rows: usize,
+    capacity: usize,
 ) -> bool {
-    if target_slot >= GRID_CAPACITY || !paths.iter().any(|path| path == anchor_path) {
+    let grid_capacity = grid_columns.saturating_mul(grid_rows);
+    if target_slot >= capacity
+        || capacity > grid_capacity
+        || !paths.iter().any(|path| path == anchor_path)
+    {
         return false;
     }
 
@@ -1014,7 +1385,7 @@ fn move_paths(
     else {
         return false;
     };
-    if anchor_slot >= GRID_CAPACITY {
+    if anchor_slot >= capacity {
         return false;
     }
 
@@ -1031,24 +1402,30 @@ fn move_paths(
     selected.sort_by_key(|(_, slot)| *slot);
 
     let delta_column =
-        target_slot as isize % GRID_COLUMNS as isize - anchor_slot as isize % GRID_COLUMNS as isize;
+        target_slot as isize % grid_columns as isize - anchor_slot as isize % grid_columns as isize;
     let delta_row =
-        target_slot as isize / GRID_COLUMNS as isize - anchor_slot as isize / GRID_COLUMNS as isize;
+        target_slot as isize / grid_columns as isize - anchor_slot as isize / grid_columns as isize;
     let mut destinations = Vec::with_capacity(selected.len());
     for (index, source) in &selected {
-        let source_column = *source % GRID_COLUMNS;
-        let source_row = *source / GRID_COLUMNS;
+        let source_column = *source % grid_columns;
+        let source_row = *source / grid_columns;
         let destination_column = source_column as isize + delta_column;
         let destination_row = source_row as isize + delta_row;
-        if !(0..GRID_COLUMNS as isize).contains(&destination_column)
-            || !(0..GRID_ROWS as isize).contains(&destination_row)
+        if !(0..grid_columns as isize).contains(&destination_column)
+            || !(0..grid_rows as isize).contains(&destination_row)
         {
             return false;
         }
         destinations.push((
             *index,
-            destination_row as usize * GRID_COLUMNS + destination_column as usize,
+            destination_row as usize * grid_columns + destination_column as usize,
         ));
+        if destinations
+            .last()
+            .is_some_and(|(_, destination)| *destination >= capacity)
+        {
+            return false;
+        }
     }
     if destinations
         .iter()
@@ -1100,8 +1477,17 @@ fn drag_paths_for_selection(selected_paths: &HashSet<PathBuf>, anchor_path: &Pat
     }
 }
 
-fn move_slot(items: &mut [DesktopFile], source_slot: usize, target_slot: usize) -> bool {
-    if source_slot >= GRID_CAPACITY || target_slot >= GRID_CAPACITY || source_slot == target_slot {
+fn is_trash_path(path: &Path) -> bool {
+    path == Path::new(TRASH_URI)
+}
+
+fn move_slot(
+    items: &mut [DesktopFile],
+    source_slot: usize,
+    target_slot: usize,
+    capacity: usize,
+) -> bool {
+    if source_slot >= capacity || target_slot >= capacity || source_slot == target_slot {
         return false;
     }
     let Some(source_index) = items.iter().position(|item| item.slot == source_slot) else {
@@ -1123,21 +1509,35 @@ pub fn slot_at(x: f64, y: f64) -> Option<usize> {
 
 /// Map surface-local coordinates to a cell in a fitted grid.
 pub fn slot_at_dimensions(x: f64, y: f64, width: u32, height: u32) -> Option<usize> {
+    slot_at_grid_dimensions(x, y, width, height, GRID_COLUMNS, GRID_ROWS)
+}
+
+/// Map surface-local coordinates to a cell in a fitted, configurable grid.
+pub fn slot_at_grid_dimensions(
+    x: f64,
+    y: f64,
+    width: u32,
+    height: u32,
+    grid_columns: usize,
+    grid_rows: usize,
+) -> Option<usize> {
     if !x.is_finite()
         || !y.is_finite()
         || x < 0.0
         || y < 0.0
         || width == 0
         || height == 0
+        || grid_columns == 0
+        || grid_rows == 0
         || x >= width as f64
         || y >= height as f64
     {
         return None;
     }
-    let column = (x * GRID_COLUMNS as f64 / width as f64).floor() as usize;
-    let row = (((y.floor() as usize + 1) * GRID_ROWS - 1) / height as usize).min(GRID_ROWS - 1);
-    let column = column.min(GRID_COLUMNS - 1);
-    Some(row * GRID_COLUMNS + column)
+    let column = (x * grid_columns as f64 / width as f64).floor() as usize;
+    let row = (((y.floor() as usize + 1) * grid_rows - 1) / height as usize).min(grid_rows - 1);
+    let column = column.min(grid_columns - 1);
+    Some(row * grid_columns + column)
 }
 
 fn update_drag_position(
@@ -1146,6 +1546,8 @@ fn update_drag_position(
     y: f64,
     grid_width: u32,
     grid_height: u32,
+    grid_columns: usize,
+    grid_rows: usize,
 ) -> bool {
     let dx = x - press.start_x;
     let dy = y - press.start_y;
@@ -1158,7 +1560,8 @@ fn update_drag_position(
         press.dragging = true;
     }
     if press.dragging {
-        press.target_slot = slot_at_dimensions(x, y, grid_width, grid_height);
+        press.target_slot =
+            slot_at_grid_dimensions(x, y, grid_width, grid_height, grid_columns, grid_rows);
     }
     was_dragging != press.dragging
         || old_target != press.target_slot
@@ -1198,11 +1601,30 @@ fn update_selection_position(selection: &mut DesktopFileSelection, x: f64, y: f6
         || (selection.dragging && old_cursor != (selection.cursor_x, selection.cursor_y))
 }
 
+#[cfg(test)]
 fn selected_paths_in_rect(
     items: &[DesktopFile],
     selection: &DesktopFileSelection,
     grid_width: u32,
     grid_height: u32,
+) -> HashSet<PathBuf> {
+    selected_paths_in_rect_with_grid(
+        items,
+        selection,
+        grid_width,
+        grid_height,
+        GRID_COLUMNS,
+        GRID_ROWS,
+    )
+}
+
+fn selected_paths_in_rect_with_grid(
+    items: &[DesktopFile],
+    selection: &DesktopFileSelection,
+    grid_width: u32,
+    grid_height: u32,
+    grid_columns: usize,
+    grid_rows: usize,
 ) -> HashSet<PathBuf> {
     let Some((left, top, right, bottom)) = selection_bounds(selection) else {
         return HashSet::new();
@@ -1215,19 +1637,20 @@ fn selected_paths_in_rect(
     items
         .iter()
         .filter(|item| {
-            if item.slot >= GRID_CAPACITY {
+            if item.slot >= grid_columns.saturating_mul(grid_rows) {
                 return false;
             }
-            let column = item.slot % GRID_COLUMNS;
-            let row = item.slot / GRID_COLUMNS;
-            let center_x = (column as f64 + 0.5) * grid_width as f64 / GRID_COLUMNS as f64;
-            let center_y = (row as f64 + 0.5) * grid_height as f64 / GRID_ROWS as f64;
+            let column = item.slot % grid_columns;
+            let row = item.slot / grid_columns;
+            let center_x = (column as f64 + 0.5) * grid_width as f64 / grid_columns as f64;
+            let center_y = (row as f64 + 0.5) * grid_height as f64 / grid_rows as f64;
             center_x >= left && center_x <= right && center_y >= top && center_y <= bottom
         })
         .map(|item| item.path.clone())
         .collect()
 }
 
+#[cfg(test)]
 fn clicked_file_path(
     items: &[DesktopFile],
     press: &DesktopFileDrag,
@@ -1236,12 +1659,40 @@ fn clicked_file_path(
     grid_width: u32,
     grid_height: u32,
 ) -> Option<PathBuf> {
+    clicked_file_path_with_grid(
+        items,
+        press,
+        x,
+        y,
+        GridGeometry {
+            width: grid_width,
+            height: grid_height,
+            columns: GRID_COLUMNS,
+            rows: GRID_ROWS,
+        },
+    )
+}
+
+fn clicked_file_path_with_grid(
+    items: &[DesktopFile],
+    press: &DesktopFileDrag,
+    x: f64,
+    y: f64,
+    geometry: GridGeometry,
+) -> Option<PathBuf> {
     let dx = x - press.start_x;
     let dy = y - press.start_y;
     if press.dragging || dx * dx + dy * dy > DRAG_THRESHOLD_SQUARED {
         return None;
     }
-    let slot = slot_at_dimensions(x, y, grid_width, grid_height)?;
+    let slot = slot_at_grid_dimensions(
+        x,
+        y,
+        geometry.width,
+        geometry.height,
+        geometry.columns,
+        geometry.rows,
+    )?;
     items
         .iter()
         .find(|file| file.slot == slot && file.path == press.path)
@@ -1280,7 +1731,11 @@ fn record_file_click(
 }
 
 fn open_with_default_handler(state: &mut crate::state::AppState, path: &Path) {
-    state.launch_file_path(path);
+    if is_trash_path(path) {
+        state.launch_uri(TRASH_URI);
+    } else {
+        state.launch_file_path(path);
+    }
 }
 
 fn open_with_application_chooser(path: &Path) {
@@ -1373,16 +1828,40 @@ fn trash_paths_for_selection(
     if selected_paths.contains(target_path) {
         items
             .iter()
-            .filter(|item| selected_paths.contains(&item.path))
+            .filter(|item| !is_trash_path(&item.path) && selected_paths.contains(&item.path))
             .map(|item| item.path.clone())
             .collect()
     } else {
         items
             .iter()
-            .find(|item| item.path == target_path)
+            .find(|item| item.path == target_path && !is_trash_path(&item.path))
             .map(|item| vec![item.path.clone()])
             .unwrap_or_default()
     }
+}
+
+fn trash_paths_for_drop(
+    items: &[DesktopFile],
+    dragged_paths: &[PathBuf],
+    target_slot: usize,
+) -> Option<Vec<PathBuf>> {
+    if !items
+        .iter()
+        .any(|item| item.slot == target_slot && is_trash_path(&item.path))
+    {
+        return None;
+    }
+
+    let dragged_paths: HashSet<&Path> = dragged_paths.iter().map(PathBuf::as_path).collect();
+    Some(
+        items
+            .iter()
+            .filter(|item| {
+                !is_trash_path(&item.path) && dragged_paths.contains(item.path.as_path())
+            })
+            .map(|item| item.path.clone())
+            .collect(),
+    )
 }
 
 fn move_to_trash(path: &Path) -> io::Result<()> {
@@ -1414,18 +1893,79 @@ fn creation_destination_path(directory: &Path, name: &str) -> Option<PathBuf> {
     Some(directory.join(name))
 }
 
-fn symlink_creation_paths(directory: &Path, target: &str) -> Option<(PathBuf, PathBuf)> {
-    if target.is_empty()
-        || target.len() > MAX_SYMLINK_TARGET_BYTES
-        || target.contains('\0')
-        || target.chars().any(char::is_control)
+fn symlink_creation_paths(directory: &Path, target: &Path) -> Option<(PathBuf, PathBuf)> {
+    let target_bytes = target.as_os_str().as_bytes();
+    if target_bytes.is_empty()
+        || target_bytes.len() > MAX_SYMLINK_TARGET_BYTES
+        || target_bytes.iter().any(u8::is_ascii_control)
     {
         return None;
     }
-    let target_path = PathBuf::from(target);
-    let link_name = target_path.file_name()?.to_str()?;
-    let link_path = creation_destination_path(directory, link_name)?;
-    Some((target_path, link_path))
+    let link_name = target.file_name()?;
+    let link_name_bytes = link_name.as_bytes();
+    if link_name_bytes.is_empty()
+        || link_name_bytes.len() > MAX_FILE_NAME_BYTES
+        || link_name_bytes == b"."
+        || link_name_bytes == b".."
+        || link_name_bytes.iter().any(u8::is_ascii_control)
+    {
+        return None;
+    }
+    Some((target.to_path_buf(), directory.join(link_name)))
+}
+
+fn symlink_command_for_target(directory: &Path, target: &Path, slot: usize) -> Option<GridCommand> {
+    let (target, path) = symlink_creation_paths(directory, target)?;
+    Some(GridCommand::CreateSymlink { path, target, slot })
+}
+
+fn selected_path_from_zenity(stdout: &[u8]) -> Option<PathBuf> {
+    let stdout = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    let stdout = stdout.strip_suffix(b"\r").unwrap_or(stdout);
+    (!stdout.is_empty()).then(|| PathBuf::from(OsString::from_vec(stdout.to_vec())))
+}
+
+fn choose_symlink_target() -> Result<Option<PathBuf>, String> {
+    let output = Command::new("zenity")
+        .args(["--file-selection", "--title=Choose desktop symlink target"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Could not start zenity: {error}"))?;
+    if !output.status.success() {
+        return if output.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = stderr.trim();
+            Err(if message.is_empty() {
+                format!("zenity exited with status {}", output.status)
+            } else {
+                message.to_owned()
+            })
+        };
+    }
+    Ok(selected_path_from_zenity(&output.stdout))
+}
+
+fn start_symlink_target_picker(commands: Sender<GridCommand>, directory: PathBuf, slot: usize) {
+    let spawn_result = thread::Builder::new()
+        .name("dock-symlink-target-picker".to_owned())
+        .spawn(move || match choose_symlink_target() {
+            Ok(Some(target)) => {
+                let Some(command) = symlink_command_for_target(&directory, &target, slot) else {
+                    tracing::warn!(target = %target.display(), "Could not use selected Desktop symlink target");
+                    return;
+                };
+                if commands.send(command).is_err() {
+                    tracing::debug!("Desktop grid stopped before symlink creation could be queued");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "Could not choose Desktop symlink target"),
+        });
+    if let Err(error) = spawn_result {
+        tracing::warn!(%error, "Could not start Desktop symlink target picker");
+    }
 }
 
 fn create_empty_file(path: &Path) -> io::Result<()> {
@@ -1438,19 +1978,13 @@ fn create_empty_file(path: &Path) -> io::Result<()> {
 
 fn append_creation_input(creation: &mut DesktopFileCreation, text: &str) -> bool {
     if text.is_empty()
-        || text.chars().any(|character| {
-            character.is_control()
-                || (creation.kind != DesktopFileCreationKind::Symlink && character == '/')
-        })
+        || text
+            .chars()
+            .any(|character| character.is_control() || character == '/')
     {
         return false;
     }
-    let max_len = if creation.kind == DesktopFileCreationKind::Symlink {
-        MAX_SYMLINK_TARGET_BYTES
-    } else {
-        MAX_FILE_NAME_BYTES
-    };
-    if creation.value.len().saturating_add(text.len()) > max_len {
+    if creation.value.len().saturating_add(text.len()) > MAX_FILE_NAME_BYTES {
         return false;
     }
     creation.value.push_str(text);
@@ -1586,17 +2120,6 @@ fn submit_creation(state: &mut crate::state::AppState) {
                     (Some(command), None)
                 })
         }
-        DesktopFileCreationKind::Symlink => {
-            symlink_creation_paths(&creation.directory, &creation.value)
-                .map(|(target, path)| GridCommand::CreateSymlink {
-                    path,
-                    target,
-                    slot: creation.slot,
-                })
-                .map_or((None, Some("INVALID TARGET")), |command| {
-                    (Some(command), None)
-                })
-        }
     };
 
     if let Some(command) = command {
@@ -1678,6 +2201,8 @@ pub fn handle_keyboard_event(state: &mut crate::state::AppState, event: &KeyEven
 /// Route grid-surface events into selection and file reordering state.
 pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[PointerEvent]) -> bool {
     let mut changed = false;
+    let grid_columns = state.desktop_file_grid.grid_columns;
+    let grid_rows = state.desktop_file_grid.grid_rows;
     for event in events {
         let Some((grid_width, grid_height)) =
             super::screen_grid::dimensions_for_surface(state, &event.surface)
@@ -1686,7 +2211,7 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
         };
         let x = event.position.0;
         let y = event.position.1;
-        let slot = slot_at_dimensions(x, y, grid_width, grid_height);
+        let slot = slot_at_grid_dimensions(x, y, grid_width, grid_height, grid_columns, grid_rows);
         if state.desktop_file_grid.rename.is_some() || state.desktop_file_grid.creation.is_some() {
             continue;
         }
@@ -1717,7 +2242,13 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                             .items
                             .iter()
                             .find(|file| file.slot == slot)
-                            .map(|file| DesktopFileMenuTarget::File(file.path.clone()))
+                            .map(|file| {
+                                if is_trash_path(&file.path) {
+                                    DesktopFileMenuTarget::Trash
+                                } else {
+                                    DesktopFileMenuTarget::File(file.path.clone())
+                                }
+                            })
                     })
                     .or_else(|| desktop_directory().map(DesktopFileMenuTarget::DesktopFolder));
                 if let Some(DesktopFileMenuTarget::File(path)) = target.as_ref() {
@@ -1731,7 +2262,15 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                 state.desktop_file_grid.selection = None;
                 state.desktop_file_grid.last_click = None;
                 state.desktop_file_grid.context_menu = target.map(|target| {
-                    DesktopFileContextMenu::new(target, x, y, grid_width, grid_height)
+                    DesktopFileContextMenu::new(
+                        target,
+                        x,
+                        y,
+                        grid_width,
+                        grid_height,
+                        grid_columns,
+                        grid_rows,
+                    )
                 });
                 if state.desktop_file_grid.context_menu.is_some() {
                     set_screen_grid_keyboard_interactivity(
@@ -1820,15 +2359,25 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                             false
                         }
                     } else if let Some(press) = state.desktop_file_grid.pressed.as_mut() {
-                        update_drag_position(press, x, y, grid_width, grid_height)
+                        update_drag_position(
+                            press,
+                            x,
+                            y,
+                            grid_width,
+                            grid_height,
+                            grid_columns,
+                            grid_rows,
+                        )
                     } else if let Some(selection) = state.desktop_file_grid.selection.as_mut() {
                         let moved = update_selection_position(selection, x, y);
                         if selection.dragging {
-                            let selected_paths = selected_paths_in_rect(
+                            let selected_paths = selected_paths_in_rect_with_grid(
                                 &state.desktop_file_grid.items,
                                 selection,
                                 grid_width,
                                 grid_height,
+                                grid_columns,
+                                grid_rows,
                             );
                             let selection_changed =
                                 state.desktop_file_grid.selected_paths != selected_paths;
@@ -1880,6 +2429,9 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                         }
                                     }
                                 }
+                                DesktopFileMenuAction::OpenTrash => {
+                                    state.launch_uri(TRASH_URI);
+                                }
                                 DesktopFileMenuAction::Open
                                 | DesktopFileMenuAction::OpenContainingFolder
                                 | DesktopFileMenuAction::OpenDesktopFolder => {
@@ -1888,8 +2440,7 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                     }
                                 }
                                 DesktopFileMenuAction::NewFile
-                                | DesktopFileMenuAction::NewFolder
-                                | DesktopFileMenuAction::NewSymlink => {
+                                | DesktopFileMenuAction::NewFolder => {
                                     if let Some(directory) = path {
                                         let kind = match action {
                                             DesktopFileMenuAction::NewFile => {
@@ -1897,9 +2448,6 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                             }
                                             DesktopFileMenuAction::NewFolder => {
                                                 DesktopFileCreationKind::Folder
-                                            }
-                                            DesktopFileMenuAction::NewSymlink => {
-                                                DesktopFileCreationKind::Symlink
                                             }
                                             _ => unreachable!(),
                                         };
@@ -1910,6 +2458,18 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                             menu.anchor_slot.unwrap_or(0),
                                         );
                                     }
+                                }
+                                DesktopFileMenuAction::NewSymlink => {
+                                    if let Some(directory) = path {
+                                        start_symlink_target_picker(
+                                            state.desktop_file_grid.commands.clone(),
+                                            directory,
+                                            menu.anchor_slot.unwrap_or(0),
+                                        );
+                                    }
+                                }
+                                DesktopFileMenuAction::OpenSettings => {
+                                    open_desktop_settings(state, &event.surface);
                                 }
                             }
                         }
@@ -1932,11 +2492,13 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                     state.desktop_file_grid.last_click = None;
                     update_selection_position(&mut selection, x, y);
                     let selected_paths = if selection.dragging {
-                        selected_paths_in_rect(
+                        selected_paths_in_rect_with_grid(
                             &state.desktop_file_grid.items,
                             &selection,
                             grid_width,
                             grid_height,
+                            grid_columns,
+                            grid_rows,
                         )
                     } else {
                         HashSet::new()
@@ -1961,7 +2523,7 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                     if is_dragging {
                         state.desktop_file_grid.last_click = None;
                         if let Some(target_slot) = slot {
-                            changed |= state.desktop_file_grid.move_files(
+                            changed |= state.desktop_file_grid.drop_files(
                                 &press.paths,
                                 &press.path,
                                 target_slot,
@@ -1975,13 +2537,17 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
                                 state.desktop_file_grid.revision.wrapping_add(1);
                             changed = true;
                         }
-                    } else if let Some(path) = clicked_file_path(
+                    } else if let Some(path) = clicked_file_path_with_grid(
                         &state.desktop_file_grid.items,
                         &press,
                         x,
                         y,
-                        grid_width,
-                        grid_height,
+                        GridGeometry {
+                            width: grid_width,
+                            height: grid_height,
+                            columns: grid_columns,
+                            rows: grid_rows,
+                        },
                     ) {
                         let selection_changed = state.desktop_file_grid.selected_paths.len() != 1
                             || !state.desktop_file_grid.selected_paths.contains(&path);
@@ -2018,6 +2584,54 @@ pub fn handle_pointer_events(state: &mut crate::state::AppState, events: &[Point
     changed
 }
 
+fn open_desktop_settings(state: &mut crate::state::AppState, surface: &WlSurface) {
+    let Some((dock_size, output_size, output_name)) = state.docks.iter().find_map(|dock| {
+        let grid = dock.screen_grid_surface.as_ref()?;
+        if grid.surface.wl_surface() != surface {
+            return None;
+        }
+        let info = state.output_state.info(&dock.output);
+        Some((
+            (dock.width as i32, dock.height as i32),
+            info.as_ref()
+                .and_then(|output| output.logical_size)
+                .unwrap_or((1920, 1080)),
+            info.and_then(|output| output.name.clone()),
+        ))
+    }) else {
+        tracing::warn!("Could not identify output for desktop settings widget");
+        return;
+    };
+
+    let widget = crate::app::standalone_widgets::StandaloneWidget::DesktopSettings;
+    let position = crate::app::standalone_widgets::popup_position(
+        widget,
+        &state.config,
+        dock_size,
+        output_size,
+    );
+    let keyboard_layouts = state
+        .keyboard_layout_names
+        .iter()
+        .filter_map(|layout| crate::app::system_bar::normalize_layout_label(layout))
+        .collect::<Vec<_>>();
+    let selected_layout = (!state.system_bar.keyboard_layout.is_empty()
+        && state.system_bar.keyboard_layout != "--")
+        .then_some(state.system_bar.keyboard_layout.as_str());
+    if let Err(error) = state
+        .standalone_widget_processes
+        .toggle_with_keyboard_state(
+            widget,
+            position,
+            output_name.as_deref(),
+            &keyboard_layouts,
+            selected_layout,
+        )
+    {
+        tracing::error!(%error, "Failed to open desktop settings widget");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2026,13 +2640,14 @@ mod tests {
         delete_rename_character, drag_paths_for_selection, load_positions, move_paths, move_slot,
         parse_desktop_entry_icon, positions_from_entries, preserve_current_positions,
         record_file_click, remember_created_position, rename_destination_path,
-        rename_without_replacement, save_positions, selected_paths_in_rect, slot_at,
-        slot_at_dimensions, symlink_creation_paths, trash_paths_for_selection,
+        rename_without_replacement, save_positions, scan_desktop, selected_path_from_zenity,
+        selected_paths_in_rect, slot_at, slot_at_dimensions, slot_at_grid_dimensions,
+        symlink_command_for_target, symlink_creation_paths, trash_paths_for_selection,
         update_drag_position, update_selection_position, CachedPosition, DesktopFile,
         DesktopFileContextMenu, DesktopFileCreation, DesktopFileCreationKind, DesktopFileDrag,
         DesktopFileGrid, DesktopFileMenuAction, DesktopFileMenuTarget, DesktopFileRename,
-        DesktopFileSelection, FileClickAction, FileIconKind, GRID_CAPACITY, GRID_HEIGHT,
-        GRID_WIDTH,
+        DesktopFileSelection, FileClickAction, FileIconKind, GridCommand, GRID_CAPACITY,
+        GRID_COLUMNS, GRID_HEIGHT, GRID_ROWS, GRID_WIDTH,
     };
     use std::collections::{HashMap, HashSet};
     use std::fs;
@@ -2077,6 +2692,230 @@ mod tests {
         assert_eq!(
             trash_paths_for_selection(&items, &selected_paths, &target.path),
             vec![target.path]
+        );
+    }
+
+    #[test]
+    fn marquee_selection_includes_the_virtual_trash_item() {
+        let mut trash = file("trash", 2);
+        trash.path = PathBuf::from(super::TRASH_URI);
+        let items = vec![file("first.txt", 0), file("second.txt", 1), trash];
+        let selection = DesktopFileSelection {
+            start_x: 0.0,
+            start_y: 0.0,
+            cursor_x: GRID_WIDTH as f64,
+            cursor_y: GRID_HEIGHT as f64,
+            dragging: true,
+        };
+
+        let selected = selected_paths_in_rect(&items, &selection, GRID_WIDTH, GRID_HEIGHT);
+
+        assert!(selected.contains(Path::new(super::TRASH_URI)));
+        assert_eq!(selected.len(), items.len());
+        assert_eq!(
+            trash_paths_for_selection(&items, &selected, Path::new(super::TRASH_URI)),
+            vec![items[0].path.clone(), items[1].path.clone()]
+        );
+    }
+
+    #[test]
+    fn trash_context_menu_only_opens_the_virtual_location() {
+        let menu = DesktopFileContextMenu::new(
+            DesktopFileMenuTarget::Trash,
+            0.0,
+            0.0,
+            GRID_WIDTH,
+            GRID_HEIGHT,
+            GRID_COLUMNS,
+            GRID_ROWS,
+        );
+
+        assert_eq!(menu.row_count(), 1);
+        assert_eq!(menu.label(0), Some("OPEN TRASH"));
+        assert_eq!(menu.action(0), Some(DesktopFileMenuAction::OpenTrash));
+        assert_eq!(menu.action_path(0), None);
+    }
+
+    #[test]
+    fn desktop_scan_reserves_and_persists_a_cell_for_virtual_trash() {
+        let root = std::env::temp_dir().join(format!(
+            "dock-desktop-trash-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+
+        let mut positions = HashMap::new();
+        let mut icons = HashMap::from([(FileIconKind::Text, None)]);
+        let items = scan_desktop(&root, &mut positions, &mut icons, 3, true).unwrap();
+        assert_eq!(items.len(), 3);
+        let trash = items
+            .iter()
+            .find(|item| item.path == Path::new(super::TRASH_URI))
+            .expect("Trash should appear as a virtual desktop item");
+        assert_eq!(trash.display_name, "Trash");
+        assert_eq!(trash.slot, 2);
+        assert!(positions
+            .iter()
+            .filter(|(path, _)| !super::is_trash_path(path))
+            .all(|(_, slot)| *slot < 3 && *slot != trash.slot));
+        assert_eq!(
+            positions.get(Path::new(super::TRASH_URI)),
+            Some(&trash.slot)
+        );
+
+        let mut hidden_positions = HashMap::new();
+        let hidden = scan_desktop(&root, &mut hidden_positions, &mut icons, 3, false).unwrap();
+        assert_eq!(hidden.len(), 3);
+        assert!(hidden
+            .iter()
+            .all(|item| item.path != Path::new(super::TRASH_URI)));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn virtual_trash_can_be_moved_and_swaps_with_a_desktop_file() {
+        let (_, snapshots) = std::sync::mpsc::channel();
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let trash = DesktopFile {
+            path: PathBuf::from(super::TRASH_URI),
+            display_name: "Trash".to_owned(),
+            slot: 3,
+            icon: None,
+            fallback_color: (0, 0, 0),
+        };
+        let mut grid = DesktopFileGrid {
+            enabled: true,
+            items: vec![file("notes.txt", 0), trash],
+            pressed: None,
+            selection: None,
+            selected_paths: HashSet::new(),
+            last_click: None,
+            context_menu: None,
+            rename: None,
+            creation: None,
+            keyboard_focused: false,
+            grid_columns: 2,
+            grid_rows: 2,
+            icon_size: 12,
+            capacity: 4,
+            revision: 1,
+            wallpaper: None,
+            snapshots,
+            commands,
+        };
+
+        assert!(grid.move_file(3, 0));
+        assert_eq!(
+            grid.items
+                .iter()
+                .find(|item| item.display_name == "Trash")
+                .unwrap()
+                .slot,
+            0
+        );
+        assert_eq!(
+            grid.items
+                .iter()
+                .find(|item| item.display_name == "notes.txt")
+                .unwrap()
+                .slot,
+            3
+        );
+    }
+
+    #[test]
+    fn desktop_file_types_use_their_bundled_icons() {
+        for (kind, filename) in [
+            (FileIconKind::Folder, "folder-yellow.svg"),
+            (FileIconKind::Trash, "user-trash.svg"),
+            (FileIconKind::Image, "mimetypes/image-x-generic.svg"),
+            (FileIconKind::Audio, "mimetypes/audio-x-generic.svg"),
+            (FileIconKind::Video, "mimetypes/video-x-generic.svg"),
+            (FileIconKind::Pdf, "mimetypes/application-pdf.svg"),
+            (FileIconKind::Document, "mimetypes/application-msword.svg"),
+            (
+                FileIconKind::Spreadsheet,
+                "mimetypes/application-vnd.ms-excel.svg",
+            ),
+            (
+                FileIconKind::Presentation,
+                "mimetypes/application-vnd.ms-powerpoint.svg",
+            ),
+            (FileIconKind::Text, "mimetypes/text-x-generic.svg"),
+            (FileIconKind::Code, "mimetypes/text-x-script.svg"),
+            (FileIconKind::Font, "mimetypes/font-x-generic.svg"),
+            (FileIconKind::Archive, "mimetypes/application-x-archive.svg"),
+            (FileIconKind::Package, "mimetypes/application-x-archive.svg"),
+            (
+                FileIconKind::Executable,
+                "mimetypes/application-x-executable.svg",
+            ),
+            (
+                FileIconKind::DiskImage,
+                "mimetypes/application-x-cd-image.svg",
+            ),
+            (
+                FileIconKind::Torrent,
+                "mimetypes/application-x-bittorrent.svg",
+            ),
+            (
+                FileIconKind::Application,
+                "mimetypes/application-x-executable.svg",
+            ),
+            (FileIconKind::Generic, "mimetypes/application-x-generic.svg"),
+        ] {
+            let bundled = super::load_bundled_desktop_icon(filename)
+                .unwrap_or_else(|| panic!("missing bundled desktop icon {filename}"));
+            assert_eq!(bundled.size, super::ICON_SIZE);
+            assert_eq!(
+                super::load_file_icon(&kind),
+                Some(bundled),
+                "{kind:?} should resolve directly to its bundled asset {filename}"
+            );
+        }
+    }
+
+    #[test]
+    fn mime_types_select_the_expected_desktop_icon_categories() {
+        let cases = [
+            ("image/png", FileIconKind::Image),
+            ("audio/ogg", FileIconKind::Audio),
+            ("video/mp4", FileIconKind::Video),
+            ("application/pdf", FileIconKind::Pdf),
+            (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                FileIconKind::Document,
+            ),
+            ("application/vnd.ms-excel", FileIconKind::Spreadsheet),
+            ("application/vnd.ms-powerpoint", FileIconKind::Presentation),
+            ("text/plain", FileIconKind::Text),
+            ("text/x-rust", FileIconKind::Code),
+            ("font/ttf", FileIconKind::Font),
+            ("application/zip", FileIconKind::Archive),
+            (
+                "application/vnd.debian.binary-package",
+                FileIconKind::Package,
+            ),
+            ("application/x-executable", FileIconKind::Executable),
+            ("application/x-iso9660-image", FileIconKind::DiskImage),
+            ("application/x-bittorrent", FileIconKind::Torrent),
+            ("application/x-desktop", FileIconKind::Application),
+        ];
+
+        for (mime_type, expected) in cases {
+            assert_eq!(FileIconKind::from_mime_type(mime_type), Some(expected));
+        }
+        assert_eq!(
+            FileIconKind::from_mime_type("application/octet-stream"),
+            None
         );
     }
 
@@ -2194,6 +3033,14 @@ Icon=another-wrong-icon
     }
 
     #[test]
+    fn configured_grid_maps_pointer_coordinates_to_its_own_cell_count() {
+        assert_eq!(slot_at_grid_dimensions(0.0, 0.0, 100, 50, 5, 2), Some(0));
+        assert_eq!(slot_at_grid_dimensions(40.0, 25.0, 100, 50, 5, 2), Some(7));
+        assert_eq!(slot_at_grid_dimensions(99.9, 49.9, 100, 50, 5, 2), Some(9));
+        assert_eq!(slot_at_grid_dimensions(100.0, 0.0, 100, 50, 5, 2), None);
+    }
+
+    #[test]
     fn drag_motion_within_a_cell_updates_the_thumbnail_position() {
         let mut drag = DesktopFileDrag {
             path: PathBuf::from("/desktop/one.txt"),
@@ -2212,7 +3059,9 @@ Icon=another-wrong-icon
             18.0,
             18.0,
             GRID_WIDTH,
-            GRID_HEIGHT
+            GRID_HEIGHT,
+            GRID_COLUMNS,
+            GRID_ROWS,
         ));
         assert!(drag.dragging);
         assert_eq!(drag.target_slot, Some(0));
@@ -2222,7 +3071,9 @@ Icon=another-wrong-icon
             18.0,
             18.0,
             GRID_WIDTH,
-            GRID_HEIGHT
+            GRID_HEIGHT,
+            GRID_COLUMNS,
+            GRID_ROWS,
         ));
     }
 
@@ -2417,6 +3268,8 @@ Icon=another-wrong-icon
             269.0,
             GRID_WIDTH,
             GRID_HEIGHT,
+            GRID_COLUMNS,
+            GRID_ROWS,
         );
 
         assert_eq!((menu.x, menu.y), (424, 230));
@@ -2452,12 +3305,15 @@ Icon=another-wrong-icon
             20.0,
             GRID_WIDTH,
             GRID_HEIGHT,
+            GRID_COLUMNS,
+            GRID_ROWS,
         );
-        assert_eq!(folder_menu.row_count(), 4);
+        assert_eq!(folder_menu.row_count(), 5);
         assert_eq!(folder_menu.label(0), Some("OPEN DESKTOP"));
         assert_eq!(folder_menu.label(1), Some("NEW FILE"));
         assert_eq!(folder_menu.label(2), Some("NEW FOLDER"));
         assert_eq!(folder_menu.label(3), Some("NEW SYMLINK"));
+        assert_eq!(folder_menu.label(4), Some("SETTINGS"));
         assert_eq!(
             folder_menu.action_path(0),
             Some(PathBuf::from("/home/user/Desktop"))
@@ -2475,6 +3331,10 @@ Icon=another-wrong-icon
             folder_menu.action(3),
             Some(DesktopFileMenuAction::NewSymlink)
         );
+        assert_eq!(
+            folder_menu.action(4),
+            Some(DesktopFileMenuAction::OpenSettings)
+        );
         assert_eq!(folder_menu.anchor_slot, Some(20));
         for row in 0..4 {
             assert_eq!(
@@ -2482,6 +3342,7 @@ Icon=another-wrong-icon
                 Some(PathBuf::from("/home/user/Desktop"))
             );
         }
+        assert_eq!(folder_menu.action_path(4), None);
     }
 
     #[test]
@@ -2492,6 +3353,8 @@ Icon=another-wrong-icon
             134.0,
             240,
             135,
+            GRID_COLUMNS,
+            GRID_ROWS,
         );
 
         assert_eq!(menu.dimensions(), (28, 4));
@@ -2508,6 +3371,8 @@ Icon=another-wrong-icon
             1079.0,
             1920,
             1080,
+            GRID_COLUMNS,
+            GRID_ROWS,
         );
 
         assert_eq!(menu.dimensions(), (224, 32));
@@ -2539,6 +3404,7 @@ Icon=another-wrong-icon
         let (_, snapshots) = std::sync::mpsc::channel();
         let (commands, _command_rx) = std::sync::mpsc::channel();
         let mut grid = DesktopFileGrid {
+            enabled: true,
             items: Vec::new(),
             pressed: None,
             selection: None,
@@ -2548,7 +3414,12 @@ Icon=another-wrong-icon
             rename: None,
             creation: None,
             keyboard_focused: true,
+            grid_columns: GRID_COLUMNS,
+            grid_rows: GRID_ROWS,
+            icon_size: 12,
+            capacity: GRID_CAPACITY,
             revision: 1,
+            wallpaper: None,
             snapshots,
             commands,
         };
@@ -2597,33 +3468,57 @@ Icon=another-wrong-icon
     }
 
     #[test]
-    fn symlink_creation_uses_the_target_basename_and_preserves_relative_targets() {
+    fn symlink_creation_uses_the_selected_target_basename() {
         let directory = Path::new("/home/user/Desktop");
+        let target = Path::new("/home/user/Documents/notes.txt");
         assert_eq!(
-            symlink_creation_paths(directory, "/home/user/Documents/notes.txt"),
+            symlink_creation_paths(directory, target),
             Some((
-                PathBuf::from("/home/user/Documents/notes.txt"),
+                target.to_path_buf(),
                 PathBuf::from("/home/user/Desktop/notes.txt")
             ))
         );
+        let relative_target = Path::new("Documents/notes.txt");
         assert_eq!(
-            symlink_creation_paths(directory, "Documents/notes.txt"),
+            symlink_creation_paths(directory, relative_target),
             Some((
-                PathBuf::from("Documents/notes.txt"),
+                relative_target.to_path_buf(),
                 PathBuf::from("/home/user/Desktop/notes.txt")
             ))
         );
         for invalid in ["", "/", ".", "..", "bad\0target", "line\ntarget"] {
             assert_eq!(
-                symlink_creation_paths(directory, invalid),
+                symlink_creation_paths(directory, Path::new(invalid)),
                 None,
                 "{invalid:?}"
             );
         }
+        assert_eq!(
+            symlink_creation_paths(directory, Path::new(&format!("/tmp/{}", "x".repeat(256)))),
+            None
+        );
     }
 
     #[test]
-    fn creation_text_accepts_paths_only_for_symlinks_and_backspace_edits() {
+    fn symlink_picker_selection_becomes_a_create_command() {
+        let selected = selected_path_from_zenity(b"/home/user/Documents/notes.txt\n")
+            .expect("zenity should return the selected path");
+        let command = symlink_command_for_target(Path::new("/home/user/Desktop"), &selected, 7)
+            .expect("selected target should create a symlink command");
+
+        match command {
+            GridCommand::CreateSymlink { path, target, slot } => {
+                assert_eq!(target, PathBuf::from("/home/user/Documents/notes.txt"));
+                assert_eq!(path, PathBuf::from("/home/user/Desktop/notes.txt"));
+                assert_eq!(slot, 7);
+            }
+            _ => panic!("selected symlink target must enqueue symlink creation"),
+        }
+        assert_eq!(selected_path_from_zenity(b"\n"), None);
+    }
+
+    #[test]
+    fn creation_text_is_limited_to_file_and_folder_names() {
         let mut file = DesktopFileCreation::new(
             PathBuf::from("/home/user/Desktop"),
             DesktopFileCreationKind::File,
@@ -2633,15 +3528,6 @@ Icon=another-wrong-icon
         assert!(!append_creation_input(&mut file, "/unsafe"));
         assert!(delete_creation_character(&mut file));
         assert_eq!(file.value, "note");
-
-        let mut symlink = DesktopFileCreation::new(
-            PathBuf::from("/home/user/Desktop"),
-            DesktopFileCreationKind::Symlink,
-            7,
-        );
-        assert!(append_creation_input(&mut symlink, "/home/user/notes.txt"));
-        assert_eq!(symlink.prompt(), "LINK TARGET");
-        assert!(!append_creation_input(&mut symlink, "\n"));
     }
 
     #[test]
@@ -2673,10 +3559,10 @@ Icon=another-wrong-icon
         assert!(super::symlink("another-target", &link_path).is_err());
 
         let mut positions = HashMap::from([(PathBuf::from("/desktop/other"), 4)]);
-        remember_created_position(&file_path, 4, &mut positions);
+        remember_created_position(&file_path, 4, &mut positions, GRID_CAPACITY);
         assert_eq!(positions[&file_path], 0);
         let folder_slot = 8;
-        remember_created_position(&folder_path, folder_slot, &mut positions);
+        remember_created_position(&folder_path, folder_slot, &mut positions, GRID_CAPACITY);
         assert_eq!(positions[&folder_path], folder_slot);
         fs::remove_dir_all(root).unwrap();
     }
@@ -2686,6 +3572,7 @@ Icon=another-wrong-icon
         let (_, snapshots) = std::sync::mpsc::channel();
         let (commands, _command_rx) = std::sync::mpsc::channel();
         let mut grid = DesktopFileGrid {
+            enabled: true,
             items: Vec::new(),
             pressed: None,
             selection: None,
@@ -2695,7 +3582,12 @@ Icon=another-wrong-icon
             rename: None,
             creation: None,
             keyboard_focused: true,
+            grid_columns: GRID_COLUMNS,
+            grid_rows: GRID_ROWS,
+            icon_size: 12,
+            capacity: GRID_CAPACITY,
             revision: 1,
+            wallpaper: None,
             snapshots,
             commands,
         };
@@ -2747,7 +3639,7 @@ Icon=another-wrong-icon
     fn existing_paths_keep_their_user_assigned_slots_after_scan_updates() {
         let current = [file("one.txt", 8), file("two.png", 3)];
         let mut next = [file("one.txt", 0), file("two.png", 1), file("new.pdf", 2)];
-        preserve_current_positions(&current, &mut next);
+        preserve_current_positions(&current, &mut next, GRID_CAPACITY);
         let slots = next
             .iter()
             .map(|item| (item.display_name.as_str(), item.slot))
@@ -2758,20 +3650,51 @@ Icon=another-wrong-icon
     }
 
     #[test]
+    fn snapshot_reconciliation_preserves_moved_trash_and_avoids_its_cell() {
+        let trash = DesktopFile {
+            path: PathBuf::from(super::TRASH_URI),
+            display_name: "Trash".to_owned(),
+            slot: 2,
+            icon: None,
+            fallback_color: (145, 155, 168),
+        };
+        let current = [file("one.txt", 0), trash.clone()];
+        let mut next = [file("one.txt", 1), file("two.txt", 0), trash];
+
+        preserve_current_positions(&current, &mut next, 3);
+
+        let one = next
+            .iter()
+            .find(|item| item.display_name == "one.txt")
+            .unwrap();
+        let two = next
+            .iter()
+            .find(|item| item.display_name == "two.txt")
+            .unwrap();
+        let trash = next
+            .iter()
+            .find(|item| item.display_name == "Trash")
+            .unwrap();
+        assert_eq!(one.slot, 0);
+        assert_eq!(two.slot, 1);
+        assert_eq!(trash.slot, 2);
+    }
+
+    #[test]
     fn dropping_on_an_occupied_cell_swaps_and_empty_cells_move() {
         let mut items = [file("one.txt", 0), file("two.png", 1)];
-        assert!(move_slot(&mut items, 0, 1));
+        assert!(move_slot(&mut items, 0, 1, GRID_CAPACITY));
         assert_eq!(items[0].display_name, "two.png");
         assert_eq!(items[0].slot, 0);
         assert_eq!(items[1].display_name, "one.txt");
         assert_eq!(items[1].slot, 1);
 
-        assert!(move_slot(&mut items, 1, 12));
+        assert!(move_slot(&mut items, 1, 12, GRID_CAPACITY));
         assert_eq!(items[0].display_name, "two.png");
         assert_eq!(items[1].display_name, "one.txt");
         assert_eq!(items[1].slot, 12);
-        assert!(!move_slot(&mut items, 1, 1));
-        assert!(!move_slot(&mut items, 1, GRID_CAPACITY));
+        assert!(!move_slot(&mut items, 1, 1, GRID_CAPACITY));
+        assert!(!move_slot(&mut items, 1, GRID_CAPACITY, GRID_CAPACITY));
     }
 
     #[test]
@@ -2791,7 +3714,10 @@ Icon=another-wrong-icon
             &mut items,
             &paths,
             Path::new("/desktop/one.txt"),
-            3
+            3,
+            GRID_COLUMNS,
+            GRID_ROWS,
+            GRID_CAPACITY,
         ));
         let slots = items
             .iter()
@@ -2816,9 +3742,103 @@ Icon=another-wrong-icon
             &mut items,
             &paths,
             Path::new("/desktop/one.txt"),
-            18
+            18,
+            GRID_COLUMNS,
+            GRID_ROWS,
+            GRID_CAPACITY,
         ));
         assert_eq!(items, before);
+    }
+
+    #[test]
+    fn dragging_a_selected_group_including_trash_moves_every_selected_item() {
+        let mut trash = file("trash", 1);
+        trash.path = PathBuf::from(super::TRASH_URI);
+        let selected = HashSet::from([
+            PathBuf::from("/desktop/one.txt"),
+            PathBuf::from(super::TRASH_URI),
+            PathBuf::from("/desktop/two.png"),
+        ]);
+        let (_, snapshots) = std::sync::mpsc::channel();
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let mut grid = DesktopFileGrid {
+            enabled: true,
+            items: vec![file("one.txt", 0), trash, file("two.png", 2)],
+            pressed: None,
+            selection: None,
+            selected_paths: selected.clone(),
+            last_click: None,
+            context_menu: None,
+            rename: None,
+            creation: None,
+            keyboard_focused: false,
+            grid_columns: 4,
+            grid_rows: 2,
+            icon_size: 12,
+            capacity: 8,
+            revision: 1,
+            wallpaper: None,
+            snapshots,
+            commands,
+        };
+        let paths = drag_paths_for_selection(&grid.selected_paths, Path::new(super::TRASH_URI));
+
+        assert_eq!(paths.iter().cloned().collect::<HashSet<_>>(), selected);
+        assert!(grid.drop_files(&paths, Path::new(super::TRASH_URI), 5));
+
+        let slots = grid
+            .items
+            .iter()
+            .map(|item| (item.path.as_path(), item.slot))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(slots[Path::new("/desktop/one.txt")], 4);
+        assert_eq!(slots[Path::new(super::TRASH_URI)], 5);
+        assert_eq!(slots[Path::new("/desktop/two.png")], 6);
+    }
+
+    #[test]
+    fn dropping_a_selected_group_on_trash_queues_trash_instead_of_swapping_cells() {
+        let first = file("first.txt", 0);
+        let mut trash = file("trash", 1);
+        trash.path = PathBuf::from(super::TRASH_URI);
+        let second = file("second.png", 2);
+        let items = vec![first.clone(), trash.clone(), second.clone()];
+        let (snapshot_tx, snapshots) = std::sync::mpsc::channel();
+        drop(snapshot_tx);
+        let (commands, command_rx) = std::sync::mpsc::channel();
+        let mut grid = DesktopFileGrid {
+            enabled: true,
+            items: items.clone(),
+            pressed: None,
+            selection: None,
+            selected_paths: HashSet::new(),
+            last_click: None,
+            context_menu: None,
+            rename: None,
+            creation: None,
+            keyboard_focused: false,
+            grid_columns: 4,
+            grid_rows: 2,
+            icon_size: 12,
+            capacity: 8,
+            revision: 1,
+            wallpaper: None,
+            snapshots,
+            commands,
+        };
+        let dragged_paths = vec![
+            first.path.clone(),
+            PathBuf::from(super::TRASH_URI),
+            second.path.clone(),
+        ];
+
+        assert!(grid.drop_files(&dragged_paths, &first.path, trash.slot));
+        assert_eq!(grid.items, items);
+        let Ok(GridCommand::MoveToTrash(paths)) = command_rx.try_recv() else {
+            panic!("dropping a group on Trash must queue a trash operation");
+        };
+        assert_eq!(paths, vec![first.path, second.path]);
+        assert!(command_rx.try_recv().is_err());
     }
 
     #[test]
@@ -2846,23 +3866,31 @@ Icon=another-wrong-icon
                 .as_nanos()
         ));
         let path = root.join("desktop_grid_index.json");
-        let positions = positions_from_entries(vec![
-            CachedPosition {
-                path: PathBuf::from("/desktop/a"),
-                slot: 7,
-            },
-            CachedPosition {
-                path: PathBuf::from("/desktop/b"),
-                slot: 7,
-            },
-            CachedPosition {
-                path: PathBuf::from("/desktop/c"),
-                slot: GRID_CAPACITY,
-            },
-        ]);
-        assert_eq!(positions.len(), 1);
-        save_positions(&path, &positions).unwrap();
-        assert_eq!(load_positions(&path), positions);
+        let positions = positions_from_entries(
+            vec![
+                CachedPosition {
+                    path: PathBuf::from("/desktop/a"),
+                    slot: 7,
+                },
+                CachedPosition {
+                    path: PathBuf::from("/desktop/b"),
+                    slot: 7,
+                },
+                CachedPosition {
+                    path: PathBuf::from("/desktop/c"),
+                    slot: GRID_CAPACITY,
+                },
+                CachedPosition {
+                    path: PathBuf::from(super::TRASH_URI),
+                    slot: 12,
+                },
+            ],
+            GRID_CAPACITY,
+        );
+        assert_eq!(positions.len(), 2);
+        assert_eq!(positions.get(Path::new(super::TRASH_URI)), Some(&12));
+        save_positions(&path, &positions, GRID_CAPACITY).unwrap();
+        assert_eq!(load_positions(&path, GRID_CAPACITY), positions);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

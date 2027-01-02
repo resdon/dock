@@ -424,6 +424,8 @@ fn clean_node_name(value: &str) -> String {
 struct PipeWireStreamApplication {
     name: Option<String>,
     application_id: Option<String>,
+    process_id: Option<u32>,
+    window_title: Option<String>,
 }
 
 fn parse_pipewire_stream_applications(dump: &str) -> HashMap<u32, PipeWireStreamApplication> {
@@ -446,6 +448,8 @@ fn parse_pipewire_stream_applications(dump: &str) -> HashMap<u32, PipeWireStream
                 PipeWireStreamApplication {
                     name: Some(name),
                     application_id: pipewire_application_id(properties),
+                    process_id: pipewire_process_id(properties),
+                    window_title: pipewire_window_title(properties),
                 },
             ))
         })
@@ -475,11 +479,18 @@ fn parse_pipewire_stream_applications(dump: &str) -> HashMap<u32, PipeWireStream
             let application_id = pipewire_application_id(properties).or_else(|| {
                 client_application.and_then(|application| application.application_id.clone())
             });
+            let process_id = pipewire_process_id(properties)
+                .or_else(|| client_application.and_then(|application| application.process_id));
+            let window_title = pipewire_window_title(properties).or_else(|| {
+                client_application.and_then(|application| application.window_title.clone())
+            });
             Some((
                 id,
                 PipeWireStreamApplication {
                     name: Some(name),
                     application_id,
+                    process_id,
+                    window_title,
                 },
             ))
         })
@@ -528,6 +539,26 @@ fn pipewire_application_id(properties: &serde_json::Value) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .and_then(non_generic_name)
         .or_else(|| process_binary_name(properties))
+}
+
+fn pipewire_process_id(properties: &serde_json::Value) -> Option<u32> {
+    properties
+        .get("application.process.id")
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse::<u64>().ok())
+        })
+        .and_then(|process_id| u32::try_from(process_id).ok())
+}
+
+fn pipewire_window_title(properties: &serde_json::Value) -> Option<String> {
+    properties
+        .get("window.title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
 }
 
 fn read_pipewire_stream_applications() -> Option<HashMap<u32, PipeWireStreamApplication>> {
@@ -746,6 +777,12 @@ fn read_audio_snapshot(
                     application_id: stream_applications
                         .get(&id)
                         .and_then(|application| application.application_id.clone()),
+                    process_id: stream_applications
+                        .get(&id)
+                        .and_then(|application| application.process_id),
+                    window_title: stream_applications
+                        .get(&id)
+                        .and_then(|application| application.window_title.clone()),
                     volume,
                     muted,
                 })
@@ -1046,6 +1083,41 @@ mod tests {
     }
 
     #[test]
+    fn reads_window_title_and_process_identity_from_pipewire_properties() {
+        let dump = r#"[
+            {"id": 80, "type": "PipeWire:Interface:Client", "info": {"props": {
+                "application.name": "Firefox",
+                "application.process.id": "4242"
+            }}},
+            {"id": 91, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "Firefox",
+                "application.id": "firefox",
+                "application.process.id": 4243,
+                "window.title": "Firefox — Documentation",
+                "client.id": 80
+            }}},
+            {"id": 92, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "Firefox",
+                "application.id": "firefox",
+                "client.id": 80
+            }}}
+        ]"#;
+
+        let applications = parse_pipewire_stream_applications(dump);
+
+        let window_stream = applications.get(&91).expect("first stream metadata");
+        assert_eq!(window_stream.process_id, Some(4243));
+        assert_eq!(
+            window_stream.window_title.as_deref(),
+            Some("Firefox — Documentation")
+        );
+        let client_fallback_stream = applications.get(&92).expect("second stream metadata");
+        assert_eq!(client_fallback_stream.process_id, Some(4242));
+    }
+
+    #[test]
     fn uses_process_binary_when_stream_and_client_names_are_generic() {
         let dump = r#"[
             {"id": 91, "type": "PipeWire:Interface:Node", "info": {"props": {
@@ -1075,6 +1147,8 @@ mod tests {
             PipeWireStreamApplication {
                 name: Some("Firefox".to_owned()),
                 application_id: Some("firefox".to_owned()),
+                process_id: None,
+                window_title: None,
             },
         )]);
         assert_eq!(

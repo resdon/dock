@@ -1,108 +1,262 @@
-# PipeWire Video Architecture
+# PipeWire Window Capture and Video Architecture
 
-## Purpose
+## Purpose and scope
 
-The video module provides PipeWire stream management, frame acquisition, and GPU texture uploads. It is designed for the dock's use case: ~20 independent video streams where only one is rendered at a time.
+Dock uses PipeWire through the XDG Desktop Portal ScreenCast interface to provide
+live window previews in the main dock's window-list popup. This page describes
+the implementation that is active in the application, the separate reusable
+video API in `wgpu-api`, ownership and recovery rules, and the current limits of
+the capture path.
 
-## Location
+The application can maintain multiple window capture streams. Capture workers
+continue draining PipeWire while the popup is closed, but they retain only a
+small preview snapshot for inactive windows. Only the selected preview retains
+and publishes full-resolution frames while the popup is visible.
 
-`wgpu-api/src/video.rs` (~1900 lines)
+## Code and ownership map
 
-## Architecture
+| Component | Responsibility | Owns / does not own |
+|---|---|---|
+| `src/main.rs` | Creates the capture service, connects to the session portal unless capture is disabled, and starts initialization and monitoring tasks. | Holds the application-level service; does not process PipeWire buffers. |
+| `src/services/pipewire_capture.rs` | Portal D-Bus calls, capture sessions, per-node PipeWire workers, format negotiation, frame packing, snapshots, monitoring, and recovery. | Owns worker threads and their PipeWire streams; copies pixels out of borrowed PipeWire buffers. |
+| `src/app/window_list.rs` | Selects the hovered row, requests frame data, lays out the preview, and invalidates rendering when the selected stream changes. | Consumes copied frame data; does not own portal sessions or PipeWire buffers. |
+| Renderer / window-list draw path | Uploads a CPU-owned frame or snapshot to the application renderer's texture path. | Owns GPU resources; does not own a portal session or borrowed PipeWire buffer. |
+| `wgpu-api/src/video.rs` | Reusable video stream/frame abstractions and texture-facing API. | Does not implement this application's XDG portal session orchestration. |
+| `src/render/dmabuf_export.rs` | Exports Dock-rendered buffers for Wayland presentation. | This is wgpu-to-Wayland export, not PipeWire-to-wgpu capture import. |
+
+The root application uses the `pipewire` crate directly. `pipewire-sys` and
+`libspa-sys` are lower-level transitive bindings, not direct dependencies of
+Dock source; the capture service uses the safe `pipewire`/SPA Rust APIs.
+`wgpu-api` is a separate Cargo graph and does not own the application's portal
+session lifecycle.
+
+The repository-root `pipewire-shared-frame.patch` is a tracked historical patch
+for changing frame payloads from `Vec<u8>` to `Arc<[u8]>`. The current service
+already uses copied `Arc<[u8]>` frame payloads, so this patch is not part of the
+build or an unapplied requirement; do not apply it over current source.
+
+## End-to-end data flow
 
 ```mermaid
-flowchart TD
-    subgraph PipeWire["PipeWire Streams"]
-        S1[Stream 1] --> F1[Frame buffer]
-        S2[Stream 2] --> F2[Frame buffer]
-        SN[Stream N] --> FN[Frame buffer]
-    end
-
-    subgraph VideoManager["VideoManager"]
-        F1 --> AC{Active stream?}
-        F2 --> AC
-        FN --> AC
-        AC -->|Yes| LF[Latest-frame policy]
-        AC -->|No| ID[Ignore]
-        LF --> FA[Frame acquisition]
-        FA --> FC[Format conversion]
-        FC --> BR[Buffer release]
-    end
-
-    subgraph GPU["GPU Upload"]
-        BR --> TU[Texture upload]
-        TU --> TR{Texture exists?}
-        TR -->|Yes| RU[Reuse texture]
-        TR -->|No| CT[Create texture]
-        RU --> VT[Video texture cache]
-        CT --> VT
-    end
-
-    subgraph Scene["Scene Graph"]
-        VT --> VN[VideoNode]
-        VN --> FM[Fit mode]
-    end
-
-    FM --> Render[wgpu Renderer]
+flowchart LR
+    W[Wayland toplevel events and stable IDs] --> M[Tokio capture monitor]
+    M --> P[XDG ScreenCast portal over session D-Bus]
+    P --> C[CreateSession / SelectSources / Start]
+    C --> N[PipeWire node ID and portal remote FD]
+    N --> T[One PipeWire worker thread per captured node]
+    T --> B[Borrowed SPA buffer and negotiated VideoInfoRaw]
+    B --> X[Validate crop, offset and stride; copy packed CPU pixels]
+    X --> S{Popup open and stream selected?}
+    S -->|Yes| F[Latest full-resolution CPU frame]
+    S -->|No| I[At most one downscaled RGBA snapshot per second]
+    F --> R[Shared frame state and eventfd wakeup]
+    I --> R
+    R --> U[Window-list preview and renderer texture upload]
+    U --> G[wgpu presentation through Wayland]
 ```
+
+The diagram represents two separate lifetimes: portal/stream resources are
+long-lived and managed by the capture service, while each `pw_buffer` is
+borrowed only during its callback. No borrowed pointer or buffer is passed to
+the renderer.
+
+## Portal and capture-session lifecycle
+
+The portal flow is D-Bus request/response based; it is not a single generic
+`Open()` call:
+
+1. `CreateSession` creates a portal session and returns an object path.
+2. `SelectSources` sets `types = 3` (monitor source type `1` plus window source
+   type `2`), allows multiple sources, hides the cursor, and requests persistent
+   permission with `persist_mode = 2` where the backend supports it. The
+   configured chooser currently emits one selected window line per invocation;
+   the monitor manages window captures through repeated capture operations.
+3. `Start` returns the selected stream tuples, including PipeWire node IDs and
+   optional size metadata. Each request waits for the portal's `Response`
+   signal with a timeout.
+4. `OpenPipeWireRemote` returns a file descriptor for the session's PipeWire
+   remote. Dock clones an owned FD for each stream worker that needs it.
+5. A portal session remains open while at least one active worker refers to it.
+   Probe-only sessions, empty results, failed attempts, and sessions whose last
+   worker has been shut down are closed with the portal `Session.Close` method.
+
+Each monitor inventory pass first writes chooser index `0` and runs a complete
+`CreateSession`/`SelectSources`/`Start` probe, because the configured chooser is
+invoked by `Start`. The returned probe node/FD is discarded and the probe
+session is closed; after a 300 ms delay the monitor reads the titles written by
+the chooser, then issues per-window capture requests for uncovered entries.
+The probe phase has a 15-second timeout. If it times out, the monitor proceeds
+with the existing chooser file, which may be stale; it does not wait forever on
+the portal.
+
+Dock's chooser integration is project-specific rather than part of the portal
+protocol. `chooser-all.sh` is intended for the `xdg-desktop-portal-wlr`
+`chooser_cmd` hook; it is not a generic portal extension. It reads the requested
+index from `/tmp/chooser-index.txt`, writes the enumerated window titles to
+`/tmp/chooser-windows.txt`, writes the selected title to
+`/tmp/chooser-selected-title.txt`, and emits the chosen window line to the
+portal on stdout. It also appends its diagnostic records to
+`/tmp/chooser-debug.log`. The monitor uses the resulting portal stream data to
+bind windows and retry sources that were not captured on a prior pass. Do not
+treat these temporary files as a stable external API.
+
+The portal owns authorization and source selection. A stored restore token may
+be passed back to `SelectSources`; some backends instead persist permission
+internally and return no token. The first request can require user interaction.
+Portal behavior and available capture sources vary by backend/compositor.
+
+## Stream threads, negotiation, and frame ownership
+
+Each returned PipeWire node is handled by a dedicated `std::thread` with its
+own PipeWire main loop, context, core connection, and input stream. Portal D-Bus
+calls and the monitor run as Tokio tasks; they are not executed inside the
+PipeWire process callback. The Wayland event loop and all renderer operations
+remain on the application thread.
+
+The capture stream requests raw video in `BGRx`, `BGRA`, `RGBA`, or `RGB`; it
+prefers the portal-reported stream size and otherwise starts with a 1920×1080
+preference. The SPA size range permits up to 7680×4320, and the requested frame
+rate range has an upper bound of 75 fps. These are negotiation preferences and
+bounds, not promises: always use the negotiated `VideoInfoRaw` dimensions and
+format when interpreting a buffer.
+
+For every process callback:
+
+1. Read the negotiated format and buffer chunk metadata.
+2. Validate the buffer size, pixel dimensions, row stride, and optional
+   `SPA_META_VideoCrop` rectangle. An invalid crop is ignored; an invalid or
+   truncated chunk is discarded rather than read out of bounds.
+3. Honor the chunk's byte offset and row stride, then copy the visible rows to
+   tightly packed CPU-owned storage. RGB uses three bytes per pixel; the
+   supported packed formats otherwise use four.
+4. Remove consecutive outer rows/columns that are exactly black in RGB; the
+   padding/alpha byte is ignored. All-black images remain intact. This is a
+   compatibility normalization step, not a general-purpose content crop.
+5. Publish the copied bytes or release the buffer without retaining any
+   PipeWire-owned memory beyond the callback.
+
+When a window-list row is selected and its popup is open, its latest full-size
+packed source frame is retained. Other streams seed a CPU-owned RGBA preview
+snapshot from their first usable buffer and refresh it no more than once per
+second; buffers between refreshes are drained without copying. A snapshot is
+scaled so neither output dimension exceeds 320 pixels. Deselecting a stream
+updates its snapshot from its last available full-size frame, then clears the
+full-size payload and conversion cache. Closing the popup clears full-size
+payloads but retains snapshots and dimensions for quicker reopening.
+
+The scale cap for conversion of the selected preview is configured by
+`pipewire_scale_factor` in Dock's `config.json`, defaulting to `1.0` and clamped
+to `[0.01, 1.0]`. It is an upper bound; the preview's display area can require
+additional scaling. Source frames are in negotiated pixel coordinates, while
+the popup layout and output scale determine the destination rectangle.
+
+## Rendering wakeup and synchronization
+
+Frame bytes are held in `Arc<[u8]>` behind short-lived shared-state locks. A
+generation counter identifies new frame/snapshot content so the draw path can
+avoid redundant conversions and uploads. The stream worker never waits on the
+Wayland thread to render. For a selected live preview, it writes to a
+nonblocking `eventfd`; the main event loop watches this descriptor alongside
+the Wayland connection and schedules a redraw. If eventfd creation fails, the
+popup path uses a short polling timeout instead. Contended locks may cause an
+individual frame to be skipped; they must not block drawing indefinitely.
+
+The renderer receives CPU-owned pixels and owns any uploaded wgpu textures. The
+current application capture path is CPU-copy plus GPU upload. `wgpu-api`'s
+`FrameBufferSource::DmaBuf`/`FrameBuffer::dma_buf` API is a stub for future
+PipeWire-to-GPU import; it is not evidence that this path currently imports
+DMA-BUF frames.
 
 ## Key Design Decisions
 
 ### 1. Stream Lifetime ≠ Frame Lifetime
 
-A stream can exist for hours without being rendered. Only the active stream's frames are uploaded to GPU each frame.
+A stream can outlive a popup and can keep delivering buffers while the popup is
+closed. Dock drains those buffers, retaining only an inactive snapshot; the
+selected stream's live payload is retained only while its preview is visible.
+This bounds retained CPU image data without requiring portal sessions to be
+recreated on every hover change.
 
 ### 2. Latest-Frame Policy
 
-When frames arrive faster than they are rendered, only the newest frame is kept. Obsolete frames are immediately discarded to avoid latency buildup.
+There is no unbounded per-stream frame queue. The selected stream publishes its
+latest copied frame, replacing obsolete content rather than adding latency.
+Inactive streams are drained and sampled for their snapshot at a bounded rate.
 
-### 2.1. Application Window-Preview Recovery
+### 3. Explicit ownership boundaries
 
-The root application capture service in `src/services/pipewire_capture.rs`
-tracks monotonic PipeWire buffer-arrival times for each window stream. While
-the window-list popup is open, a lightweight watchdog checks the selected
-preview every five seconds. It requests the existing portal recapture flow only
-after buffers were observed across at least five seconds and then stopped for
-15 seconds. This avoids restarting streams that never demonstrated ongoing
-activity, such as a static window whose capture source only sends damage
-updates. The heuristic addresses silent delivery stalls; it cannot detect a
-stream that continues delivering buffers which the renderer cannot use.
+The capture callback owns the borrowed PipeWire buffer only for callback
+duration. It copies validated, tightly packed pixels into an `Arc<[u8]>` before
+publishing them. The application service owns stream workers and portal-session
+references; renderer code owns GPU textures. Neither the Wayland thread nor the
+renderer retains a PipeWire buffer or closes a stream's portal session.
 
-Chooser-refresh sessions and failed capture attempts are explicitly closed.
-Sessions backing active streams stay open until the last stream using that
-session is removed, after its PipeWire worker has been shut down.
+### 4. Monitor and recovery
 
-Portal-side messages such as `frame capture failed: buffer constraint mismatch`
-originate in the compositor portal backend, before Dock receives a usable
-frame. Upstream `xdg-desktop-portal-wlr` issue
-[#411](https://github.com/emersion/xdg-desktop-portal-wlr/issues/411) reports
-first-frame stalls on version `0.8.4`; release `0.9.0` includes further
-screencast graph-trigger and buffer-lifetime changes. Dock cannot repair a
-backend's internal screencopy/format negotiation failure. Retest with a current
-portal backend before attributing remaining capture failures to Dock.
+The Tokio monitor reacts immediately to new-window and terminal-stream probe
+notifications, and also performs periodic portal probes so a temporarily
+omitted window can be retried. Its initial periodic timeout is one second; it
+retries every three seconds while windows remain unbound and backs off to ten
+seconds when all known windows are bound. A separate five-second health-check
+interval checks the selected stream for silence.
 
-### 3. Texture Reuse
+The selected-stream watchdog requires evidence of sustained delivery: buffers
+must have arrived over at least five seconds, then the selected stream must
+deliver none for 15 seconds. It runs only while the window-list popup is open.
+It does not classify `Paused` as a failure, does not restart a stream that never
+proved ongoing activity, and cannot detect unusable frames that continue to
+arrive. This is a recovery heuristic, not a guarantee of uninterrupted capture.
 
-When a stream's dimensions and format haven't changed, the existing GPU texture is reused — no destroy/recreate cycle on stream switch.
+An `Error` state, or `Unconnected` after successful format negotiation, requests
+worker shutdown and wakes the monitor. The monitor waits for the worker to exit,
+removes it, and recaptures the window only if the portal still lists that
+window. A worker that exits before negotiation is discovered by a later monitor
+cycle. `src/recovery/capture_recovery.rs` is a separate, currently unintegrated
+recovery abstraction; do not treat its retry results as the active capture
+recovery implementation.
 
-### 4. Frame Buffer Source Abstraction
+Portal/backend failures are a different layer. For example, a portal log such
+as `buffer constraint mismatch` means a usable frame may never reach Dock; the
+Dock watchdog cannot repair backend negotiation or screencopy failures. Record
+the portal backend/version and test the same window with a current backend
+before assigning the failure to Dock's frame conversion or renderer. See the
+[PipeWire capture test and troubleshooting guide](../testing/pipewire-capture.md).
 
-The `FrameBufferSource` enum distinguishes two paths:
+### 5. Texture and generation reuse
 
-- **Path A (DMA-BUF)**: Zero-copy GPU import from PipeWire buffer. Requires Vulkan interop, format/modifier negotiation, and synchronization.
-- **Path B (CPU upload)**: Copy frame data to CPU memory, then upload to GPU texture. Simpler, more portable, but more CPU/memory expensive.
+Published frames and snapshots increment a stream generation. The render path
+uses it to skip duplicate CPU conversion and texture upload work. A renderer
+cache miss can still require an upload even when the generation is unchanged.
+The application renderer owns the texture lifecycle; this is not a promise that
+every backend or resize can reuse a texture without recreation.
 
-The `FrameBuffer` struct holds fields for both paths (`data` for CPU, `dma_buf_fd`/`dma_buf_modifier` for DMA-BUF), allowing the implementation to switch without API changes.
+### 6. Frame buffer source abstraction
 
-### 5. DMA-BUF Sharing Procedure
+The separate `wgpu-api/src/video.rs` API describes two possible paths:
 
-When implementing Path A (DMA-BUF GPU sharing), follow the PipeWire DMA-BUF sharing procedure exactly. Reference: [PipeWire DMA-BUF Sharing](https://docs.pipewire.org/devel/page_dma_buf.html).
+- **Path A (DMA-BUF)**: Future GPU import from PipeWire-owned DMA-BUF memory.
+  This requires format/modifier negotiation, FD lifetime management, Vulkan
+  interop, and synchronization with GPU reads.
+- **Path B (CPU upload)**: The current application path. Copy data from the
+  borrowed SPA buffer to owned CPU memory, then upload pixels through the
+  renderer's API.
 
-#### 5.1. What is DMA-BUF?
+The generic `FrameBufferSource::DmaBuf` variant and `FrameBuffer::dma_buf`
+constructor describe a possible source and its metadata only; constructing the
+value does not import a DMA-BUF. The root capture service does not use it.
+
+### 7. DMA-BUF import notes for future work
+
+The following is design guidance, not a description of a working Dock capture
+path. Before implementing Path A, follow the
+[PipeWire DMA-BUF sharing procedure](https://docs.pipewire.org/devel/page_dma_buf.html)
+and the wgpu/Vulkan backend's external-memory constraints.
+
+#### 7.1. What is DMA-BUF?
 
 A DMA-BUF is a Linux kernel file descriptor that represents shared memory, typically GPU-accessible memory. PipeWire uses `SPA_DATA_DmaBuf` to share video frames via DMA-BUFs between producer (screen capture) and consumer (Dock).
 
-#### 5.2. Capability Negotiation
+#### 7.2. Capability negotiation
 
 Before any DMA-BUF frames flow, both producer and consumer must negotiate capabilities:
 
@@ -119,7 +273,7 @@ Before any DMA-BUF frames flow, both producer and consumer must negotiate capabi
 - The producer fixates onto a single format-modifier pair from the announced capabilities.
 - The producer checks if all clients announce sufficient capabilities, or falls back to shared memory buffers when possible.
 
-#### 5.3. DMA-BUF Mapping Warning
+#### 7.3. DMA-BUF mapping warning
 
 Most DMA-BUFs **cannot** be treated like shared memory:
 
@@ -128,7 +282,7 @@ Most DMA-BUFs **cannot** be treated like shared memory:
 - Always check the buffer's modifier and device ID before attempting CPU access.
 - Use GPU-side imports (Vulkan `VK_KHR_external_memory_fd`) instead of CPU mapping.
 
-#### 5.4. Format and Modifier Handling
+#### 7.4. Format and modifier handling
 
 **For Consumers:**
 
@@ -139,7 +293,7 @@ Most DMA-BUFs **cannot** be treated like shared memory:
 - Handle three cases: modifier-less API only, modifier-aware API only, or both.
 - If a producer only supports modifier-less buffers, it can omit `SPA_POD_PROP_FLAG_DONT_FIXATE`.
 
-#### 5.5. v4l2 Special Case
+#### 7.5. v4l2 special case
 
 For camera feeds from v4l2 exported as DMA-BUFs:
 
@@ -148,23 +302,18 @@ For camera feeds from v4l2 exported as DMA-BUFs:
 - The producer must choose DMA-BUF as the buffer type in the `add_buffer` event if it can guarantee the buffer is mmapable.
 - v4l2 uses planar buffers without modifiers, hence this special case.
 
-#### 5.6. Current Implementation Status
+#### 7.6. Current implementation status
 
-The Dock currently uses **Path B (CPU upload)** for all video frames. The DMA-BUF path (Path A) is stubbed in:
+The Dock currently uses **Path B (CPU upload)** for window previews. The generic
+DMA-BUF data model consists of:
 
 - `FrameBufferSource::DmaBuf` enum variant
-- `FrameBuffer::dma_buf()` constructor (stub)
+- `FrameBuffer::dma_buf()` descriptor constructor (no GPU import is performed)
 - `FrameBuffer.dma_buf_fd` and `dma_buf_modifier` fields
 
 The `src/render/dmabuf_export.rs` module implements DMA-BUF **export** for wgpu → Wayland surfaces (dock rendering), which is a different direction than the DMA-BUF **import** needed for PipeWire → wgpu (video capture).
 
-### 6. Buffer Ownership
-
-PipeWire buffers are returned/released correctly. Never retain a borrowed buffer beyond its valid lifetime unless explicitly acquired or copied safely.
-
-The capture callback requests `SPA_META_VideoCrop`, honors each SPA chunk's data offset and row stride, and stores the validated visible crop as tightly packed CPU-owned pixels. It then trims consecutive outer rows and columns whose RGB channels are all exactly zero; the alpha/padding byte is ignored. An entirely black frame is preserved, and preview dimensions track metadata and detected trimming.
-
-Each SPA format request prefers the size reported for its portal stream, with a 1920×1080 fallback. This portal value is only a negotiation preference; the actual frame dimensions come from PipeWire's negotiated `VideoInfoRaw` format.
+## Frame processing, rendering, and diagnostics
 
 When built with `cpu-profiler`, the CPU profile reports PipeWire buffer acquisition,
 copy/packing and crop normalization, RGBA conversion, frame publication to shared
@@ -173,60 +322,33 @@ scopes. Conversion is measured on RGBA cache misses, when a stream's bounded
 inactive preview snapshot is created or refreshed, or when the cache cannot be
 read; direct BGRx/BGRA delivery is accounted for by the delivery scope.
 
-Only the currently hovered preview stream copies full-resolution frames. Each
-stream seeds a CPU-owned RGBA snapshot from its first usable buffer. Inactive
-streams refresh that snapshot at most once per second whether the window-list
-popup is open or closed; buffers between refreshes are drained without copying.
-When a stream is deselected, its latest full-resolution frame refreshes the
-snapshot before the raw payload and RGBA conversion cache are cleared; snapshot
-publication advances the stream generation so the popup invalidates its cached
-texture immediately. Snapshots are downscaled so neither dimension exceeds 320
-pixels. This keeps inactive previews current while the popup is in use, including
-streams that animate or update after their first frame, while bounding retained
-CPU image data to one small snapshot per stream plus the selected stream's live
-frame. Closing the popup clears live frame and conversion-cache payloads but
-keeps snapshots and captured dimensions for responsive reopening; inactive
-snapshots continue refreshing once per second.
-When a selected stream publishes a full-resolution frame while the popup is
-open, its worker signals a nonblocking eventfd shared with the Wayland event
-loop. The main loop polls both that descriptor and the Wayland socket, then
-invalidates the popup render as soon as the signal arrives; this avoids waiting
-for unrelated pointer or window events before displaying the new frame. If the
-eventfd cannot be created, the loop uses a short polling timeout while the
-window-list popup is open. If a concurrent stream-list update temporarily
-prevents the popup from resolving its selected stream index, Dock preserves the
-last valid selection instead of disabling frame publication; an explicit
-deselection still clears it.
-Capture sessions remain alive, and this policy does not guarantee that unrelated
-application memory or CPU usage can never grow.
+Window-list preview layout uses delivered-frame dimensions and preserves source
+aspect ratio. Negotiated dimensions alone do not create an empty preview block.
+The selected full-size frame or an inactive thumbnail can provide preview
+geometry; retained dimensions are used without CPU pixels only while a matching
+renderer texture exists. If the renderer cache is missing, the upload is retried
+even when the generation is unchanged. Diagnostics compare source and displayed
+image aspect ratios with a 1% tolerance and report a genuine drawable-texture
+distortion once per changed signature rather than once per render.
 
-In the root application capture service (`src/services/pipewire_capture.rs`), a
-stream entering `Error`, or returning to `Unconnected` after successful format
-negotiation, stops its worker and wakes the monitor. The monitor removes only
-workers that have exited and recaptures their windows when the portal still
-lists them; a `Paused` stream is not treated as a failure. Startup workers that
-exit before negotiation are also noticed on the monitor's next retry cycle.
+Set `DOCK_PIPEWIRE_DEBUG=1` when launching Dock to print `[PIPEWIRE-DEBUG]`
+messages to stderr. Diagnostics include negotiated stream format/size, sampled
+buffer chunk offset/size/stride and crop metadata, packed dimensions and
+generation, selected-stream changes, preview geometry, frame-fetch and
+texture-cache decisions, and popup render failures. Repeated popup state is
+rate-limited to a transition or one sample every two seconds. Ordinary runs are
+quiet unless this variable is present. See
+[`docs/testing/pipewire-capture.md`](../testing/pipewire-capture.md) for a
+failure-isolation checklist.
 
-Window-list previews derive the frame block from captured-frame dimensions and preserve the source aspect ratio. Negotiated dimensions alone do not reserve preview space: until a stream has delivered pixels, the preview block is omitted and the window rows start at the top of the popup. The selected full-resolution frame or an inactive stream's retained thumbnail can lay out a preview before its first upload; if no CPU pixels remain, retained dimensions are used only while the matching renderer texture exists. This lets a static preview reappear after hover changes or popup reopen without creating an empty placeholder. If the renderer cache is missing, Dock retries the upload even when the stream generation has not changed. The preview content rectangle, configured border, and RGBA downscale limit use the same physical-pixel dimensions after output scaling; BGRx/BGRA frames keep their source resolution and are GPU-scaled into that rectangle. Aspect diagnostics compare source and displayed-image ratios (with a 1% tolerance), not the image size against its outer block, so expected borders and letterboxing do not generate warnings. A genuine distortion is warned only for a drawable texture, once per stream/signature until it changes or recovers; repeated popup initialization and GPU-render warnings follow the same state-change policy. Opening the popup triggers an immediate monitor probe only when a known window has no stream; periodic retries remain as a fallback without adding continuous portal polling.
+## Important types
 
-Set `DOCK_PIPEWIRE_DEBUG=1` when launching Dock to print `[PIPEWIRE-DEBUG]` messages to stderr. The diagnostics report stream negotiation and periodic captured-buffer metadata (chunk offset/size/stride, crop, packed dimensions, and generation), selected-stream changes, and window-list preview/block geometry, frame-fetch and texture-cache decisions, and popup render failures. Popup state is rate-limited to a transition or one sample every two seconds; ordinary runs remain quiet.
-
-## Key Types
-
-| Type | Purpose |
-|------|---------|
-| `VideoManager` | Manages all video streams and frame acquisition |
-| `VideoStream` | A single PipeWire stream |
-| `StreamId` | Opaque stream handle |
-| `FrameHandle` | Reference to a single video frame |
-| `VideoFrame` | Frame data (pixels, format, timestamp) |
-| `VideoTexture` | GPU texture for video rendering |
-| `VideoFormat` | Pixel format (BGRx, BGRA, RGB, etc.) |
-| `StreamState` | Stream lifecycle state |
-| `StreamStats` | Stream statistics (frame count, FPS) |
-| `VideoNode` | Scene graph node for video content |
-| `FrameBuffer` | Raw frame buffer data |
-| `FrameBufferSource` | Frame source path: `DmaBuf` (Path A) or `CpuUpload` (Path B) |
+| Type | Location | Purpose |
+|---|---|---|
+| `PipewireCaptureService` | `src/services/pipewire_capture.rs` | Shared application capture/session/stream state. |
+| `StreamFrameData` | `src/services/pipewire_capture.rs` | Per-node CPU frame/snapshot, generation, format, and worker lifecycle data. |
+| `CaptureState` | `src/services/pipewire_capture.rs` | Current node IDs, portal titles, and stream count for monitoring. |
+| `VideoManager`, `VideoStream`, `FrameBuffer`, `FrameBufferSource` | `wgpu-api/src/video.rs` | Reusable video API types; not the portal/session owner for the application window list. |
 
 ## Video Formats
 
@@ -237,7 +359,10 @@ Set `DOCK_PIPEWIRE_DEBUG=1` when launching Dock to print `[PIPEWIRE-DEBUG]` mess
 | `RGB` | 24-bit RGB |
 | `RGBA` | 32-bit RGBA |
 
-Conversion functions are provided: `convert_bgfx_to_rgba`, `convert_bgra_to_rgba`, `convert_rgb_to_rgba`.
+The root capture service packs these negotiated formats and converts to RGBA
+when a preview needs a scaled conversion or inactive snapshot. BGRx/BGRA can be
+delivered in their packed source format for renderer upload; RGB output receives
+opaque alpha during RGBA conversion.
 
 ## Coordinate Space
 
@@ -247,35 +372,49 @@ Conversion functions are provided: `convert_bgfx_to_rgba`, `convert_bgra_to_rgba
 
 ## Invariants
 
-1. **PipeWire buffers must be returned/released promptly.** Never retain a borrowed buffer beyond its valid lifetime.
-2. **Only the active stream's frames are uploaded to GPU each frame.** Inactive streams do not consume GPU upload bandwidth.
-3. **Stream lifetime ≠ frame lifetime.** A stream can exist without being rendered.
-4. **Renderer must not own PipeWire stream lifetimes.** VideoManager owns streams; renderer only consumes textures.
-5. **Texture reuse is preferred.** Do not destroy and recreate textures when dimensions/format are unchanged.
+1. **Borrowed PipeWire data does not escape its callback.** Copy validated pixels before publishing them.
+2. **Stream lifetime is separate from preview-frame lifetime.** Inactive streams retain a downscaled snapshot, not an unbounded full-frame queue.
+3. **The service owns streams and portal sessions; the renderer owns GPU textures.** Do not move resource lifetime responsibility across that boundary.
+4. **Monitor work must not block drawing.** Shared-state locks are bounded/nonblocking on the hot frame and UI paths; skipped frames are preferable to a frozen Wayland thread.
+5. **Treat capture import and surface export as different directions.** `dmabuf_export.rs` does not implement PipeWire DMA-BUF import.
 
 ## Dependencies
 
-- **Depends on**: `texture` (TextureId, TextureFormat), `geometry` (Size, Rect), `color` (Color)
-- **Depended on by**: Application layer, renderer (for video texture rendering)
-- **External**: `pipewire`, `pipewire-sys`, `libspa-sys`
+- **Application capture**: `pipewire`, `zbus`, `tokio`, `parking_lot`, and root renderer APIs.
+- **Low-level bindings**: `pipewire-sys` and `libspa-sys` are transitive dependencies of `pipewire` in the root graph.
+- **Reusable video API**: `wgpu-api/src/video.rs` depends on the crate's texture, geometry, and color types; it is in the separately locked `wgpu-api` graph.
 
 ## Memory Estimation
 
-Helper functions are provided for estimating VRAM usage:
-- `estimate_video_vram(stream_id)` — Estimated GPU memory for a stream
-- `estimate_video_memory(stream_id)` — Estimated total memory (CPU + GPU)
+For a rough CPU payload estimate, a packed frame is approximately
+`width × height × bytes_per_pixel`, plus allocator and metadata overhead. An
+inactive stream retains at most one RGBA snapshot whose width and height are
+each capped at 320 pixels; the selected visible stream may additionally retain
+its latest full-size packed frame. This does not include renderer textures,
+other application caches, allocator overhead, or actual VRAM residency. Use
+[`docs/testing/pipewire-capture.md`](../testing/pipewire-capture.md) and
+[`docs/testing/profiling.md`](../testing/profiling.md) for measured process
+memory/CPU validation rather than treating this payload estimate as a process
+budget.
 
 ## Safe to Modify
 
-- Adding new video format conversions
-- Adding new fit modes
-- Adding new stream statistics
-- Optimizing frame acquisition
-- Adding DMA-BUF support (Path A)
+- Adding new fit modes to the reusable video API
+- Adding stream statistics that do not alter capture-buffer ownership
 
 ## Requires Caution
 
+- Adding/changing negotiated video formats or pixel conversion
+- Optimizing frame acquisition, crop/stride handling, or frame discard policy
 - Changing buffer acquire/release logic
 - Modifying texture upload path
-- Altering stream lifecycle management
-- Changing frame discard policy
+- Altering portal-session or stream lifecycle management
+- Implementing PipeWire DMA-BUF import (not part of the current capture path)
+
+## Related documentation
+
+- [PipeWire dependency and portal reference](../reference/pipewire.md)
+- [PipeWire capture testing and troubleshooting](../testing/pipewire-capture.md)
+- [Thread ownership](threading.md)
+- [Memory and resource lifetime](memory.md)
+- [PipeWire/Vulkan/wgpu future milestones](pipewire-vulkan-wgpu-milestones.md)

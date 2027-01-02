@@ -10,7 +10,7 @@
 //! 2. **PipeWire SPA streams** — each captured window gets a dedicated
 //!    `std::thread` with its own `MainLoopRc` that continuously receives
 //!    video buffers from the PipeWire node. Format negotiation requests
-//!    BGRx/BGRA/RGBA/RGB at up to 60fps and 8K resolution.
+//!    BGRx/BGRA/RGBA/RGB with a requested range up to 75fps and 7680×4320.
 //! 3. **Frame conversion** — raw video buffers are converted to RGBA with
 //!    configurable downscaling (`pipewire_scale_factor`) for the popup thumbnails.
 //!
@@ -72,8 +72,8 @@
 //! ## Dependencies
 //!
 //! - `pipewire = "0.10"` — Rust bindings for PipeWire
-//! - `pipewire-sys = "0.10"` — Low-level FFI bindings
-//! - `libspa-sys = "0.10"` — SPA (Simple Plugin API) bindings
+//! - `pipewire-sys = "0.10"` and `libspa-sys = "0.10"` — transitive low-level
+//!   bindings used by the high-level `pipewire` crate, not direct Dock APIs
 //! - `zbus` — D-Bus communication with XDG Desktop Portal
 //! - `futures-util` — async stream handling
 
@@ -2349,13 +2349,13 @@ fn portal_sessions_to_close(
 /// Call `SelectSources` on the XDG Desktop Portal to select capture sources.
 ///
 /// This is the second step in the ScreenCast portal flow. Configures the
-/// session to capture individual windows (type=3 = window + viewport) with
-/// multiple sources enabled. The `restore_token` is passed here (not to
-/// `Start`) per the XDG Desktop Portal spec to bypass the confirmation dialog.
+/// session with monitor and window source types enabled (`types=3`), and allows
+/// multiple sources. The `restore_token` is passed here (not to `Start`) to
+/// restore prior authorization when supported by the portal backend.
 ///
 /// Key options:
-/// - `types=3`: window + viewport capture
-/// - `multiple=true`: capture multiple windows
+/// - `types=3`: monitor (`1`) and window (`2`) source types
+/// - `multiple=true`: permit multiple selected sources
 /// - `cursor_mode=1`: exclude cursor
 /// - `persist_mode=2`: remember permission (wlr-specific)
 async fn select_sources(
@@ -2394,7 +2394,7 @@ async fn select_sources(
             "handle_token".to_string(),
             Variant::Str(handle_token.as_str().into()),
         ),
-        ("types".to_string(), Variant::U32(3)), // 3 = window + viewport
+        ("types".to_string(), Variant::U32(3)), // monitor (1) + window (2)
         ("multiple".to_string(), Variant::Bool(true)),
         ("cursor_mode".to_string(), Variant::U32(1)),
         ("persist_mode".to_string(), Variant::U32(2)),
@@ -2437,8 +2437,10 @@ async fn select_sources(
 /// the list of captured streams (node ID + properties) and an optional
 /// restore token for future sessions.
 ///
-/// The portal spawns the chooser script (`chooser-all.sh`) during this call,
-/// which writes the selected window's index to `/tmp/chooser-windows.txt`.
+/// The portal spawns the configured chooser script (`chooser-all.sh`) during
+/// this call. That script writes the available window titles to
+/// `/tmp/chooser-windows.txt` and the selected title to
+/// `/tmp/chooser-selected-title.txt`.
 async fn start_capture(
     connection: &zbus::Connection,
     desktop: &Proxy<'_>,
@@ -2805,7 +2807,7 @@ async fn capture_windows_range(
 /// 1. Creates a PipeWire context and connects via the provided FD
 /// 2. Creates a stream with format negotiation (BGRx/BGRA/RGBA/RGB, up to 8K@60fps)
 /// 3. Registers listeners for state changes, format negotiation, and buffer processing
-/// 4. Enters an infinite loop iterating the main loop with 16ms timeout (~60fps)
+/// 4. Enters an infinite loop iterating the main loop with a 13ms timeout (~75fps)
 ///
 /// The `process` callback copies selected-stream buffers into `stream_data.frame`
 /// and periodically refreshes inactive-stream thumbnail snapshots while the popup

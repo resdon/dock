@@ -1,8 +1,8 @@
-//! A transparent 20×13 Desktop-file grid spanning an output.
+//! A transparent configurable Desktop-file grid spanning an output.
 
 use super::desktop_files::{
     DesktopFile, DesktopFileContextMenu, DesktopFileCreation, DesktopFileDrag, DesktopFileGrid,
-    DesktopFileRename, DesktopFileSelection,
+    DesktopFileRename, DesktopFileSelection, DesktopWallpaper,
 };
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::seat::pointer::PointerEvent;
@@ -83,6 +83,54 @@ fn grid_content_scale(width: usize, height: usize, buffer_scale: f64) -> f64 {
     (safe_buffer_scale * layout_scale).round().max(1.0)
 }
 
+fn scale_wallpaper(
+    wallpaper: &DesktopWallpaper,
+    target_width: usize,
+    target_height: usize,
+) -> Option<std::sync::Arc<[u8]>> {
+    const MAX_OUTPUT_PIXELS: usize = 32_000_000;
+
+    if wallpaper.width == 0 || wallpaper.height == 0 || target_width == 0 || target_height == 0 {
+        return None;
+    }
+    let pixel_count = target_width.checked_mul(target_height)?;
+    if pixel_count > MAX_OUTPUT_PIXELS {
+        return None;
+    }
+    let byte_count = pixel_count.checked_mul(4)?;
+    if wallpaper.rgba.len() != wallpaper.width as usize * wallpaper.height as usize * 4 {
+        return None;
+    }
+
+    let scale = (target_width as f64 / wallpaper.width as f64)
+        .max(target_height as f64 / wallpaper.height as f64);
+    let scaled_width = wallpaper.width as f64 * scale;
+    let scaled_height = wallpaper.height as f64 * scale;
+    let crop_x = (scaled_width - target_width as f64) / 2.0;
+    let crop_y = (scaled_height - target_height as f64) / 2.0;
+    let mut pixels = vec![0; byte_count];
+
+    for y in 0..target_height {
+        let source_y = (((y as f64 + 0.5 + crop_y) / scale).floor() as usize)
+            .min(wallpaper.height as usize - 1);
+        for x in 0..target_width {
+            let source_x = (((x as f64 + 0.5 + crop_x) / scale).floor() as usize)
+                .min(wallpaper.width as usize - 1);
+            let source_offset = (source_y * wallpaper.width as usize + source_x) * 4;
+            let destination_offset = (y * target_width + x) * 4;
+            let alpha = wallpaper.rgba[source_offset + 3] as u16;
+            for (destination_channel, source_channel) in [2, 1, 0].into_iter().enumerate() {
+                pixels[destination_offset + destination_channel] =
+                    ((wallpaper.rgba[source_offset + source_channel] as u16 * alpha + 127) / 255)
+                        as u8;
+            }
+            pixels[destination_offset + 3] = alpha as u8;
+        }
+    }
+
+    Some(std::sync::Arc::from(pixels))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileCellLayout {
     icon_size: usize,
@@ -99,6 +147,7 @@ struct GridInteraction<'a> {
     context_menu: Option<&'a DesktopFileContextMenu>,
     rename: Option<&'a DesktopFileRename>,
     creation: Option<&'a DesktopFileCreation>,
+    wallpaper: Option<&'a [u8]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +156,8 @@ struct GridAppearance {
     line_color: (u8, u8, u8),
     line_alpha: u8,
     icon_size: usize,
+    grid_columns: usize,
+    grid_rows: usize,
     selection_border_color: (u8, u8, u8),
     selection_border_alpha: u8,
     drop_border_color: (u8, u8, u8),
@@ -147,6 +198,8 @@ impl GridAppearance {
             line_color: DockConfig::parse_hex_color(&config.desktop_grid_line_color),
             line_alpha: config.desktop_grid_line_alpha.min(255) as u8,
             icon_size: config.desktop_grid_icon_size.clamp(4, 48) as usize,
+            grid_columns: GRID_COLUMNS,
+            grid_rows: GRID_ROWS,
             selection_border_color: DockConfig::parse_hex_color(
                 &config.desktop_grid_selection_border_color,
             ),
@@ -268,7 +321,28 @@ fn render_grid_pixels(
     );
 }
 
+#[cfg(test)]
 fn render_grid_pixels_with_appearance(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    buffer_scale: f64,
+    appearance: GridAppearance,
+    files: &[DesktopFile],
+    interaction: GridInteraction<'_>,
+) {
+    render_grid_pixels_with_appearance_and_wallpaper(
+        pixels,
+        width,
+        height,
+        buffer_scale,
+        appearance,
+        files,
+        interaction,
+    );
+}
+
+fn render_grid_pixels_with_appearance_and_wallpaper(
     pixels: &mut [u8],
     width: usize,
     height: usize,
@@ -289,6 +363,12 @@ fn render_grid_pixels_with_appearance(
         height,
     };
     buffer.pixels.fill(0);
+    if let Some(wallpaper) = interaction
+        .wallpaper
+        .filter(|wallpaper| wallpaper.len() >= required_len)
+    {
+        buffer.pixels.copy_from_slice(&wallpaper[..required_len]);
+    }
 
     let content_scale = grid_content_scale(width, height, buffer_scale);
     let dragging = interaction.drag.is_some_and(|drag| drag.dragging)
@@ -297,9 +377,9 @@ fn render_grid_pixels_with_appearance(
             .is_some_and(|selection| selection.dragging);
     if appearance.lines_enabled && appearance.line_alpha > 0 && !dragging {
         let thickness = content_scale.ceil() as usize;
-        for column in 0..=GRID_COLUMNS {
-            let boundary = width * column / GRID_COLUMNS;
-            let x = if column == GRID_COLUMNS {
+        for column in 0..=appearance.grid_columns {
+            let boundary = width * column / appearance.grid_columns;
+            let x = if column == appearance.grid_columns {
                 width.saturating_sub(thickness)
             } else {
                 boundary.saturating_sub(thickness / 2)
@@ -312,9 +392,9 @@ fn render_grid_pixels_with_appearance(
                 appearance.line_alpha,
             );
         }
-        for row in 0..=GRID_ROWS {
-            let boundary = height * row / GRID_ROWS;
-            let y = if row == GRID_ROWS {
+        for row in 0..=appearance.grid_rows {
+            let boundary = height * row / appearance.grid_rows;
+            let y = if row == appearance.grid_rows {
                 height.saturating_sub(thickness)
             } else {
                 boundary.saturating_sub(thickness / 2)
@@ -331,14 +411,20 @@ fn render_grid_pixels_with_appearance(
 
     let mut label_characters = Vec::new();
     for file in files {
-        if file.slot >= GRID_CAPACITY {
+        if file.slot >= appearance.grid_columns.saturating_mul(appearance.grid_rows) {
             continue;
         }
         if interaction
             .selected_paths
             .is_some_and(|selected| selected.contains(&file.path))
         {
-            draw_selected_cell(&mut buffer, file.slot, content_scale);
+            draw_selected_cell(
+                &mut buffer,
+                file.slot,
+                content_scale,
+                appearance.grid_columns,
+                appearance.grid_rows,
+            );
         }
         let rename = interaction
             .rename
@@ -346,20 +432,27 @@ fn render_grid_pixels_with_appearance(
         draw_file(
             &mut buffer,
             content_scale,
-            appearance.icon_size,
+            appearance,
             file,
             rename,
             &mut label_characters,
         );
     }
-    if let Some(creation) = interaction
-        .creation
-        .filter(|creation| creation.slot < GRID_CAPACITY)
-    {
-        draw_creation(&mut buffer, content_scale, appearance.icon_size, creation);
+    if let Some(creation) = interaction.creation.filter(|creation| {
+        creation.slot < appearance.grid_columns.saturating_mul(appearance.grid_rows)
+    }) {
+        draw_creation(
+            &mut buffer,
+            content_scale,
+            appearance.icon_size,
+            appearance.grid_columns,
+            appearance.grid_rows,
+            creation,
+        );
     }
     if let Some(drag) = interaction.drag.filter(|drag| drag.dragging) {
-        let target_slot = drag.target_slot.filter(|slot| *slot < GRID_CAPACITY);
+        let capacity = appearance.grid_columns.saturating_mul(appearance.grid_rows);
+        let target_slot = drag.target_slot.filter(|slot| *slot < capacity);
         let anchor_slot = files
             .iter()
             .find(|file| file.path == drag.path)
@@ -370,15 +463,28 @@ fn render_grid_pixels_with_appearance(
                     files
                         .iter()
                         .find(|file| file.path == *path)
-                        .and_then(|file| translated_slot(file.slot, *anchor, *target))
+                        .and_then(|file| {
+                            translated_slot_with_grid(
+                                file.slot,
+                                *anchor,
+                                *target,
+                                appearance.grid_columns,
+                                appearance.grid_rows,
+                            )
+                        })
                         .is_some()
                 })
         });
         if let Some((target_slot, anchor_slot)) = valid_destinations {
             for path in &drag.paths {
                 if let Some(file) = files.iter().find(|file| file.path == *path) {
-                    if let Some(destination) = translated_slot(file.slot, anchor_slot, target_slot)
-                    {
+                    if let Some(destination) = translated_slot_with_grid(
+                        file.slot,
+                        anchor_slot,
+                        target_slot,
+                        appearance.grid_columns,
+                        appearance.grid_rows,
+                    ) {
                         draw_cell_highlight(&mut buffer, destination, content_scale, appearance);
                     }
                 }
@@ -388,7 +494,7 @@ fn render_grid_pixels_with_appearance(
             .iter()
             .any(|path| files.iter().any(|file| file.path == *path))
         {
-            if let Some(slot) = drag.target_slot.filter(|slot| *slot < GRID_CAPACITY) {
+            if let Some(slot) = drag.target_slot.filter(|slot| *slot < capacity) {
                 draw_cell_highlight(&mut buffer, slot, content_scale, appearance);
             }
         }
@@ -399,6 +505,8 @@ fn render_grid_pixels_with_appearance(
                 content_scale,
                 file,
                 (drag.cursor_x, drag.cursor_y),
+                appearance.grid_columns,
+                appearance.grid_rows,
             );
         }
     }
@@ -437,19 +545,20 @@ fn blend_pixel(pixels: &mut [u8], width: usize, x: usize, y: usize, color: (u8, 
 fn draw_file(
     buffer: &mut PixelBuffer<'_>,
     scale: f64,
-    icon_size: usize,
+    appearance: GridAppearance,
     file: &DesktopFile,
     rename: Option<&DesktopFileRename>,
     label_characters: &mut Vec<char>,
 ) {
-    let columns = file.slot % GRID_COLUMNS;
-    let rows = file.slot / GRID_COLUMNS;
-    let cell_x = buffer.width * columns / GRID_COLUMNS;
-    let cell_y = buffer.height * rows / GRID_ROWS;
-    let cell_width = buffer.width * (columns + 1) / GRID_COLUMNS - cell_x;
-    let cell_height = buffer.height * (rows + 1) / GRID_ROWS - cell_y;
+    let columns = file.slot % appearance.grid_columns;
+    let rows = file.slot / appearance.grid_columns;
+    let cell_x = buffer.width * columns / appearance.grid_columns;
+    let cell_y = buffer.height * rows / appearance.grid_rows;
+    let cell_width = buffer.width * (columns + 1) / appearance.grid_columns - cell_x;
+    let cell_height = buffer.height * (rows + 1) / appearance.grid_rows - cell_y;
     let scale = scale.round().max(1.0) as usize;
-    let mut layout = file_cell_layout_with_icon_size(cell_width, cell_height, scale, icon_size);
+    let mut layout =
+        file_cell_layout_with_icon_size(cell_width, cell_height, scale, appearance.icon_size);
     if rename.is_some() {
         let label_height = 2 * 5 * layout.label_scale;
         let editor_height = scale.min(cell_height);
@@ -530,14 +639,16 @@ fn draw_creation(
     buffer: &mut PixelBuffer<'_>,
     scale: f64,
     icon_size: usize,
+    grid_columns: usize,
+    grid_rows: usize,
     creation: &DesktopFileCreation,
 ) {
-    let columns = creation.slot % GRID_COLUMNS;
-    let rows = creation.slot / GRID_COLUMNS;
-    let cell_x = buffer.width * columns / GRID_COLUMNS;
-    let cell_y = buffer.height * rows / GRID_ROWS;
-    let cell_width = buffer.width * (columns + 1) / GRID_COLUMNS - cell_x;
-    let cell_height = buffer.height * (rows + 1) / GRID_ROWS - cell_y;
+    let columns = creation.slot % grid_columns;
+    let rows = creation.slot / grid_columns;
+    let cell_x = buffer.width * columns / grid_columns;
+    let cell_y = buffer.height * rows / grid_rows;
+    let cell_width = buffer.width * (columns + 1) / grid_columns - cell_x;
+    let cell_height = buffer.height * (rows + 1) / grid_rows - cell_y;
     let scale = scale.round().max(1.0) as usize;
     let layout = file_cell_layout_with_icon_size(cell_width, cell_height, scale, icon_size);
     let label_y = cell_y + layout.icon_y_offset + layout.icon_size + layout.label_gap;
@@ -753,6 +864,8 @@ fn draw_drag_thumbnail(
     content_scale: f64,
     file: &DesktopFile,
     cursor: (f64, f64),
+    grid_columns: usize,
+    grid_rows: usize,
 ) {
     let (cursor_x, cursor_y) = cursor;
     if !buffer_scale.is_finite()
@@ -764,7 +877,7 @@ fn draw_drag_thumbnail(
     }
     let buffer_scale = buffer_scale.round().max(1.0) as usize;
     let content_scale = content_scale.round().max(1.0) as usize;
-    let cell_size = (buffer.width / GRID_COLUMNS).min(buffer.height / GRID_ROWS);
+    let cell_size = (buffer.width / grid_columns).min(buffer.height / grid_rows);
     let max_cell_size = cell_size.saturating_mul(3) / 4;
     let size = (DRAG_THUMBNAIL_LOGICAL_SIZE * content_scale)
         .min(max_cell_size)
@@ -860,16 +973,22 @@ fn fill_rect(buffer: &mut PixelBuffer<'_>, rect: PixelRect, color: (u8, u8, u8, 
     }
 }
 
-fn draw_selected_cell(buffer: &mut PixelBuffer<'_>, slot: usize, scale: f64) {
-    if slot >= GRID_CAPACITY {
+fn draw_selected_cell(
+    buffer: &mut PixelBuffer<'_>,
+    slot: usize,
+    scale: f64,
+    grid_columns: usize,
+    grid_rows: usize,
+) {
+    if slot >= grid_columns.saturating_mul(grid_rows) {
         return;
     }
-    let column = slot % GRID_COLUMNS;
-    let row = slot / GRID_COLUMNS;
-    let x = buffer.width * column / GRID_COLUMNS;
-    let y = buffer.height * row / GRID_ROWS;
-    let cell_width = buffer.width * (column + 1) / GRID_COLUMNS - x;
-    let cell_height = buffer.height * (row + 1) / GRID_ROWS - y;
+    let column = slot % grid_columns;
+    let row = slot / grid_columns;
+    let x = buffer.width * column / grid_columns;
+    let y = buffer.height * row / grid_rows;
+    let cell_width = buffer.width * (column + 1) / grid_columns - x;
+    let cell_height = buffer.height * (row + 1) / grid_rows - y;
     let inset = scale.round().max(1.0) as usize;
     fill_rect(
         buffer,
@@ -1377,12 +1496,12 @@ fn draw_cell_highlight(
     scale: f64,
     appearance: GridAppearance,
 ) {
-    let column = slot % GRID_COLUMNS;
-    let row = slot / GRID_COLUMNS;
-    let x0 = buffer.width * column / GRID_COLUMNS;
-    let x1 = buffer.width * (column + 1) / GRID_COLUMNS;
-    let y0 = buffer.height * row / GRID_ROWS;
-    let y1 = buffer.height * (row + 1) / GRID_ROWS;
+    let column = slot % appearance.grid_columns;
+    let row = slot / appearance.grid_columns;
+    let x0 = buffer.width * column / appearance.grid_columns;
+    let x1 = buffer.width * (column + 1) / appearance.grid_columns;
+    let y0 = buffer.height * row / appearance.grid_rows;
+    let y1 = buffer.height * (row + 1) / appearance.grid_rows;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -1408,24 +1527,31 @@ fn draw_cell_highlight(
     );
 }
 
-fn translated_slot(slot: usize, anchor_slot: usize, target_slot: usize) -> Option<usize> {
-    if slot >= GRID_CAPACITY || anchor_slot >= GRID_CAPACITY || target_slot >= GRID_CAPACITY {
+fn translated_slot_with_grid(
+    slot: usize,
+    anchor_slot: usize,
+    target_slot: usize,
+    grid_columns: usize,
+    grid_rows: usize,
+) -> Option<usize> {
+    let capacity = grid_columns.saturating_mul(grid_rows);
+    if slot >= capacity || anchor_slot >= capacity || target_slot >= capacity {
         return None;
     }
 
     let delta_column =
-        target_slot as isize % GRID_COLUMNS as isize - anchor_slot as isize % GRID_COLUMNS as isize;
+        target_slot as isize % grid_columns as isize - anchor_slot as isize % grid_columns as isize;
     let delta_row =
-        target_slot as isize / GRID_COLUMNS as isize - anchor_slot as isize / GRID_COLUMNS as isize;
-    let destination_column = slot as isize % GRID_COLUMNS as isize + delta_column;
-    let destination_row = slot as isize / GRID_COLUMNS as isize + delta_row;
-    if !(0..GRID_COLUMNS as isize).contains(&destination_column)
-        || !(0..GRID_ROWS as isize).contains(&destination_row)
+        target_slot as isize / grid_columns as isize - anchor_slot as isize / grid_columns as isize;
+    let destination_column = slot as isize % grid_columns as isize + delta_column;
+    let destination_row = slot as isize / grid_columns as isize + delta_row;
+    if !(0..grid_columns as isize).contains(&destination_column)
+        || !(0..grid_rows as isize).contains(&destination_row)
     {
         return None;
     }
 
-    Some(destination_row as usize * GRID_COLUMNS + destination_column as usize)
+    Some(destination_row as usize * grid_columns + destination_column as usize)
 }
 
 /// Render and attach the transparent grid when its content, scale, or color changes.
@@ -1460,12 +1586,39 @@ pub fn draw_screen_grid(
         grid.cached_phys_width = 0;
         grid.cached_phys_height = 0;
         grid.cached_color = None;
+        grid.wallpaper_cache_valid = false;
     }
     let scale = dock.scale_factor.max(0.25);
     let buffer_scale = scale.round().max(1.0) as u32;
     let physical_width = (grid.width as f64 * buffer_scale as f64).round().max(1.0) as i32;
     let physical_height = (grid.height as f64 * buffer_scale as f64).round().max(1.0) as i32;
-    let appearance = GridAppearance::from_config(config);
+    let mut appearance = GridAppearance::from_config(config);
+    appearance.icon_size = files.icon_size as usize;
+    appearance.grid_columns = files.grid_columns;
+    appearance.grid_rows = files.grid_rows;
+    let wallpaper_source = files
+        .wallpaper
+        .as_ref()
+        .map(|wallpaper| wallpaper.rgba.clone());
+    let wallpaper_source_matches = match (
+        grid.cached_wallpaper_source.as_ref(),
+        wallpaper_source.as_ref(),
+    ) {
+        (Some(cached), Some(current)) => std::sync::Arc::ptr_eq(cached, current),
+        (None, None) => true,
+        _ => false,
+    };
+    if !grid.wallpaper_cache_valid
+        || grid.cached_wallpaper_size != (physical_width, physical_height)
+        || !wallpaper_source_matches
+    {
+        grid.cached_wallpaper_pixels = files.wallpaper.as_ref().and_then(|wallpaper| {
+            scale_wallpaper(wallpaper, physical_width as usize, physical_height as usize)
+        });
+        grid.cached_wallpaper_source = wallpaper_source;
+        grid.cached_wallpaper_size = (physical_width, physical_height);
+        grid.wallpaper_cache_valid = true;
+    }
     let cache_style = [
         appearance.lines_enabled as u32,
         appearance.line_alpha as u32,
@@ -1479,6 +1632,8 @@ pub fn draw_screen_grid(
         appearance.rectangle_dash_gap as u32,
         color_cache_key(appearance.selection_fill_color),
         appearance.selection_fill_alpha as u32,
+        appearance.grid_columns as u32,
+        appearance.grid_rows as u32,
     ];
 
     if grid.current_buffer.is_some()
@@ -1490,6 +1645,7 @@ pub fn draw_screen_grid(
     {
         return;
     }
+    let wallpaper_pixels = grid.cached_wallpaper_pixels.clone();
     let _ = attach_grid_buffer(
         grid,
         pool,
@@ -1509,6 +1665,7 @@ pub fn draw_screen_grid(
             context_menu: files.context_menu.as_ref(),
             rename: files.rename.as_ref(),
             creation: files.creation.as_ref(),
+            wallpaper: wallpaper_pixels.as_deref(),
         },
     );
 }
@@ -1518,7 +1675,7 @@ struct GridBufferState {
     physical_height: i32,
     buffer_scale: u32,
     appearance: GridAppearance,
-    cache_style: [u32; 12],
+    cache_style: [u32; 14],
     revision: u64,
 }
 
@@ -1563,7 +1720,7 @@ fn attach_grid_buffer(
     if canvas.len() < pixel_len {
         return false;
     }
-    render_grid_pixels_with_appearance(
+    render_grid_pixels_with_appearance_and_wallpaper(
         &mut canvas[..pixel_len],
         width,
         height,
@@ -1594,14 +1751,14 @@ fn attach_grid_buffer(
 mod tests {
     use super::{
         file_cell_layout, file_cell_layout_with_icon_size, fill_rect, grid_content_scale,
-        output_dimensions, render_grid_pixels, render_grid_pixels_with_appearance, GridAppearance,
-        GridInteraction, PixelBuffer, PixelRect, GRID_CAPACITY, GRID_COLUMNS, GRID_HEIGHT,
-        GRID_ROWS, GRID_WIDTH,
+        output_dimensions, render_grid_pixels, render_grid_pixels_with_appearance, scale_wallpaper,
+        GridAppearance, GridInteraction, PixelBuffer, PixelRect, GRID_CAPACITY, GRID_COLUMNS,
+        GRID_HEIGHT, GRID_ROWS, GRID_WIDTH,
     };
     use crate::app::desktop_files::{
         DesktopFile, DesktopFileContextMenu, DesktopFileCreation, DesktopFileCreationKind,
         DesktopFileDrag, DesktopFileIcon, DesktopFileMenuTarget, DesktopFileRename,
-        DesktopFileSelection,
+        DesktopFileSelection, DesktopWallpaper,
     };
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -1627,6 +1784,24 @@ mod tests {
         assert_eq!(grid_content_scale(1920, 1080, 1.0), 4.0);
         assert_eq!(grid_content_scale(3840, 2160, 2.0), 8.0);
         assert_eq!(grid_content_scale(3440, 1080, 1.0), 4.0);
+    }
+
+    #[test]
+    fn wallpaper_is_scaled_to_cover_the_output_and_premultiplied() {
+        let wallpaper = DesktopWallpaper {
+            width: 2,
+            height: 1,
+            rgba: Arc::from([
+                255, 0, 0, 128, // half-transparent red
+                0, 0, 255, 255, // opaque blue
+            ]),
+        };
+
+        let scaled = scale_wallpaper(&wallpaper, 2, 2).unwrap();
+        assert_eq!(scaled.len(), 16);
+        assert_eq!(&scaled[0..4], &[0, 0, 128, 128]);
+        assert_eq!(&scaled[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&scaled[8..16], &scaled[0..8]);
     }
 
     #[test]

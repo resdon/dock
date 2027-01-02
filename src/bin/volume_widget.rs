@@ -131,9 +131,16 @@ fn main() -> Result<()> {
         Some(&output),
     );
     layer.set_size(PANEL_WIDTH, PANEL_HEIGHT);
+    let output_size = widget
+        .output_state
+        .info(&output)
+        .and_then(|info| info.logical_size)
+        .unwrap_or((1920, 1080));
     widget_placement::configure_layer_position(
         &layer,
         settings.panel_margin.unwrap_or(PANEL_MARGIN),
+        output_size,
+        (PANEL_WIDTH, PANEL_HEIGHT),
     );
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(

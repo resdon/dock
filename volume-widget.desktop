@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Mounted Drives
+Name=Volume
 Comment=Show mounted volumes and used/free filesystem space
 Exec=volume-widget
 Icon=drive-harddisk

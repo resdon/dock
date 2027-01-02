@@ -32,6 +32,14 @@ const VOLUMES_ICON_SVG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/svg/systray/network-server.svg"
 ));
+const DEVICES_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/devices/drive-multidisk.svg"
+));
+const NOTIFICATIONS_ICON_SVG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/svg/systray/notification-bell.svg"
+));
 const AUDIO_ICON_SVG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/svg/systray/audio-speaker-left-side.svg"
@@ -63,6 +71,11 @@ fn keyboard_flag_bounds(row_start_x: usize, icon_size: usize) -> (usize, usize) 
     let flag_width = available_width.min(icon_size);
     let flag_left = 4 + (available_width - flag_width) / 2;
     (flag_left, flag_width)
+}
+
+fn fitted_icon_size(block_width: usize, configured_size: usize, icon_gap: usize) -> usize {
+    let maximum_size = block_width.saturating_sub(8 + 3 * icon_gap) / 4;
+    configured_size.min(maximum_size.max(1)).max(1)
 }
 
 /// Draws the dashed block widget and commits the buffer.
@@ -125,21 +138,21 @@ pub fn draw_dashed_block(
     // FIX (v1.5.5): Use pooled DMABUF texture instead of allocating a new one.
     // The pool reuses textures across frames, eliminating per-frame Vulkan allocations.
     if let Some(ref mut renderer) = gpu_context {
-        let mut draw_commands = Vec::with_capacity(6);
+        let mut draw_commands = Vec::with_capacity(8);
 
         // Render SVG icons as textures and add them as DrawCommand::Image
         let w = block_width as usize;
-        let icon_size = config.dashed_block_icon_size as usize;
         let icon_gap = config.dashed_block_icon_gap as usize;
+        let icon_size = fitted_icon_size(w, config.dashed_block_icon_size as usize, icon_gap);
         let row_gap = config.dashed_block_row_gap as usize;
-        let row_width = icon_size * 2 + icon_gap;
+        let row_width = icon_size * 3 + 2 * icon_gap;
         let icons_start_x = (w - row_width) / 2;
         let row_offset = config.dashed_block_row_offset as usize;
         let top_row_y = config.dashed_block_top_row_y as usize;
         let bottom_row_y = top_row_y + icon_size + row_gap;
         let row_start_x = icons_start_x + row_offset;
 
-        let top_row_width = 3 * icon_size + 2 * icon_gap;
+        let top_row_width = 4 * icon_size + 3 * icon_gap;
         let top_row_start_x = w.saturating_sub(top_row_width) / 2;
 
         // Helper to render SVG to RGBA pixels and upload as GPU texture
@@ -169,7 +182,7 @@ pub fn draw_dashed_block(
                 )
             };
 
-        // Top row: Bluetooth | system monitor | mounted volumes. Bottom row: audio | network.
+        // Top: Bluetooth | monitor | volumes | devices. Bottom: audio | network | notifications.
         if let Some(tex) = render_svg_to_texture(
             "dashed-block:bluetooth",
             BLUETOOTH_ICON_SVG,
@@ -235,6 +248,28 @@ pub fn draw_dashed_block(
                 tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
             });
         }
+        if let Some(tex) = render_svg_to_texture(
+            "dashed-block:connected-devices",
+            DEVICES_ICON_SVG,
+            raster_icon_size,
+        ) {
+            draw_commands.push(wgpu_api::DrawCommand::Image {
+                dest_rect: wgpu_api::Rect::new(
+                    (top_row_start_x + 3 * (icon_size + icon_gap)) as f32,
+                    top_row_y as f32,
+                    icon_size as f32,
+                    icon_size as f32,
+                ),
+                texture: tex,
+                source_uv: wgpu_api::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
+            });
+        }
 
         // Bottom row: speaker | network.
         if let Some(tex) =
@@ -265,6 +300,28 @@ pub fn draw_dashed_block(
             draw_commands.push(wgpu_api::DrawCommand::Image {
                 dest_rect: wgpu_api::Rect::new(
                     (row_start_x + icon_size + icon_gap) as f32,
+                    bottom_row_y as f32,
+                    icon_size as f32,
+                    icon_size as f32,
+                ),
+                texture: tex,
+                source_uv: wgpu_api::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                tint: wgpu_api::Color::rgba(1.0, 1.0, 1.0, a),
+            });
+        }
+        if let Some(tex) = render_svg_to_texture(
+            "dashed-block:notifications",
+            NOTIFICATIONS_ICON_SVG,
+            raster_icon_size,
+        ) {
+            draw_commands.push(wgpu_api::DrawCommand::Image {
+                dest_rect: wgpu_api::Rect::new(
+                    (row_start_x + 2 * (icon_size + icon_gap)) as f32,
                     bottom_row_y as f32,
                     icon_size as f32,
                     icon_size as f32,
@@ -397,16 +454,17 @@ pub fn draw_dashed_block(
 
 /// Returns the standalone widget represented by an icon at the given local point.
 pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<StandaloneWidget> {
-    let icon_size = config.dashed_block_icon_size as i32;
-    if icon_size <= 0 {
-        return None;
-    }
     let icon_gap = config.dashed_block_icon_gap as i32;
+    let icon_size = fitted_icon_size(
+        config.dashed_block_width as usize,
+        config.dashed_block_icon_size as usize,
+        icon_gap.max(0) as usize,
+    ) as i32;
     let row_gap = config.dashed_block_row_gap as i32;
-    let row_width = 2 * icon_size + icon_gap;
+    let row_width = 3 * icon_size + 2 * icon_gap;
     let icons_start_x = ((config.dashed_block_width as i32 - row_width).max(0)) / 2;
     let row_start_x = icons_start_x + config.dashed_block_row_offset as i32;
-    let top_row_width = 3 * icon_size + 2 * icon_gap;
+    let top_row_width = 4 * icon_size + 3 * icon_gap;
     let top_row_start_x = ((config.dashed_block_width as i32 - top_row_width).max(0)) / 2;
     let top_y = config.dashed_block_top_row_y as i32;
     let bottom_y = top_y + icon_size + row_gap;
@@ -423,7 +481,7 @@ pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<
     }
 
     for (row, top) in [top_y, bottom_y].into_iter().enumerate() {
-        let columns = if row == 0 { 3 } else { 2 };
+        let columns = if row == 0 { 4 } else { 3 };
         for column in 0..columns {
             let row_start_x = if row == 0 {
                 top_row_start_x
@@ -436,8 +494,10 @@ pub fn standalone_widget_icon_at(x: f64, y: f64, config: &DockConfig) -> Option<
                     (0, 0) => StandaloneWidget::Bluetooth,
                     (0, 1) => StandaloneWidget::Monitor,
                     (0, 2) => StandaloneWidget::MountedVolumes,
+                    (0, 3) => StandaloneWidget::ConnectedDevices,
                     (1, 0) => StandaloneWidget::AudioMixer,
                     (1, 1) => StandaloneWidget::Network,
+                    (1, 2) => StandaloneWidget::Notifications,
                     _ => return None,
                 });
             }
@@ -461,6 +521,8 @@ mod tests {
             super::BLUETOOTH_ICON_SVG,
             super::MONITOR_ICON_SVG,
             super::VOLUMES_ICON_SVG,
+            super::DEVICES_ICON_SVG,
+            super::NOTIFICATIONS_ICON_SVG,
             super::AUDIO_ICON_SVG,
             super::NETWORK_WIRED_ICON_SVG,
             super::NETWORK_WIRELESS_ICON_SVG,
@@ -498,25 +560,36 @@ mod tests {
     #[test]
     fn dashed_block_flag_matches_shortcut_icon_size_and_is_centered_in_its_slot() {
         let config = DockConfig::default();
-        let icon_size = config.dashed_block_icon_size as usize;
-        let row_width = 2 * icon_size + config.dashed_block_icon_gap as usize;
+        let icon_size = super::fitted_icon_size(
+            config.dashed_block_width as usize,
+            config.dashed_block_icon_size as usize,
+            config.dashed_block_icon_gap as usize,
+        );
+        let row_width = 3 * icon_size + 2 * config.dashed_block_icon_gap as usize;
         let icons_start_x = (config.dashed_block_width as usize - row_width) / 2;
         let row_start_x = icons_start_x + config.dashed_block_row_offset as usize;
 
-        assert_eq!(keyboard_flag_bounds(row_start_x, icon_size), (8, icon_size));
+        let (flag_left, flag_width) = keyboard_flag_bounds(row_start_x, icon_size);
+        assert_eq!(flag_width, icon_size.min(row_start_x.saturating_sub(8)));
+        assert!(flag_left + flag_width <= row_start_x);
         assert_eq!(keyboard_flag_bounds(12, icon_size), (4, 4));
     }
 
     #[test]
     fn dashed_block_widget_icons_hit_test_to_their_binaries() {
         let config = DockConfig::default();
-        let icon_size = config.dashed_block_icon_size as f64;
+        let icon_size = super::fitted_icon_size(
+            config.dashed_block_width as usize,
+            config.dashed_block_icon_size as usize,
+            config.dashed_block_icon_gap as usize,
+        ) as f64;
         let gap = config.dashed_block_icon_gap as f64;
         let row_start_x =
-            ((config.dashed_block_width as i32 - (2 * icon_size as i32 + gap as i32)).max(0) / 2
+            ((config.dashed_block_width as i32 - (3 * icon_size as i32 + 2 * gap as i32)).max(0)
+                / 2
                 + config.dashed_block_row_offset as i32) as f64;
         let top_row_start_x =
-            ((config.dashed_block_width as i32 - (3 * icon_size as i32 + 2 * gap as i32)).max(0)
+            ((config.dashed_block_width as i32 - (4 * icon_size as i32 + 3 * gap as i32)).max(0)
                 / 2) as f64;
         let top_y = config.dashed_block_top_row_y as f64;
         let bottom_y = top_y + icon_size + config.dashed_block_row_gap as f64;
@@ -548,6 +621,14 @@ mod tests {
         );
         assert_eq!(
             standalone_widget_icon_at(
+                top_row_start_x + 3.0 * (icon_size + gap) + icon_size / 2.0,
+                top_y + icon_size / 2.0,
+                &config,
+            ),
+            Some(StandaloneWidget::ConnectedDevices)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
                 4.0 + (row_start_x - 8.0) / 2.0,
                 bottom_y + icon_size / 2.0,
                 &config
@@ -569,6 +650,14 @@ mod tests {
                 &config,
             ),
             Some(StandaloneWidget::Network)
+        );
+        assert_eq!(
+            standalone_widget_icon_at(
+                row_start_x + 2.0 * (icon_size + gap) + icon_size / 2.0,
+                bottom_y + icon_size / 2.0,
+                &config,
+            ),
+            Some(StandaloneWidget::Notifications)
         );
         assert_eq!(standalone_widget_icon_at(0.0, 0.0, &config), None);
     }

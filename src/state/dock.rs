@@ -101,9 +101,40 @@ pub(crate) fn date_time_block_layer_margins(
             );
             (margin, right, 0, 0)
         }
-        crate::config::DockAnchor::Left => (margin, 0, 0, margin),
-        crate::config::DockAnchor::Right => (margin, margin, 0, 0),
+        crate::config::DockAnchor::Left | crate::config::DockAnchor::Right => (0, 0, 0, 0),
     }
+}
+
+fn date_time_block_screen_rect(
+    output_size: (i32, i32),
+    surface_size: (i32, i32),
+    margins: (i32, i32, i32, i32),
+    anchor: &crate::config::DockAnchor,
+) -> (i32, i32, i32, i32) {
+    let (top, right, bottom, left) = margins;
+    let x = if *anchor == crate::config::DockAnchor::Left {
+        left
+    } else {
+        output_size.0 - right - surface_size.0
+    };
+    let y = if *anchor == crate::config::DockAnchor::Top {
+        top
+    } else {
+        output_size.1 - bottom - surface_size.1
+    };
+    (x, y, surface_size.0, surface_size.1)
+}
+
+fn date_time_block_edge_gaps(
+    output_size: (i32, i32),
+    rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    (
+        rect.0,
+        output_size.0 - rect.0 - rect.2,
+        rect.1,
+        output_size.1 - rect.1 - rect.3,
+    )
 }
 
 pub(crate) fn vertical_sidecar_bottom_margin(
@@ -656,7 +687,7 @@ impl AppState {
     /// Reposition the date/time block when the dock's geometry changes.
     ///
     /// Horizontal docks keep the block beside the app row; vertical docks pin
-    /// it to the output's top-left or top-right corner.
+    /// it to the output's bottom-left or bottom-right corner.
     pub fn sync_date_time_block_position(&mut self) {
         let config = &self.config;
         let gap = config.date_time_block_gap_from_dock as i32;
@@ -686,6 +717,20 @@ impl AppState {
             dt.surface
                 .set_margin(margins.0, margins.1, margins.2, margins.3);
             dt.surface.wl_surface().commit();
+            let rect = date_time_block_screen_rect(
+                output_size,
+                (dt.width as i32, dt.height as i32),
+                margins,
+                &config.anchor,
+            );
+            tracing::debug!(
+                target: "dock::layout",
+                anchor = ?config.anchor,
+                output_size = ?output_size,
+                surface_rect = ?rect,
+                edge_gaps = ?date_time_block_edge_gaps(output_size, rect),
+                "date/time surface output-relative placement"
+            );
         }
     }
 
@@ -726,9 +771,9 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::{
-        date_time_block_bottom_margin, date_time_block_horizontal_margins,
-        date_time_block_layer_margins, date_time_block_right_margin,
-        vertical_sidecar_bottom_margin,
+        date_time_block_bottom_margin, date_time_block_edge_gaps,
+        date_time_block_horizontal_margins, date_time_block_layer_margins,
+        date_time_block_right_margin, date_time_block_screen_rect, vertical_sidecar_bottom_margin,
     };
     use crate::config::DockAnchor;
 
@@ -806,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn date_time_block_uses_top_corners_for_vertical_docks() {
+    fn vertical_date_time_block_is_aligned_to_the_screen_corner() {
         let output_size = (1920, 1080);
         let dock_size = (60, 296);
         let gap = 8;
@@ -823,7 +868,7 @@ mod tests {
                 margin,
                 &DockAnchor::Left,
             ),
-            (margin, 0, 0, margin)
+            (0, 0, 0, 0)
         );
         assert_eq!(
             date_time_block_layer_margins(
@@ -835,7 +880,33 @@ mod tests {
                 margin,
                 &DockAnchor::Right,
             ),
-            (margin, margin, 0, 0)
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn vertical_date_time_surface_edges_report_zero_corner_gap() {
+        let output_size = (1920, 1080);
+        let surface_size = (384, 108);
+
+        let left_rect =
+            date_time_block_screen_rect(output_size, surface_size, (0, 0, 0, 0), &DockAnchor::Left);
+        assert_eq!(left_rect, (0, 972, 384, 108));
+        assert_eq!(
+            date_time_block_edge_gaps(output_size, left_rect),
+            (0, 1536, 972, 0)
+        );
+
+        let right_rect = date_time_block_screen_rect(
+            output_size,
+            surface_size,
+            (0, 0, 0, 0),
+            &DockAnchor::Right,
+        );
+        assert_eq!(right_rect, (1536, 972, 384, 108));
+        assert_eq!(
+            date_time_block_edge_gaps(output_size, right_rect),
+            (1536, 0, 972, 0)
         );
     }
 

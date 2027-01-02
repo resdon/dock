@@ -8,14 +8,15 @@ Dock uses a **hybrid threading model**: a single main thread for Wayland and ren
 flowchart LR
     A[Main Thread] --> B[Wayland Event Loop]
     A --> C[wgpu Rendering]
-    E[PipeWire Thread] --> F[Stream Capture]
-    G[D-Bus Thread] --> H[Async Runtime]
+    E[PipeWire stream workers] --> F[One stream per worker]
+    H[Application Tokio runtime] --> G[Portal monitor and D-Bus tasks]
     I[System Monitor] --> J[Process Scanner]
     K[Background-App Monitor] --> L[Process and Icon Scan]
     M[Desktop Grid Worker] --> N[Desktop Scan, Icon Decode, Index Cache]
     P[Mounted-Volume Monitor] --> Q[mountinfo and statvfs]
-    A -.->|channels| E
-    A -.->|channels| G
+    A -.->|shared service state| G
+    E -.->|terminal-state Notify| G
+    E -.->|copied Arc frame state + eventfd| A
     A -.->|channels| I
     K -.->|changed snapshots| A
     N -.->|snapshots / saved positions| A
@@ -46,34 +47,53 @@ all subsequent GPU and Wayland operations remain on the main thread.
 - `wgpu::Device` — used on main thread after standalone-widget initialization
 - `PhysicsWorld` — stepped on main thread at fixed 120 Hz
 
-## PipeWire Thread
+## PipeWire stream workers and portal monitor
 
 **Responsibilities:**
-- PipeWire main loop and stream management
-- Frame buffer acquisition and format negotiation
-- XDG Desktop Portal communication for screen capture
+- Each capture worker owns one PipeWire main loop, context, core connection, and
+  stream for one portal-returned node.
+- The worker handles SPA format/state callbacks, drains buffers, copies valid
+  packed pixels, and publishes shared frame/snapshot state.
+- Portal D-Bus requests, window discovery, session bookkeeping, and stream
+  monitor/retry decisions run as Tokio tasks in the application runtime, not in
+  the PipeWire process callback.
 
 **Constraints:**
-- PipeWire has its own event loop that must run on a dedicated thread.
-- Frame data is shared with the main thread via channels or shared buffers.
-- Buffer release must happen promptly to avoid memory pressure.
+- PipeWire's event loop is driven on the worker thread and must not be moved to
+  the Wayland/render thread.
+- The process callback copies from borrowed buffer storage before publishing
+  pixels; no PipeWire buffer or raw SPA data pointer may escape that callback.
+- Return buffers promptly. Do not do portal D-Bus calls or GPU/Wayland work in
+  the callback.
+- Stream shutdown is signaled to the worker; the monitor waits until the worker
+  has exited before removing its state and closing an otherwise-unused portal
+  session.
 
 **Synchronization:**
-- Frame data is sent to the main thread through existing bounded channel or shared-buffer interfaces.
-- Use `parking_lot::Mutex` for shared state that PipeWire and main thread both access.
+- Per-stream CPU frame/snapshot state is shared through `Arc`-owned state and
+  short-lived `parking_lot::Mutex` guards; generation and lifecycle flags use
+  atomics. UI/frame hot paths use nonblocking or bounded lock acquisition so
+  capture contention does not freeze Wayland dispatch.
+- A nonblocking `eventfd` signals a newly published selected-preview frame to
+  the Wayland event loop. If eventfd creation fails, the popup path uses a short
+  polling timeout. This is a wakeup, not a transfer of frame ownership.
+- Tokio's `Notify` wakes the monitor when a window appears or a stream becomes
+  terminal; periodic monitor delays remain as a retry fallback.
 
-## D-Bus Thread (Tokio Runtime)
+## D-Bus Services and Tokio Runtime
 
 **Responsibilities:**
 - System tray (StatusNotifierWatcher) communication
 - Publish active/attention tray items only; do not infer tray icons from application IDs.
 - Unity launcher badge updates
 - Bluetooth device monitoring
-- PipeWire portal session management
+- PipeWire portal session management and stream monitoring (async tasks in the application runtime)
 
 **Constraints:**
-- Runs on a separate `tokio::runtime::Runtime` to avoid blocking the main thread.
-- All D-Bus calls are async and must not be `.await`ed on the main thread.
+- D-Bus calls are async; portal requests and capture monitoring run as tasks in
+  the application's Tokio runtime, not on the Wayland event-loop thread.
+- Do not move portal request waits or synchronous PipeWire worker joins onto the
+  Wayland/render thread.
 - Results are sent back to the main thread via channels.
 
 **Key types:**
@@ -140,7 +160,9 @@ while let Ok(event) = std_rx.try_recv() {
 }
 ```
 
-Use for: D-Bus results, PipeWire frame notifications, system monitor updates.
+Use for: D-Bus results and system-monitor snapshots. PipeWire frame payloads
+currently use shared per-stream state plus an `eventfd` wakeup, not this example
+channel path; the monitor uses Tokio `Notify` for probes.
 
 ### Pattern 2: Shared State with Mutex
 
@@ -148,7 +170,9 @@ Use for: D-Bus results, PipeWire frame notifications, system monitor updates.
 let shared = Arc::new(parking_lot::Mutex::new(SharedState::default()));
 ```
 
-Use for: State that both threads need to read/write, like capture session status.
+Use for: State read/written across capture workers, the portal monitor, and the
+Wayland thread, such as capture metadata and copied frame references. Never put
+borrowed PipeWire buffer pointers into shared state.
 
 **Never use `std::sync::Mutex`** for shared state between PipeWire and main thread — use `parking_lot::Mutex` with timeout to prevent deadlocks.
 

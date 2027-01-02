@@ -100,7 +100,9 @@ Each output has a small, rounded shared-memory subsurface at the screen edge
 nearest its dock: top/bottom handles are horizontally centered on the main dock,
 and left/right handles sit on the corresponding side. The grip and settings
 icon are placed against that same screen edge. The handle stays visible while
-the dock is manually hidden. A left click toggles the explicit visibility
+the dock is hidden. Auto-hide applies the same fade opacity to the main icon row
+and its side surfaces, ending fully transparent while leaving only the edge
+trigger region active. A left click toggles the explicit visibility
 override without changing the configured auto-hide policy; hiding also clears
 input from the main dock and the separate shortcut/background-app surfaces so
 invisible controls cannot intercept input. The handle is attached to the main
@@ -112,9 +114,9 @@ Settings gear is rendered and hit-tested at 8 logical pixels.
 The system-settings SVG occupies a separate hit target beside the visibility
 grip and opens the standalone `settings-widget` adjacent to the handle. The
 panel edits Dock position, auto-hide, date/time and
-status-icon visibility, and dock icon size. Apply writes the complete
-`DockConfig` through the normal config path, then sends a reconfigure datagram
-to the originating Dock process over a per-process Unix socket in
+status-icon visibility, dock icon size, and the desktop-grid enabled state.
+Apply writes the Dock config and, when changed, the separate desktop config, then
+sends a reconfigure datagram to the originating Dock process over a per-process Unix socket in
 `XDG_RUNTIME_DIR`. Dock restarts itself with its original command-line
 arguments so startup-only settings take effect; a directly launched Settings
 panel can save configuration but cannot restart Dock.

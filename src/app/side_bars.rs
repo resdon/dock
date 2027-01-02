@@ -103,13 +103,13 @@ fn tray_bar_position(
     dock_width: i32,
     item_count: usize,
     date_time_block_enabled: bool,
-    date_time_block_gap: u32,
+    system_tray_gap: u32,
 ) -> (i32, i32) {
     let (_, height) = tray_logical_size(item_count);
     let app_row_height = crate::state::dock::DOCK_HEIGHT as i32;
     let bottom = tray_bottom_in_dock(app_row_height);
     let gap = if date_time_block_enabled {
-        date_time_block_gap as i32
+        system_tray_gap as i32
     } else {
         SIDE_BOX_GAP
     };
@@ -285,7 +285,7 @@ pub fn draw_left_tray_bar(
         dock.width as i32,
         items.len(),
         config.date_time_block_enabled,
-        config.date_time_block_gap_from_dock,
+        config.system_tray_gap_from_dock,
     );
     let scale = dock.scale_factor.max(0.25);
     let phys_width = (buffer_width as f64 * scale).round().max(1.0) as i32;

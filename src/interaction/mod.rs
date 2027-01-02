@@ -9,7 +9,7 @@ pub mod timers;
 
 pub use timers::{reset_all, update_timers};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::AppState;
 
@@ -43,6 +43,7 @@ pub fn update(state: &mut AppState, _scale_factor: f32, _layout: (i32, i32, i32,
     // ----------
 
     let mut layer_changed = false;
+    layer_changed |= crate::app::user_menu::update_auto_hide(state, Instant::now());
     let cursor_moved = state.menu_state.cursor_moved;
 
     // State tracking flags
@@ -354,4 +355,12 @@ pub fn update(state: &mut AppState, _scale_factor: f32, _layout: (i32, i32, i32,
     }
 
     layer_changed
+}
+
+/// Returns the next account-menu auto-hide deadline for the main event loop.
+///
+/// The loop uses this duration to wake at the leave timeout without keeping a
+/// render animation active while the pointer is outside the popup.
+pub fn user_menu_auto_hide_remaining(state: &AppState) -> Option<Duration> {
+    crate::app::user_menu::auto_hide_remaining(state, Instant::now())
 }

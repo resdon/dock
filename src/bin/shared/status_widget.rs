@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use library::app::audio::spawn_audio_monitor_with_notify_fd;
@@ -16,17 +16,22 @@ use library::app::network::{spawn_network_monitor, NetworkSnapshot};
 use library::geometry::Point;
 use library::gui::{
     build_draw_commands, Button, GuiTheme, GuiVisualState, GuiWindow, Image, Label, ProgressBar,
-    WindowBorderStyle, WindowDimensions, WindowElement, WindowSection,
+    TextField, WindowBorderStyle, WindowDimensions, WindowElement, WindowSection,
 };
 use library::models::{
     AudioAction, AudioSliderTarget, AudioSnapshot, BluetoothAction, BluetoothSnapshot,
     MAX_OUTPUT_VOLUME, MAX_STREAM_VOLUME,
 };
-use library::widget_config::{load_widget_settings, WidgetSettings};
+use library::services::connected_devices::{ConnectedDevice, ConnectedDeviceKind};
+use library::services::notifications::NotificationSnapshot;
+use library::widget_config::{load_widget_settings, save_widget_settings, WidgetSettings};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryHandler, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -36,6 +41,7 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::backend::ObjectId;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_keyboard::WlKeyboard;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Proxy, QueueHandle};
@@ -61,6 +67,10 @@ const AUDIO_PANEL_WIDTH: u32 = 380;
 const AUDIO_PANEL_HEIGHT: u32 = 384;
 const BLUETOOTH_PANEL_WIDTH: u32 = 380;
 const BLUETOOTH_PANEL_HEIGHT: u32 = 360;
+const DEVICES_PANEL_WIDTH: u32 = 380;
+const DEVICES_PANEL_HEIGHT: u32 = 360;
+const NOTIFICATIONS_PANEL_WIDTH: u32 = 460;
+const NOTIFICATIONS_PANEL_HEIGHT: u32 = 480;
 const PANEL_MARGIN: i32 = 12;
 const MAX_IN_FLIGHT_BUFFERS: usize = 3;
 const PANEL_CORNER_RADIUS: f64 = 12.0;
@@ -90,8 +100,22 @@ const MEDIA_POLL_TIMEOUT_MS: i32 = 1000;
 const BUTTON_LEFT: u32 = 0x110;
 const MAX_VISIBLE_AUDIO_STREAMS: usize = 3;
 const MAX_VISIBLE_BLUETOOTH_DEVICES: usize = 5;
+const MAX_VISIBLE_CONNECTED_DEVICES: usize = 5;
+const MAX_VISIBLE_NOTIFICATIONS: usize = 5;
 const WIDGET_FONT_FAMILY: &str = "Noto Serif";
 const WIDGET_FONT_FILE: &str = "font.ttf";
+const CONNECTED_DEVICE_ICON_ASSETS: [(&str, &str); 7] = [
+    ("devices-widget:camera-web.svg", "camera-web.svg"),
+    ("devices-widget:input-keyboard.svg", "input-keyboard.svg"),
+    ("devices-widget:input-mouse.svg", "input-mouse.svg"),
+    ("devices-widget:input-gaming.svg", "input-gaming.svg"),
+    ("devices-widget:printer.svg", "printer.svg"),
+    (
+        "devices-widget:media-flash-memory-stick.svg",
+        "media-flash-memory-stick.svg",
+    ),
+    ("devices-widget:drive-multidisk.svg", "drive-multidisk.svg"),
+];
 
 fn widget_font_data() -> Option<Vec<u8>> {
     let font_path = library::find_dock_data_file(format!("fonts/{WIDGET_FONT_FILE}"))?;
@@ -206,6 +230,26 @@ fn audio_widget_icon_path(filename: &str) -> Option<PathBuf> {
     }
 
     library::find_dock_data_file(format!("svg/systray/audio-widget/{filename}"))
+}
+
+fn connected_device_icon_asset_path(filename: &str) -> Option<PathBuf> {
+    if !CONNECTED_DEVICE_ICON_ASSETS
+        .iter()
+        .any(|(_, asset_filename)| *asset_filename == filename)
+    {
+        return None;
+    }
+    library::find_dock_data_file(format!("svg/devices/{filename}"))
+}
+
+fn connected_device_icon_texture_key(kind: ConnectedDeviceKind) -> &'static str {
+    let filename = kind.icon_filename();
+    CONNECTED_DEVICE_ICON_ASSETS
+        .iter()
+        .find_map(|(texture_key, asset_filename)| {
+            (*asset_filename == filename).then_some(*texture_key)
+        })
+        .unwrap_or("devices-widget:drive-multidisk.svg")
 }
 
 fn rasterize_keyboard_flag(svg_data: &[u8]) -> Option<Vec<u8>> {
@@ -427,7 +471,275 @@ pub(super) enum StatusWidgetKind {
     Keyboard,
     AudioMixer,
     Bluetooth,
+    ConnectedDevices,
+    Notifications,
     Settings,
+    DesktopSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotificationWidgetAction {
+    Dismiss(u32),
+    ClearHistory,
+    SetReplaceExisting(bool),
+    PreviousPage,
+    NextPage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NotificationWidgetUpdate {
+    snapshot: Option<NotificationSnapshot>,
+    error: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Dock,
+    Layout,
+    AppTray,
+    Systray,
+    Time,
+    Date,
+    User,
+    Desktop,
+    Effects,
+    Network,
+    Keyboard,
+    Audio,
+    Bluetooth,
+    Devices,
+    Notifications,
+    Monitor,
+    Volume,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 17] = [
+        Self::Dock,
+        Self::Layout,
+        Self::AppTray,
+        Self::Systray,
+        Self::Time,
+        Self::Date,
+        Self::User,
+        Self::Desktop,
+        Self::Effects,
+        Self::Network,
+        Self::Keyboard,
+        Self::Audio,
+        Self::Bluetooth,
+        Self::Devices,
+        Self::Notifications,
+        Self::Monitor,
+        Self::Volume,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dock => "Dock",
+            Self::Layout => "Layout",
+            Self::AppTray => "App tray",
+            Self::Systray => "Systray",
+            Self::Time => "Time",
+            Self::Date => "Date",
+            Self::User => "User",
+            Self::Desktop => "Desktop",
+            Self::Effects => "Effects",
+            Self::Network => "Network",
+            Self::Keyboard => "Keyboard",
+            Self::Audio => "Audio",
+            Self::Bluetooth => "Bluetooth",
+            Self::Devices => "Devices",
+            Self::Notifications => "Notifications",
+            Self::Monitor => "Monitor",
+            Self::Volume => "Volumes",
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Dock => "dock",
+            Self::Layout => "layout",
+            Self::AppTray => "app-tray",
+            Self::Systray => "systray",
+            Self::Time => "time",
+            Self::Date => "date",
+            Self::User => "user",
+            Self::Desktop => "desktop",
+            Self::Effects => "effects",
+            Self::Network => "network",
+            Self::Keyboard => "keyboard",
+            Self::Audio => "audio",
+            Self::Bluetooth => "bluetooth",
+            Self::Devices => "devices",
+            Self::Notifications => "notifications",
+            Self::Monitor => "monitor",
+            Self::Volume => "volumes",
+        }
+    }
+
+    fn widget_name(self) -> Option<&'static str> {
+        match self {
+            Self::Network => Some("network-widget"),
+            Self::Keyboard => Some("keyboard-widget"),
+            Self::Audio => Some("audio-widget"),
+            Self::Bluetooth => Some("bluetooth-widget"),
+            Self::Devices => Some("devices-widget"),
+            Self::Notifications => Some("notification-widget"),
+            Self::Monitor => Some("monitor-widget"),
+            Self::Volume => Some("volume-widget"),
+            Self::Dock
+            | Self::Layout
+            | Self::AppTray
+            | Self::Systray
+            | Self::Time
+            | Self::Date
+            | Self::User
+            | Self::Desktop
+            | Self::Effects => None,
+        }
+    }
+
+    fn supports_corner_radius(self) -> bool {
+        matches!(
+            self,
+            Self::Network
+                | Self::Keyboard
+                | Self::Audio
+                | Self::Bluetooth
+                | Self::Devices
+                | Self::Notifications
+        )
+    }
+
+    fn supports_font_scale(self) -> bool {
+        matches!(
+            self,
+            Self::Network
+                | Self::Keyboard
+                | Self::Audio
+                | Self::Bluetooth
+                | Self::Devices
+                | Self::Notifications
+                | Self::Monitor
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum SettingsAction {
+    SelectTab(SettingsTab),
+    SetAnchor(library::config::DockAnchor),
+    ToggleAutoHide,
+    ToggleAccountRow,
+    ToggleDesktop,
+    ToggleDateTime,
+    ToggleStatusIcons,
+    ToggleAppTrayBorder,
+    ToggleDesktopGridLines,
+    ToggleClickAnimation,
+    ToggleBounceAnimation,
+    OpenDesktopSettings,
+    DecreaseIconSize,
+    IncreaseIconSize,
+    DecreaseDockMargin,
+    IncreaseDockMargin,
+    DecreaseDockSpacing,
+    IncreaseDockSpacing,
+    DecreaseStatusStripGap,
+    IncreaseStatusStripGap,
+    DecreaseDateTimeGap,
+    IncreaseDateTimeGap,
+    DecreaseRunningAppsGap,
+    IncreaseRunningAppsGap,
+    DecreaseSystemTrayGap,
+    IncreaseSystemTrayGap,
+    DecreaseAccountFontSize,
+    IncreaseAccountFontSize,
+    DecreaseAccountOffsetX,
+    IncreaseAccountOffsetX,
+    DecreaseAccountOffsetY,
+    IncreaseAccountOffsetY,
+    AdjustPosition(SettingsNumericField, bool),
+    DecreaseTimeFontSize,
+    IncreaseTimeFontSize,
+    DecreaseDateFontSize,
+    IncreaseDateFontSize,
+    DecreaseAppTrayBorderThickness,
+    IncreaseAppTrayBorderThickness,
+    DecreaseWidgetMargin,
+    IncreaseWidgetMargin,
+    DecreaseWidgetCornerRadius,
+    IncreaseWidgetCornerRadius,
+    DecreaseWidgetFontScale,
+    IncreaseWidgetFontScale,
+    DecreaseNetworkWidth,
+    IncreaseNetworkWidth,
+    DecreaseNetworkHeight,
+    IncreaseNetworkHeight,
+    DecreaseNetworkRefresh,
+    IncreaseNetworkRefresh,
+    DecreaseWidgetVisibleItems,
+    IncreaseWidgetVisibleItems,
+    DecreaseMonitorRefresh,
+    IncreaseMonitorRefresh,
+    ToggleVolumeCloseButton,
+    ToggleVolumeRefreshButton,
+    DecreaseVolumeRefreshInterval,
+    IncreaseVolumeRefreshInterval,
+    Apply,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsNumericField {
+    DockMargin,
+    DockSpacing,
+    StatusStripGap,
+    DateTimeGap,
+    RunningAppsGap,
+    SystemTrayGap,
+    AccountOffsetX,
+    AccountOffsetY,
+    TimeOffsetX,
+    TimeOffsetY,
+    DateOffsetX,
+    DateOffsetY,
+}
+
+impl SettingsNumericField {
+    fn id(self) -> &'static str {
+        match self {
+            Self::DockMargin => "settings-position-dock-margin",
+            Self::DockSpacing => "settings-position-dock-spacing",
+            Self::StatusStripGap => "settings-position-status-strip-gap",
+            Self::DateTimeGap => "settings-position-date-time-gap",
+            Self::RunningAppsGap => "settings-position-running-apps-gap",
+            Self::SystemTrayGap => "settings-position-system-tray-gap",
+            Self::AccountOffsetX => "settings-position-account-offset-x",
+            Self::AccountOffsetY => "settings-position-account-offset-y",
+            Self::TimeOffsetX => "settings-position-time-offset-x",
+            Self::TimeOffsetY => "settings-position-time-offset-y",
+            Self::DateOffsetX => "settings-position-date-offset-x",
+            Self::DateOffsetY => "settings-position-date-offset-y",
+        }
+    }
+
+    fn bounds(self) -> (i32, i32) {
+        match self {
+            Self::AccountOffsetX | Self::AccountOffsetY => (-32, 32),
+            Self::TimeOffsetX | Self::TimeOffsetY | Self::DateOffsetX | Self::DateOffsetY => {
+                (-128, 128)
+            }
+            Self::DockSpacing => (0, 64),
+            Self::DockMargin => (0, 256),
+            Self::StatusStripGap
+            | Self::DateTimeGap
+            | Self::RunningAppsGap
+            | Self::SystemTrayGap => (0, 128),
+        }
+    }
 }
 
 impl StatusWidgetKind {
@@ -437,7 +749,10 @@ impl StatusWidgetKind {
             Self::Keyboard => "keyboard-widget",
             Self::AudioMixer => "audio-widget",
             Self::Bluetooth => "bluetooth-widget",
+            Self::ConnectedDevices => "devices-widget",
+            Self::Notifications => "notification-widget",
             Self::Settings => "settings-widget",
+            Self::DesktopSettings => "desktop-settings-widget",
         }
     }
 
@@ -447,7 +762,10 @@ impl StatusWidgetKind {
             Self::Keyboard => (KEYBOARD_PANEL_WIDTH, KEYBOARD_PANEL_HEIGHT),
             Self::AudioMixer => (AUDIO_PANEL_WIDTH, AUDIO_PANEL_HEIGHT),
             Self::Bluetooth => (BLUETOOTH_PANEL_WIDTH, BLUETOOTH_PANEL_HEIGHT),
-            Self::Settings => (420, 420),
+            Self::ConnectedDevices => (DEVICES_PANEL_WIDTH, DEVICES_PANEL_HEIGHT),
+            Self::Notifications => (NOTIFICATIONS_PANEL_WIDTH, NOTIFICATIONS_PANEL_HEIGHT),
+            Self::Settings => (560, 520),
+            Self::DesktopSettings => (420, 440),
         };
         let configured_size = matches!(self, Self::Network);
         let width = if configured_size {
@@ -469,14 +787,19 @@ impl StatusWidgetKind {
             Self::Keyboard => "keyboard-widget",
             Self::AudioMixer => "audio-widget",
             Self::Bluetooth => "bluetooth-widget",
+            Self::ConnectedDevices => "devices-widget",
+            Self::Notifications => "notification-widget",
             Self::Settings => "settings-widget",
+            Self::DesktopSettings => "desktop-settings-widget",
         }
     }
 
     fn poll_timeout_ms(&self) -> i32 {
         match self {
             Self::AudioMixer | Self::Bluetooth => MEDIA_POLL_TIMEOUT_MS,
-            Self::Network | Self::Keyboard | Self::Settings => -1,
+            Self::ConnectedDevices => MEDIA_POLL_TIMEOUT_MS,
+            Self::Notifications => MEDIA_POLL_TIMEOUT_MS,
+            Self::Network | Self::Keyboard | Self::Settings | Self::DesktopSettings => -1,
         }
     }
 }
@@ -487,6 +810,19 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
     let event_fd = Arc::new(create_eventfd()?);
     let (audio_tx, audio_rx) = mpsc::channel();
     let (audio_action_tx, audio_action_rx) = mpsc::channel();
+    let (desktop_wallpaper_tx, desktop_wallpaper_rx) = mpsc::channel();
+    let (connected_devices_tx, connected_devices_rx) = mpsc::sync_channel(1);
+    let (notification_updates_tx, notification_updates_rx) = mpsc::sync_channel(1);
+    let (notification_action_tx, notification_action_rx) = mpsc::channel();
+    let _notification_monitor = if matches!(kind, StatusWidgetKind::Notifications) {
+        Some(spawn_notification_widget_monitor(
+            notification_updates_tx,
+            notification_action_rx,
+            Arc::clone(&event_fd),
+        )?)
+    } else {
+        None
+    };
     if matches!(kind, StatusWidgetKind::AudioMixer) {
         spawn_audio_monitor_with_notify_fd(audio_tx, audio_action_rx, Arc::clone(&event_fd));
     }
@@ -509,9 +845,12 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
             .context("starting the network monitor")?,
         ),
         StatusWidgetKind::Keyboard => None,
-        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth | StatusWidgetKind::Settings => {
-            None
-        }
+        StatusWidgetKind::AudioMixer
+        | StatusWidgetKind::Bluetooth
+        | StatusWidgetKind::ConnectedDevices
+        | StatusWidgetKind::Settings
+        | StatusWidgetKind::DesktopSettings
+        | StatusWidgetKind::Notifications => None,
     };
     let _keyboard_monitor = match kind {
         StatusWidgetKind::Network => None,
@@ -528,13 +867,27 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
                 .unwrap_or_else(|| vec!["-n".to_owned()]),
             std::env::var("DOCK_KEYBOARD_PARENT_UPDATES").as_deref() == Ok("1"),
         )?),
-        StatusWidgetKind::AudioMixer | StatusWidgetKind::Bluetooth | StatusWidgetKind::Settings => {
-            None
-        }
+        StatusWidgetKind::AudioMixer
+        | StatusWidgetKind::Bluetooth
+        | StatusWidgetKind::ConnectedDevices
+        | StatusWidgetKind::Settings
+        | StatusWidgetKind::DesktopSettings
+        | StatusWidgetKind::Notifications => None,
     };
     if matches!(kind, StatusWidgetKind::Bluetooth) {
         spawn_bluetooth_monitor(bluetooth_tx, bluetooth_action_rx);
     }
+    let _connected_devices_monitor = if matches!(kind, StatusWidgetKind::ConnectedDevices) {
+        Some(
+            library::services::connected_devices::spawn_connected_device_monitor(
+                connected_devices_tx,
+                Duration::from_secs(2),
+            )
+            .context("starting the connected-device monitor")?,
+        )
+    } else {
+        None
+    };
 
     let renderer = renderer_init.finish()?;
     library::services::resource_monitor::start_resource_monitor();
@@ -548,6 +901,11 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
         update_event_fd: Arc::clone(&event_fd),
         audio_action_tx,
         bluetooth_action_tx,
+        desktop_wallpaper_tx,
+        desktop_wallpaper_rx,
+        connected_devices_rx,
+        notification_updates_rx,
+        notification_action_tx,
     })?;
     event_queue.roundtrip(&mut widget)?;
     let requested_output_name = widget_placement::requested_output_name();
@@ -579,15 +937,25 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
         Some(&output),
     );
     let dimensions = kind.dimensions(&settings);
+    let output_size = widget
+        .output_state
+        .info(&output)
+        .and_then(|info| info.logical_size)
+        .unwrap_or((1920, 1080));
     layer.set_size(dimensions.width as u32, dimensions.height as u32);
-    widget_placement::configure_layer_position(
+    widget.window_position = widget_placement::configure_layer_position(
         &layer,
         settings.panel_margin.unwrap_or(PANEL_MARGIN),
+        output_size,
+        (dimensions.width as u32, dimensions.height as u32),
     );
+    widget.output_size = output_size;
     layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(
-        smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
-    );
+    layer.set_keyboard_interactivity(if matches!(kind, StatusWidgetKind::Settings) {
+        smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::OnDemand
+    } else {
+        smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None
+    });
     layer.wl_surface().commit();
     widget.layer_surface = Some(layer);
 
@@ -598,7 +966,10 @@ pub(super) fn run(kind: StatusWidgetKind) -> Result<()> {
             StatusWidgetKind::Keyboard => drain_keyboard_updates(&keyboard_rx, &mut widget),
             StatusWidgetKind::AudioMixer => drain_audio_updates(&audio_rx, &mut widget),
             StatusWidgetKind::Bluetooth => drain_bluetooth_updates(&bluetooth_rx, &mut widget),
+            StatusWidgetKind::ConnectedDevices => drain_connected_device_updates(&mut widget),
+            StatusWidgetKind::Notifications => drain_notification_updates(&mut widget),
             StatusWidgetKind::Settings => {}
+            StatusWidgetKind::DesktopSettings => drain_desktop_wallpaper_updates(&mut widget),
         }
         if widget.closed {
             break;
@@ -667,20 +1038,44 @@ struct StatusWidget {
     output_state: OutputState,
     layer_shell: LayerShell,
     seat_state: SeatState,
+    keyboard: Option<WlKeyboard>,
     dmabuf_state: DmabufState,
     layer_surface: Option<LayerSurface>,
+    window_position: (i32, i32),
+    output_size: (i32, i32),
+    settings_drag_offset: Option<(f64, f64)>,
     renderer: wgpu_api::Renderer,
     textures: HashMap<String, wgpu_api::TextureId>,
     kind: StatusWidgetKind,
     settings: WidgetSettings,
     dock_config: Option<library::config::DockConfig>,
+    desktop_config: Option<library::desktop_config::DesktopConfig>,
     settings_message: Option<String>,
+    settings_tab: SettingsTab,
+    settings_numeric_edit: Option<(SettingsNumericField, String)>,
+    settings_keyboard_focused: bool,
+    widget_configs: HashMap<String, WidgetSettings>,
+    dirty_widget_configs: HashSet<String>,
+    dock_settings_dirty: bool,
+    desktop_settings_dirty: bool,
+    desktop_settings_message: Option<String>,
+    desktop_wallpaper_tx: mpsc::Sender<Result<Option<SelectedWallpaper>, String>>,
+    desktop_wallpaper_rx: Receiver<Result<Option<SelectedWallpaper>, String>>,
+    wallpaper_picker_open: bool,
     font_family: Option<&'static str>,
     network_snapshot: NetworkSnapshot,
     keyboard_layouts: Vec<String>,
     keyboard_layout: Option<String>,
     audio_snapshot: AudioSnapshot,
     bluetooth_snapshot: BluetoothSnapshot,
+    connected_devices_snapshot: Option<Result<Vec<ConnectedDevice>, String>>,
+    connected_devices_rx: Receiver<Result<Vec<ConnectedDevice>, String>>,
+    notification_snapshot: Option<NotificationSnapshot>,
+    notification_error: Option<String>,
+    notification_message: Option<String>,
+    notification_page: usize,
+    notification_updates_rx: Receiver<NotificationWidgetUpdate>,
+    notification_action_tx: mpsc::Sender<NotificationWidgetAction>,
     keyboard_updates_tx: SyncSender<Option<String>>,
     update_event_fd: Arc<OwnedFd>,
     audio_action_tx: mpsc::Sender<AudioAction>,
@@ -705,6 +1100,11 @@ struct StatusWidgetInit<'a> {
     update_event_fd: Arc<OwnedFd>,
     audio_action_tx: mpsc::Sender<AudioAction>,
     bluetooth_action_tx: tokio::sync::mpsc::UnboundedSender<BluetoothAction>,
+    desktop_wallpaper_tx: mpsc::Sender<Result<Option<SelectedWallpaper>, String>>,
+    desktop_wallpaper_rx: Receiver<Result<Option<SelectedWallpaper>, String>>,
+    connected_devices_rx: Receiver<Result<Vec<ConnectedDevice>, String>>,
+    notification_updates_rx: Receiver<NotificationWidgetUpdate>,
+    notification_action_tx: mpsc::Sender<NotificationWidgetAction>,
 }
 
 impl StatusWidget {
@@ -719,6 +1119,11 @@ impl StatusWidget {
             update_event_fd,
             audio_action_tx,
             bluetooth_action_tx,
+            desktop_wallpaper_tx,
+            desktop_wallpaper_rx,
+            connected_devices_rx,
+            notification_updates_rx,
+            notification_action_tx,
         } = init;
         let registry_state = RegistryState::new(globals);
         let compositor_state =
@@ -747,7 +1152,9 @@ impl StatusWidget {
                 STATUS_CLOSE_BUTTON_SIZE,
             )
             .context("uploading standalone widget close button")?;
-        let mut textures = HashMap::with_capacity(2 + AUDIO_WIDGET_ICON_ASSETS.len());
+        let mut textures = HashMap::with_capacity(
+            2 + AUDIO_WIDGET_ICON_ASSETS.len() + CONNECTED_DEVICE_ICON_ASSETS.len(),
+        );
         textures.insert(PANEL_BACKGROUND_TEXTURE.to_owned(), background);
         textures.insert(STATUS_CLOSE_TEXTURE.to_owned(), close_button);
         if matches!(kind, StatusWidgetKind::AudioMixer) {
@@ -774,13 +1181,46 @@ impl StatusWidget {
                 }
             }
         }
+        if matches!(kind, StatusWidgetKind::ConnectedDevices) {
+            for (texture_key, filename) in CONNECTED_DEVICE_ICON_ASSETS {
+                let Some(path) = connected_device_icon_asset_path(filename) else {
+                    tracing::warn!(
+                        filename,
+                        "Connected-device widget icon asset is unavailable"
+                    );
+                    continue;
+                };
+                let Ok(svg_data) = std::fs::read(path) else {
+                    tracing::warn!(
+                        filename,
+                        "Failed to read connected-device widget icon asset"
+                    );
+                    continue;
+                };
+                let Some(pixels) = rasterize_audio_widget_icon(&svg_data) else {
+                    tracing::warn!(filename, "Failed to rasterize connected-device widget icon");
+                    continue;
+                };
+                if let Some(texture) = renderer.upload_texture_from_pixels_cached(
+                    texture_key,
+                    &pixels,
+                    AUDIO_WIDGET_ICON_SIZE,
+                    AUDIO_WIDGET_ICON_SIZE,
+                ) {
+                    textures.insert(texture_key.to_owned(), texture);
+                }
+            }
+        }
         let font_family = if matches!(
             kind,
             StatusWidgetKind::Network
                 | StatusWidgetKind::Keyboard
                 | StatusWidgetKind::AudioMixer
                 | StatusWidgetKind::Bluetooth
+                | StatusWidgetKind::ConnectedDevices
+                | StatusWidgetKind::Notifications
                 | StatusWidgetKind::Settings
+                | StatusWidgetKind::DesktopSettings
         ) {
             register_widget_font(&mut renderer)
         } else {
@@ -792,15 +1232,40 @@ impl StatusWidget {
             output_state,
             layer_shell,
             seat_state,
+            keyboard: None,
             dmabuf_state,
             layer_surface: None,
+            window_position: (0, 0),
+            output_size: (1920, 1080),
+            settings_drag_offset: None,
             renderer,
             textures,
             kind,
             settings,
             dock_config: matches!(kind, StatusWidgetKind::Settings)
                 .then(library::config::DockConfig::load),
+            desktop_config: matches!(
+                kind,
+                StatusWidgetKind::Settings | StatusWidgetKind::DesktopSettings
+            )
+            .then(|| {
+                let dock_config = library::config::DockConfig::load();
+                library::desktop_config::DesktopConfig::load_with_legacy_icon_size(
+                    dock_config.desktop_grid_icon_size,
+                )
+            }),
             settings_message: None,
+            settings_tab: SettingsTab::Dock,
+            settings_numeric_edit: None,
+            settings_keyboard_focused: false,
+            widget_configs: HashMap::new(),
+            dirty_widget_configs: HashSet::new(),
+            dock_settings_dirty: false,
+            desktop_settings_dirty: false,
+            desktop_settings_message: None,
+            desktop_wallpaper_tx,
+            desktop_wallpaper_rx,
+            wallpaper_picker_open: false,
             font_family,
             network_snapshot: NetworkSnapshot::default(),
             keyboard_layouts: if matches!(kind, StatusWidgetKind::Keyboard) {
@@ -817,6 +1282,14 @@ impl StatusWidget {
             },
             audio_snapshot: AudioSnapshot::default(),
             bluetooth_snapshot: BluetoothSnapshot::default(),
+            connected_devices_snapshot: None,
+            connected_devices_rx,
+            notification_snapshot: None,
+            notification_error: None,
+            notification_message: None,
+            notification_page: 0,
+            notification_updates_rx,
+            notification_action_tx,
             keyboard_updates_tx,
             update_event_fd,
             audio_action_tx,
@@ -955,11 +1428,35 @@ impl StatusWidget {
             StatusWidgetKind::Bluetooth => {
                 bluetooth_window_with_settings(&self.bluetooth_snapshot, &self.settings)
             }
+            StatusWidgetKind::ConnectedDevices => {
+                connected_devices_window(self.connected_devices_snapshot.as_ref(), &self.settings)
+            }
+            StatusWidgetKind::Notifications => notifications_window(
+                self.notification_snapshot.as_ref(),
+                self.notification_error.as_deref(),
+                self.notification_message.as_deref(),
+                self.notification_page,
+                &self.settings,
+            ),
             StatusWidgetKind::Settings => settings_window(
                 self.dock_config
                     .as_ref()
                     .expect("Settings widget loads Dock configuration"),
+                self.desktop_config
+                    .as_ref()
+                    .is_some_and(|config| config.enabled),
                 self.settings_message.as_deref(),
+                self.settings_tab,
+                self.settings_tab
+                    .widget_name()
+                    .and_then(|name| self.widget_configs.get(name)),
+                self.settings_numeric_edit.as_ref(),
+            ),
+            StatusWidgetKind::DesktopSettings => desktop_settings_window(
+                self.desktop_config
+                    .as_ref()
+                    .expect("desktop settings widget loads desktop configuration"),
+                self.desktop_settings_message.as_deref(),
             ),
         };
         if let Some(close_button) = window
@@ -974,11 +1471,18 @@ impl StatusWidget {
             close_button.behavior.opacity = if self.pressed_close { 0.78 } else { 1.0 };
         }
         let theme = status_theme();
-        let mut commands =
-            build_draw_commands(&window, &GuiVisualState::default(), &theme, |key| {
-                self.textures.get(key).copied()
-            })
-            .map_err(|errors| anyhow::anyhow!("validating standalone widget model: {errors:?}"))?;
+        let visual = GuiVisualState {
+            focused: self
+                .settings_numeric_edit
+                .as_ref()
+                .filter(|_| self.settings_keyboard_focused)
+                .map(|(field, _)| field.id().to_owned()),
+            ..GuiVisualState::default()
+        };
+        let mut commands = build_draw_commands(&window, &visual, &theme, |key| {
+            self.textures.get(key).copied()
+        })
+        .map_err(|errors| anyhow::anyhow!("validating standalone widget model: {errors:?}"))?;
         if let Some(font_family) = self.font_family {
             apply_named_font(&mut commands, font_family);
         }
@@ -991,7 +1495,10 @@ impl StatusWidget {
             apply_audio_colors(&mut commands);
         } else if matches!(self.kind, StatusWidgetKind::Bluetooth) {
             apply_bluetooth_colors(&mut commands);
-        } else if matches!(self.kind, StatusWidgetKind::Settings) {
+        } else if matches!(
+            self.kind,
+            StatusWidgetKind::Settings | StatusWidgetKind::DesktopSettings
+        ) {
             apply_settings_colors(&mut commands);
         }
         let dimensions = self.kind.dimensions(&self.settings);
@@ -1052,9 +1559,49 @@ impl StatusWidget {
                     let _ = self.bluetooth_action_tx.send(action);
                 }
             }
+            StatusWidgetKind::ConnectedDevices => {}
+            StatusWidgetKind::Notifications => {
+                if let Some(action) = notification_action_at(
+                    self.notification_snapshot.as_ref(),
+                    self.notification_page,
+                    x,
+                    y,
+                ) {
+                    match action {
+                        NotificationWidgetAction::PreviousPage => {
+                            self.notification_page = self.notification_page.saturating_sub(1);
+                            self.redraw_pending = true;
+                        }
+                        NotificationWidgetAction::NextPage => {
+                            self.notification_page += 1;
+                            self.redraw_pending = true;
+                        }
+                        action => {
+                            if self.notification_action_tx.send(action).is_err() {
+                                self.notification_message =
+                                    Some("Notification service is not responding".to_owned());
+                                self.redraw_pending = true;
+                            }
+                        }
+                    }
+                }
+            }
             StatusWidgetKind::Settings => {
-                if let Some(action) = settings_action_at(x, y) {
+                if settings_drag_handle_at(x, y) {
+                    self.settings_drag_offset = Some((x, y));
+                } else if let Some(field) = settings_numeric_field_at(x, y, self.settings_tab) {
+                    self.settings_numeric_edit = Some((field, String::new()));
+                    self.settings_keyboard_focused = true;
+                    self.redraw_pending = true;
+                } else if let Some(action) = settings_action_at(x, y, self.settings_tab) {
+                    self.settings_numeric_edit = None;
+                    self.settings_keyboard_focused = false;
                     self.apply_settings_action(action);
+                }
+            }
+            StatusWidgetKind::DesktopSettings => {
+                if let Some(action) = desktop_settings_action_at(x, y) {
+                    self.apply_desktop_settings_action(action);
                 }
             }
             StatusWidgetKind::Network => {}
@@ -1062,61 +1609,722 @@ impl StatusWidget {
     }
 
     fn apply_settings_action(&mut self, action: SettingsAction) {
-        if action == SettingsAction::Apply {
-            self.apply_settings();
+        match action {
+            SettingsAction::Apply => self.apply_settings(),
+            SettingsAction::SelectTab(tab) => {
+                self.settings_tab = tab;
+                self.settings_numeric_edit = None;
+                self.settings_keyboard_focused = false;
+                if let Some(name) = tab.widget_name() {
+                    self.widget_configs
+                        .entry(name.to_owned())
+                        .or_insert_with(|| load_widget_settings(name));
+                }
+                self.settings_message = None;
+                self.redraw_pending = true;
+            }
+            SettingsAction::OpenDesktopSettings => {
+                match Command::new("desktop-settings-widget")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(_) => self.settings_message = Some("Opened Desktop Settings".to_owned()),
+                    Err(error) => {
+                        self.settings_message =
+                            Some(format!("Could not open Desktop Settings: {error}"));
+                    }
+                }
+                self.redraw_pending = true;
+            }
+            SettingsAction::ToggleDesktop => {
+                let Some(config) = self.desktop_config.as_mut() else {
+                    return;
+                };
+                config.enabled = !config.enabled;
+                self.desktop_settings_dirty = true;
+                self.settings_message = None;
+                self.redraw_pending = true;
+            }
+            SettingsAction::AdjustPosition(field, increase) => {
+                let Some(config) = self.dock_config.as_mut() else {
+                    return;
+                };
+                let (minimum, maximum) = field.bounds();
+                let current = match field {
+                    SettingsNumericField::TimeOffsetX => config.date_time_block_time_offset_x,
+                    SettingsNumericField::TimeOffsetY => {
+                        config.date_time_block_time_offset_y_for_anchor()
+                    }
+                    SettingsNumericField::DateOffsetX => config.date_time_block_date_offset_x,
+                    SettingsNumericField::DateOffsetY => config.date_time_block_date_offset_y,
+                    _ => return,
+                };
+                let step = if increase { 2 } else { -2 };
+                let next = current.saturating_add(step).clamp(minimum, maximum);
+                match field {
+                    SettingsNumericField::TimeOffsetX => {
+                        config.date_time_block_time_offset_x = next
+                    }
+                    SettingsNumericField::TimeOffsetY => {
+                        if config.anchor == library::config::DockAnchor::Top {
+                            config.date_time_block_top_time_offset_y = Some(next);
+                        } else {
+                            config.date_time_block_time_offset_y = next;
+                        }
+                    }
+                    SettingsNumericField::DateOffsetX => {
+                        config.date_time_block_date_offset_x = next
+                    }
+                    SettingsNumericField::DateOffsetY => {
+                        config.date_time_block_date_offset_y = next
+                    }
+                    _ => return,
+                }
+                self.dock_settings_dirty = true;
+                self.settings_message = None;
+                self.redraw_pending = true;
+            }
+            SettingsAction::DecreaseWidgetMargin
+            | SettingsAction::IncreaseWidgetMargin
+            | SettingsAction::DecreaseWidgetCornerRadius
+            | SettingsAction::IncreaseWidgetCornerRadius
+            | SettingsAction::DecreaseWidgetFontScale
+            | SettingsAction::IncreaseWidgetFontScale
+            | SettingsAction::DecreaseNetworkWidth
+            | SettingsAction::IncreaseNetworkWidth
+            | SettingsAction::DecreaseNetworkHeight
+            | SettingsAction::IncreaseNetworkHeight
+            | SettingsAction::DecreaseNetworkRefresh
+            | SettingsAction::IncreaseNetworkRefresh
+            | SettingsAction::DecreaseWidgetVisibleItems
+            | SettingsAction::IncreaseWidgetVisibleItems
+            | SettingsAction::DecreaseMonitorRefresh
+            | SettingsAction::IncreaseMonitorRefresh
+            | SettingsAction::ToggleVolumeCloseButton
+            | SettingsAction::ToggleVolumeRefreshButton
+            | SettingsAction::DecreaseVolumeRefreshInterval
+            | SettingsAction::IncreaseVolumeRefreshInterval => {
+                self.adjust_widget_settings(action);
+            }
+            _ => {
+                let Some(config) = self.dock_config.as_mut() else {
+                    return;
+                };
+                match action {
+                    SettingsAction::SetAnchor(anchor) => config.anchor = anchor,
+                    SettingsAction::ToggleAutoHide => {
+                        config.auto_hide_enabled = !config.auto_hide_enabled
+                    }
+                    SettingsAction::ToggleAccountRow => {
+                        config.date_time_block_account_enabled =
+                            !config.date_time_block_account_enabled
+                    }
+                    SettingsAction::ToggleDateTime => {
+                        config.date_time_block_enabled = !config.date_time_block_enabled
+                    }
+                    SettingsAction::ToggleStatusIcons => {
+                        config.dashed_block_enabled = !config.dashed_block_enabled
+                    }
+                    SettingsAction::ToggleAppTrayBorder => {
+                        config.running_apps_block_border_enabled =
+                            !config.running_apps_block_border_enabled
+                    }
+                    SettingsAction::ToggleDesktopGridLines => {
+                        config.desktop_grid_lines_enabled = !config.desktop_grid_lines_enabled
+                    }
+                    SettingsAction::ToggleClickAnimation => {
+                        config.click_animation = !config.click_animation
+                    }
+                    SettingsAction::ToggleBounceAnimation => {
+                        config.bounce_animation = !config.bounce_animation
+                    }
+                    SettingsAction::DecreaseIconSize => {
+                        config.icon_size = config.icon_size.saturating_sub(4).clamp(32, 96)
+                    }
+                    SettingsAction::IncreaseIconSize => {
+                        config.icon_size = config.icon_size.saturating_add(4).clamp(32, 96)
+                    }
+                    SettingsAction::DecreaseDockMargin => {
+                        config.margin = config.margin.saturating_sub(2).clamp(0, 256)
+                    }
+                    SettingsAction::IncreaseDockMargin => {
+                        config.margin = config.margin.saturating_add(2).clamp(0, 256)
+                    }
+                    SettingsAction::DecreaseDockSpacing => {
+                        config.spacing = config.spacing.saturating_sub(2).clamp(0, 64)
+                    }
+                    SettingsAction::IncreaseDockSpacing => {
+                        config.spacing = config.spacing.saturating_add(2).clamp(0, 64)
+                    }
+                    SettingsAction::DecreaseStatusStripGap => {
+                        config.dashed_block_gap_from_dock = config
+                            .dashed_block_gap_from_dock
+                            .saturating_sub(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::IncreaseStatusStripGap => {
+                        config.dashed_block_gap_from_dock = config
+                            .dashed_block_gap_from_dock
+                            .saturating_add(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::DecreaseDateTimeGap => {
+                        config.date_time_block_gap_from_dock = config
+                            .date_time_block_gap_from_dock
+                            .saturating_sub(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::IncreaseDateTimeGap => {
+                        config.date_time_block_gap_from_dock = config
+                            .date_time_block_gap_from_dock
+                            .saturating_add(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::DecreaseRunningAppsGap => {
+                        config.running_apps_block_gap_from_dock = config
+                            .running_apps_block_gap_from_dock
+                            .saturating_sub(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::IncreaseRunningAppsGap => {
+                        config.running_apps_block_gap_from_dock = config
+                            .running_apps_block_gap_from_dock
+                            .saturating_add(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::DecreaseSystemTrayGap => {
+                        config.system_tray_gap_from_dock = config
+                            .system_tray_gap_from_dock
+                            .saturating_sub(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::IncreaseSystemTrayGap => {
+                        config.system_tray_gap_from_dock = config
+                            .system_tray_gap_from_dock
+                            .saturating_add(2)
+                            .clamp(0, 128)
+                    }
+                    SettingsAction::DecreaseAccountFontSize => {
+                        config.date_time_block_account_font_size = config
+                            .date_time_block_account_font_size
+                            .saturating_sub(1)
+                            .clamp(8, 32)
+                    }
+                    SettingsAction::IncreaseAccountFontSize => {
+                        config.date_time_block_account_font_size = config
+                            .date_time_block_account_font_size
+                            .saturating_add(1)
+                            .clamp(8, 32)
+                    }
+                    SettingsAction::DecreaseAccountOffsetY => {
+                        let next = config
+                            .date_time_block_account_offset_y_for_anchor()
+                            .saturating_sub(2)
+                            .clamp(-32, 32);
+                        if config.anchor == library::config::DockAnchor::Top {
+                            config.date_time_block_top_account_offset_y = Some(next);
+                        } else {
+                            config.date_time_block_account_offset_y = next;
+                        }
+                    }
+                    SettingsAction::IncreaseAccountOffsetY => {
+                        let next = config
+                            .date_time_block_account_offset_y_for_anchor()
+                            .saturating_add(2)
+                            .clamp(-32, 32);
+                        if config.anchor == library::config::DockAnchor::Top {
+                            config.date_time_block_top_account_offset_y = Some(next);
+                        } else {
+                            config.date_time_block_account_offset_y = next;
+                        }
+                    }
+                    SettingsAction::DecreaseAccountOffsetX => {
+                        config.date_time_block_account_offset_x = config
+                            .date_time_block_account_offset_x
+                            .saturating_sub(2)
+                            .clamp(-32, 32)
+                    }
+                    SettingsAction::IncreaseAccountOffsetX => {
+                        config.date_time_block_account_offset_x = config
+                            .date_time_block_account_offset_x
+                            .saturating_add(2)
+                            .clamp(-32, 32)
+                    }
+                    SettingsAction::DecreaseTimeFontSize => {
+                        config.date_time_block_time_font_size = config
+                            .date_time_block_time_font_size
+                            .saturating_sub(1)
+                            .clamp(8, 48)
+                    }
+                    SettingsAction::IncreaseTimeFontSize => {
+                        config.date_time_block_time_font_size = config
+                            .date_time_block_time_font_size
+                            .saturating_add(1)
+                            .clamp(8, 48)
+                    }
+                    SettingsAction::DecreaseDateFontSize => {
+                        config.date_time_block_date_font_size = config
+                            .date_time_block_date_font_size
+                            .saturating_sub(1)
+                            .clamp(8, 48)
+                    }
+                    SettingsAction::IncreaseDateFontSize => {
+                        config.date_time_block_date_font_size = config
+                            .date_time_block_date_font_size
+                            .saturating_add(1)
+                            .clamp(8, 48)
+                    }
+                    SettingsAction::DecreaseAppTrayBorderThickness => {
+                        config.running_apps_block_border_thickness = config
+                            .running_apps_block_border_thickness
+                            .saturating_sub(1)
+                            .clamp(1, 8)
+                    }
+                    SettingsAction::IncreaseAppTrayBorderThickness => {
+                        config.running_apps_block_border_thickness = config
+                            .running_apps_block_border_thickness
+                            .saturating_add(1)
+                            .clamp(1, 8)
+                    }
+                    SettingsAction::SelectTab(_)
+                    | SettingsAction::OpenDesktopSettings
+                    | SettingsAction::ToggleDesktop
+                    | SettingsAction::DecreaseWidgetMargin
+                    | SettingsAction::IncreaseWidgetMargin
+                    | SettingsAction::DecreaseWidgetCornerRadius
+                    | SettingsAction::IncreaseWidgetCornerRadius
+                    | SettingsAction::DecreaseWidgetFontScale
+                    | SettingsAction::IncreaseWidgetFontScale
+                    | SettingsAction::DecreaseNetworkWidth
+                    | SettingsAction::IncreaseNetworkWidth
+                    | SettingsAction::DecreaseNetworkHeight
+                    | SettingsAction::IncreaseNetworkHeight
+                    | SettingsAction::DecreaseNetworkRefresh
+                    | SettingsAction::IncreaseNetworkRefresh
+                    | SettingsAction::DecreaseWidgetVisibleItems
+                    | SettingsAction::IncreaseWidgetVisibleItems
+                    | SettingsAction::DecreaseMonitorRefresh
+                    | SettingsAction::IncreaseMonitorRefresh
+                    | SettingsAction::ToggleVolumeCloseButton
+                    | SettingsAction::ToggleVolumeRefreshButton
+                    | SettingsAction::DecreaseVolumeRefreshInterval
+                    | SettingsAction::IncreaseVolumeRefreshInterval
+                    | SettingsAction::AdjustPosition(_, _)
+                    | SettingsAction::Apply => unreachable!("handled above"),
+                }
+                self.dock_settings_dirty = true;
+                self.settings_message = None;
+                self.redraw_pending = true;
+            }
+        }
+    }
+
+    fn apply_settings_numeric_input(&mut self) {
+        let Some((field, text)) = self.settings_numeric_edit.take() else {
+            return;
+        };
+        let (minimum, maximum) = field.bounds();
+        let Ok(value) = text.parse::<i32>() else {
+            self.settings_message = Some(format!(
+                "Enter a whole number between {minimum} and {maximum}"
+            ));
+            self.settings_numeric_edit = Some((field, text));
+            self.redraw_pending = true;
+            return;
+        };
+        if !(minimum..=maximum).contains(&value) {
+            self.settings_message = Some(format!(
+                "Enter a whole number between {minimum} and {maximum}"
+            ));
+            self.settings_numeric_edit = Some((field, text));
+            self.redraw_pending = true;
             return;
         }
-
         let Some(config) = self.dock_config.as_mut() else {
             return;
         };
-        match action {
-            SettingsAction::SetAnchor(anchor) => config.anchor = anchor,
-            SettingsAction::ToggleAutoHide => config.auto_hide_enabled = !config.auto_hide_enabled,
-            SettingsAction::ToggleDateTime => {
-                config.date_time_block_enabled = !config.date_time_block_enabled
+        match field {
+            SettingsNumericField::DockMargin => config.margin = value,
+            SettingsNumericField::DockSpacing => config.spacing = value as u32,
+            SettingsNumericField::StatusStripGap => {
+                config.dashed_block_gap_from_dock = value as u32
             }
-            SettingsAction::ToggleStatusIcons => {
-                config.dashed_block_enabled = !config.dashed_block_enabled
+            SettingsNumericField::DateTimeGap => {
+                config.date_time_block_gap_from_dock = value as u32
             }
-            SettingsAction::DecreaseIconSize => {
-                config.icon_size = config.icon_size.saturating_sub(4).clamp(32, 96)
+            SettingsNumericField::RunningAppsGap => {
+                config.running_apps_block_gap_from_dock = value as u32
             }
-            SettingsAction::IncreaseIconSize => {
-                config.icon_size = config.icon_size.saturating_add(4).clamp(32, 96)
+            SettingsNumericField::SystemTrayGap => config.system_tray_gap_from_dock = value as u32,
+            SettingsNumericField::AccountOffsetX => config.date_time_block_account_offset_x = value,
+            SettingsNumericField::AccountOffsetY => {
+                if config.anchor == library::config::DockAnchor::Top {
+                    config.date_time_block_top_account_offset_y = Some(value);
+                } else {
+                    config.date_time_block_account_offset_y = value;
+                }
             }
-            SettingsAction::Apply => unreachable!("Apply is handled before config edits"),
+            SettingsNumericField::TimeOffsetX => config.date_time_block_time_offset_x = value,
+            SettingsNumericField::TimeOffsetY => {
+                if config.anchor == library::config::DockAnchor::Top {
+                    config.date_time_block_top_time_offset_y = Some(value);
+                } else {
+                    config.date_time_block_time_offset_y = value;
+                }
+            }
+            SettingsNumericField::DateOffsetX => config.date_time_block_date_offset_x = value,
+            SettingsNumericField::DateOffsetY => config.date_time_block_date_offset_y = value,
         }
+        self.dock_settings_dirty = true;
+        self.settings_message = None;
+        self.redraw_pending = true;
+    }
+
+    fn handle_settings_key(&mut self, event: KeyEvent) {
+        if !matches!(self.kind, StatusWidgetKind::Settings) || !self.settings_keyboard_focused {
+            return;
+        }
+        match event.keysym {
+            Keysym::Return | Keysym::KP_Enter => self.apply_settings_numeric_input(),
+            Keysym::Escape => {
+                self.settings_numeric_edit = None;
+                self.redraw_pending = true;
+            }
+            Keysym::BackSpace => {
+                if let Some((_, text)) = self.settings_numeric_edit.as_mut() {
+                    text.pop();
+                    self.redraw_pending = true;
+                }
+            }
+            _ => {
+                let Some((field, text)) = self.settings_numeric_edit.as_mut() else {
+                    return;
+                };
+                let max_length = field
+                    .bounds()
+                    .0
+                    .to_string()
+                    .len()
+                    .max(field.bounds().1.to_string().len());
+                if let Some(input) = event.utf8 {
+                    for character in input.chars() {
+                        let is_digit = character.is_ascii_digit() && text.len() < max_length;
+                        let is_negative_sign = character == '-'
+                            && matches!(
+                                *field,
+                                SettingsNumericField::AccountOffsetX
+                                    | SettingsNumericField::AccountOffsetY
+                                    | SettingsNumericField::TimeOffsetY
+                            )
+                            && text.is_empty();
+                        if is_digit || is_negative_sign {
+                            text.push(character);
+                        }
+                    }
+                    self.redraw_pending = true;
+                }
+            }
+        }
+    }
+
+    fn adjust_widget_settings(&mut self, action: SettingsAction) {
+        let Some(name) = self.settings_tab.widget_name() else {
+            return;
+        };
+        let settings = self
+            .widget_configs
+            .entry(name.to_owned())
+            .or_insert_with(|| load_widget_settings(name));
+        match action {
+            SettingsAction::DecreaseWidgetMargin | SettingsAction::IncreaseWidgetMargin => {
+                let current = settings.panel_margin.unwrap_or(12);
+                let next = if action == SettingsAction::DecreaseWidgetMargin {
+                    current.saturating_sub(2)
+                } else {
+                    current.saturating_add(2)
+                };
+                settings.panel_margin = Some(next.clamp(0, 256));
+            }
+            SettingsAction::DecreaseWidgetCornerRadius
+            | SettingsAction::IncreaseWidgetCornerRadius => {
+                let current = settings.corner_radius.unwrap_or(12.0);
+                let next = if action == SettingsAction::DecreaseWidgetCornerRadius {
+                    current - 2.0
+                } else {
+                    current + 2.0
+                };
+                settings.corner_radius = Some(next.clamp(0.0, 128.0));
+            }
+            SettingsAction::DecreaseWidgetFontScale | SettingsAction::IncreaseWidgetFontScale => {
+                let current = settings.font_scale.unwrap_or(1.0);
+                let next = if action == SettingsAction::DecreaseWidgetFontScale {
+                    current - 0.1
+                } else {
+                    current + 0.1
+                };
+                settings.font_scale = Some((next.clamp(0.5, 2.0) * 10.0).round() / 10.0);
+            }
+            SettingsAction::DecreaseNetworkWidth | SettingsAction::IncreaseNetworkWidth => {
+                let current = settings.panel_width.unwrap_or(NETWORK_PANEL_WIDTH);
+                let next = if action == SettingsAction::DecreaseNetworkWidth {
+                    current.saturating_sub(10)
+                } else {
+                    current.saturating_add(10)
+                };
+                settings.panel_width = Some(next.clamp(NETWORK_PANEL_WIDTH, 1200));
+            }
+            SettingsAction::DecreaseNetworkHeight | SettingsAction::IncreaseNetworkHeight => {
+                let current = settings.panel_height.unwrap_or(NETWORK_PANEL_HEIGHT);
+                let next = if action == SettingsAction::DecreaseNetworkHeight {
+                    current.saturating_sub(10)
+                } else {
+                    current.saturating_add(10)
+                };
+                settings.panel_height = Some(next.clamp(NETWORK_PANEL_HEIGHT, 1200));
+            }
+            SettingsAction::DecreaseNetworkRefresh | SettingsAction::IncreaseNetworkRefresh => {
+                let current = settings.refresh_interval_ms.unwrap_or(1_000);
+                let next = if action == SettingsAction::DecreaseNetworkRefresh {
+                    current.saturating_sub(250)
+                } else {
+                    current.saturating_add(250)
+                };
+                settings.refresh_interval_ms = Some(next.clamp(250, 60_000));
+            }
+            SettingsAction::DecreaseWidgetVisibleItems
+            | SettingsAction::IncreaseWidgetVisibleItems => {
+                let current = settings
+                    .max_visible_items
+                    .unwrap_or(MAX_VISIBLE_NOTIFICATIONS)
+                    .clamp(1, MAX_VISIBLE_NOTIFICATIONS);
+                let next = if action == SettingsAction::DecreaseWidgetVisibleItems {
+                    current.saturating_sub(1)
+                } else {
+                    current.saturating_add(1)
+                };
+                settings.max_visible_items = Some(next.clamp(1, MAX_VISIBLE_NOTIFICATIONS));
+            }
+            SettingsAction::DecreaseMonitorRefresh | SettingsAction::IncreaseMonitorRefresh => {
+                let current = settings.refresh_interval_ms.unwrap_or(1_000);
+                let next = if action == SettingsAction::DecreaseMonitorRefresh {
+                    current.saturating_sub(250)
+                } else {
+                    current.saturating_add(250)
+                };
+                settings.refresh_interval_ms = Some(next.clamp(250, 60_000));
+            }
+            SettingsAction::ToggleVolumeCloseButton
+            | SettingsAction::ToggleVolumeRefreshButton
+            | SettingsAction::DecreaseVolumeRefreshInterval
+            | SettingsAction::IncreaseVolumeRefreshInterval => {
+                let volume = settings
+                    .mounted_volumes_widget
+                    .get_or_insert_with(Default::default);
+                match action {
+                    SettingsAction::ToggleVolumeCloseButton => {
+                        volume.close_button_enabled = !volume.close_button_enabled;
+                    }
+                    SettingsAction::ToggleVolumeRefreshButton => {
+                        volume.refresh_button_enabled = !volume.refresh_button_enabled;
+                    }
+                    SettingsAction::DecreaseVolumeRefreshInterval
+                    | SettingsAction::IncreaseVolumeRefreshInterval => {
+                        let next = if action == SettingsAction::DecreaseVolumeRefreshInterval {
+                            volume.refresh_interval_ms.saturating_sub(250)
+                        } else {
+                            volume.refresh_interval_ms.saturating_add(250)
+                        };
+                        volume.refresh_interval_ms = next.clamp(250, 60_000);
+                    }
+                    _ => unreachable!("matched volume settings action"),
+                }
+            }
+            _ => return,
+        }
+        self.dirty_widget_configs.insert(name.to_owned());
         self.settings_message = None;
         self.redraw_pending = true;
     }
 
     fn apply_settings(&mut self) {
-        let config = self
-            .dock_config
-            .as_ref()
-            .expect("Settings widget loads Dock configuration");
+        let dock_changed = self.dock_settings_dirty;
+        let desktop_changed = self.desktop_settings_dirty;
+        if dock_changed {
+            let config = self
+                .dock_config
+                .as_ref()
+                .expect("Settings widget loads Dock configuration");
+            if let Err(error) = config.save_checked() {
+                tracing::error!(%error, "Failed to save Dock settings");
+                self.settings_message = Some(format!("Could not save Dock settings: {error}"));
+                self.redraw_pending = true;
+                return;
+            }
+        }
+        if desktop_changed {
+            let Some(config) = self.desktop_config.as_ref() else {
+                self.settings_message = Some("Desktop settings are unavailable".to_owned());
+                self.redraw_pending = true;
+                return;
+            };
+            if let Err(error) = config.save_checked() {
+                tracing::error!(%error, "Failed to save Desktop settings");
+                self.settings_message = Some(format!("Could not save Desktop settings: {error}"));
+                self.redraw_pending = true;
+                return;
+            }
+        }
+
+        let dirty_names = self
+            .dirty_widget_configs
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for name in &dirty_names {
+            let Some(settings) = self.widget_configs.get(name) else {
+                continue;
+            };
+            if let Err(error) = save_widget_settings(name, settings) {
+                tracing::error!(widget = name, %error, "Failed to save widget settings");
+                self.settings_message = Some(format!("Could not save {name}: {error}"));
+                self.redraw_pending = true;
+                return;
+            }
+        }
+        self.dirty_widget_configs.clear();
+        self.dock_settings_dirty = false;
+        self.desktop_settings_dirty = false;
+
+        if dirty_names.is_empty() && !dock_changed && !desktop_changed {
+            self.settings_message = Some("No settings changes to save".to_owned());
+        } else {
+            self.settings_message =
+                Some("Widget settings saved; reopen the widget to apply".to_owned());
+        }
+
+        if dock_changed || desktop_changed {
+            let control_path = std::env::var_os("DOCK_CONTROL_SOCKET").map(PathBuf::from);
+            if let Some(path) = control_path {
+                match library::dock_control::request_reconfigure(&path) {
+                    Ok(()) => {
+                        self.settings_message = Some("Saved; restarting Dock".to_owned());
+                        self.closed = true;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Saved Dock settings but reconfigure request failed");
+                        self.settings_message = Some("Saved, but restart Dock to apply".to_owned());
+                    }
+                }
+            } else {
+                self.settings_message = Some("Saved, but restart Dock to apply".to_owned());
+            }
+        }
+        self.redraw_pending = true;
+    }
+
+    fn apply_desktop_settings_action(&mut self, action: DesktopSettingsAction) {
+        match action {
+            DesktopSettingsAction::ChooseWallpaper => {
+                if self.wallpaper_picker_open {
+                    return;
+                }
+                self.wallpaper_picker_open = true;
+                let sender = self.desktop_wallpaper_tx.clone();
+                let notify_fd = Arc::clone(&self.update_event_fd);
+                if let Err(error) = thread::Builder::new()
+                    .name("desktop-wallpaper-picker".to_owned())
+                    .spawn(move || {
+                        let result = choose_desktop_wallpaper();
+                        let _ = sender.send(result);
+                        signal_eventfd(&notify_fd);
+                    })
+                {
+                    self.wallpaper_picker_open = false;
+                    self.desktop_settings_message =
+                        Some(format!("Could not open image picker: {error}"));
+                }
+            }
+            DesktopSettingsAction::ClearWallpaper => {
+                if let Some(config) = self.desktop_config.as_mut() {
+                    config.wallpaper_path = None;
+                    config.wallpaper_display_name = None;
+                    self.desktop_settings_message = None;
+                    self.redraw_pending = true;
+                }
+            }
+            DesktopSettingsAction::ToggleTrash => {
+                if let Some(config) = self.desktop_config.as_mut() {
+                    config.show_trash = !config.show_trash;
+                    self.desktop_settings_message = None;
+                    self.redraw_pending = true;
+                }
+            }
+            DesktopSettingsAction::DecreaseIconSize
+            | DesktopSettingsAction::IncreaseIconSize
+            | DesktopSettingsAction::DecreaseColumns
+            | DesktopSettingsAction::IncreaseColumns
+            | DesktopSettingsAction::DecreaseRows
+            | DesktopSettingsAction::IncreaseRows => {
+                let Some(config) = self.desktop_config.as_mut() else {
+                    return;
+                };
+                match action {
+                    DesktopSettingsAction::DecreaseIconSize => {
+                        config.icon_size = config.icon_size.saturating_sub(2).clamp(4, 48)
+                    }
+                    DesktopSettingsAction::IncreaseIconSize => {
+                        config.icon_size = config.icon_size.saturating_add(2).clamp(4, 48)
+                    }
+                    DesktopSettingsAction::DecreaseColumns => {
+                        config.grid_columns = config.grid_columns.saturating_sub(1).clamp(4, 40)
+                    }
+                    DesktopSettingsAction::IncreaseColumns => {
+                        config.grid_columns = config.grid_columns.saturating_add(1).clamp(4, 40)
+                    }
+                    DesktopSettingsAction::DecreaseRows => {
+                        config.grid_rows = config.grid_rows.saturating_sub(1).clamp(3, 30)
+                    }
+                    DesktopSettingsAction::IncreaseRows => {
+                        config.grid_rows = config.grid_rows.saturating_add(1).clamp(3, 30)
+                    }
+                    _ => unreachable!(),
+                }
+                self.desktop_settings_message = None;
+                self.redraw_pending = true;
+            }
+            DesktopSettingsAction::Apply => self.apply_desktop_settings(),
+        }
+    }
+
+    fn apply_desktop_settings(&mut self) {
+        let Some(config) = self.desktop_config.as_ref() else {
+            return;
+        };
         match config.save_checked() {
             Err(error) => {
-                tracing::error!(%error, "Failed to save Dock settings");
-                self.settings_message = Some(format!("Could not save settings: {error}"));
+                tracing::error!(%error, "Failed to save desktop settings");
+                self.desktop_settings_message = Some(format!("Could not save settings: {error}"));
             }
             Ok(()) => {
                 let control_path = std::env::var_os("DOCK_CONTROL_SOCKET").map(PathBuf::from);
                 if let Some(path) = control_path {
                     match library::dock_control::request_reconfigure(&path) {
                         Ok(()) => {
-                            self.settings_message = Some("Saved; restarting Dock".to_owned());
+                            self.desktop_settings_message =
+                                Some("Saved; restarting Dock".to_owned());
                             self.closed = true;
                         }
                         Err(error) => {
-                            tracing::warn!(%error, "Saved Dock settings but reconfigure request failed");
-                            self.settings_message =
+                            tracing::warn!(%error, "Saved desktop settings but reconfigure request failed");
+                            self.desktop_settings_message =
                                 Some("Saved, but restart Dock to apply".to_owned());
                         }
                     }
                 } else {
-                    self.settings_message = Some("Saved, but restart Dock to apply".to_owned());
+                    self.desktop_settings_message =
+                        Some("Saved, but restart Dock to apply".to_owned());
                 }
             }
         }
@@ -1183,7 +2391,27 @@ impl StatusWidget {
         }
     }
 
-    fn handle_pointer_motion(&mut self, x: f64, y: f64) {
+    fn handle_pointer_motion(&mut self, x: f64, y: f64, drag_frame_origin: (i32, i32)) {
+        if matches!(self.kind, StatusWidgetKind::Settings) {
+            if let Some((offset_x, offset_y)) = self.settings_drag_offset {
+                let dimensions = self.kind.dimensions(&self.settings);
+                let next_position = settings_drag_position(
+                    drag_frame_origin,
+                    (x, y),
+                    (offset_x, offset_y),
+                    self.output_size,
+                    (dimensions.width as i32, dimensions.height as i32),
+                );
+                if next_position != self.window_position {
+                    self.window_position = next_position;
+                    if let Some(layer) = self.layer_surface.as_ref() {
+                        layer.set_margin(next_position.1, 0, 0, next_position.0);
+                        layer.wl_surface().commit();
+                    }
+                }
+                return;
+            }
+        }
         if self.audio_dragging {
             if let Some(action) = audio_slider_action(&self.audio_snapshot, x, y) {
                 if self.audio_action_tx.send(action.clone()).is_ok()
@@ -1364,6 +2592,191 @@ fn drain_bluetooth_updates(receiver: &Receiver<BluetoothSnapshot>, widget: &mut 
             widget.bluetooth_snapshot = snapshot;
             widget.redraw_pending = true;
         }
+    }
+}
+
+fn drain_connected_device_updates(widget: &mut StatusWidget) {
+    let mut latest = None;
+    while let Ok(snapshot) = widget.connected_devices_rx.try_recv() {
+        latest = Some(snapshot);
+    }
+    if let Some(snapshot) = latest {
+        if widget.connected_devices_snapshot.as_ref() != Some(&snapshot) {
+            widget.connected_devices_snapshot = Some(snapshot);
+            widget.redraw_pending = true;
+        }
+    }
+}
+
+fn spawn_notification_widget_monitor(
+    updates_tx: SyncSender<NotificationWidgetUpdate>,
+    action_rx: Receiver<NotificationWidgetAction>,
+    event_fd: Arc<OwnedFd>,
+) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("dock-notification-widget".to_owned())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = updates_tx.try_send(NotificationWidgetUpdate {
+                        snapshot: None,
+                        error: Some(format!("Notification worker failed to start: {error}")),
+                        message: None,
+                    });
+                    signal_eventfd(&event_fd);
+                    return;
+                }
+            };
+            let mut connection = None;
+            let mut action_message: Option<(Instant, String)> = None;
+
+            loop {
+                match action_rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(action) => {
+                        if connection.is_none() {
+                            connection = runtime.block_on(zbus::Connection::session()).ok();
+                        }
+                        if let Some(connection) = &connection {
+                            let response =
+                                runtime.block_on(send_notification_action(connection, action));
+                            action_message = Some((Instant::now(), response));
+                        } else {
+                            action_message = Some((
+                                Instant::now(),
+                                "The notification service is not available on this session"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+
+                if connection.is_none() {
+                    connection = runtime.block_on(zbus::Connection::session()).ok();
+                }
+                let result = connection
+                    .as_ref()
+                    .map(|connection| runtime.block_on(fetch_notification_snapshot(connection)));
+                let (snapshot, error) = match result {
+                    Some(Ok(snapshot)) => (Some(snapshot), None),
+                    Some(Err(error)) => {
+                        connection = None;
+                        (None, Some(error))
+                    }
+                    None => (
+                        None,
+                        Some("Waiting for the notification service…".to_owned()),
+                    ),
+                };
+                let message = action_message
+                    .as_ref()
+                    .filter(|(created, _)| created.elapsed() < Duration::from_secs(5))
+                    .map(|(_, message)| message.clone());
+                if action_message
+                    .as_ref()
+                    .is_some_and(|(created, _)| created.elapsed() >= Duration::from_secs(5))
+                {
+                    action_message = None;
+                }
+                match updates_tx.try_send(NotificationWidgetUpdate {
+                    snapshot,
+                    error,
+                    message,
+                }) {
+                    Ok(()) => {
+                        signal_eventfd(&event_fd);
+                    }
+                    Err(mpsc::TrySendError::Full(_)) => {}
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                }
+            }
+        })
+}
+
+async fn fetch_notification_snapshot(
+    connection: &zbus::Connection,
+) -> std::result::Result<NotificationSnapshot, String> {
+    let proxy = zbus::Proxy::new(
+        connection,
+        "org.resdon.Dock.NotificationCenter",
+        "/org/resdon/Dock/NotificationCenter",
+        "org.resdon.Dock.NotificationCenter",
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let json: String = proxy
+        .call("GetSnapshot", &())
+        .await
+        .map_err(|error| error.to_string())?;
+    serde_json::from_str(&json).map_err(|error| error.to_string())
+}
+
+async fn send_notification_action(
+    connection: &zbus::Connection,
+    action: NotificationWidgetAction,
+) -> String {
+    let proxy = match zbus::Proxy::new(
+        connection,
+        "org.resdon.Dock.NotificationCenter",
+        "/org/resdon/Dock/NotificationCenter",
+        "org.resdon.Dock.NotificationCenter",
+    )
+    .await
+    {
+        Ok(proxy) => proxy,
+        Err(error) => return format!("Notification service unavailable: {error}"),
+    };
+    match action {
+        NotificationWidgetAction::PreviousPage | NotificationWidgetAction::NextPage => {
+            "History page changed".to_owned()
+        }
+        NotificationWidgetAction::Dismiss(id) => proxy
+            .call("Dismiss", &id)
+            .await
+            .unwrap_or_else(|error| format!("Could not dismiss notification: {error}")),
+        NotificationWidgetAction::ClearHistory => proxy
+            .call("ClearHistory", &())
+            .await
+            .unwrap_or_else(|error| format!("Could not clear notification history: {error}")),
+        NotificationWidgetAction::SetReplaceExisting(enabled) => proxy
+            .call("SetReplaceExisting", &enabled)
+            .await
+            .unwrap_or_else(|error| format!("Could not update replacement setting: {error}")),
+    }
+}
+
+fn drain_notification_updates(widget: &mut StatusWidget) {
+    let mut latest = None;
+    while let Ok(update) = widget.notification_updates_rx.try_recv() {
+        latest = Some(update);
+    }
+    let Some(update) = latest else {
+        return;
+    };
+    if widget.notification_snapshot != update.snapshot
+        || widget.notification_error != update.error
+        || widget.notification_message != update.message
+    {
+        widget.notification_snapshot = update.snapshot;
+        widget.notification_error = update.error;
+        widget.notification_message = update.message;
+        let page_count = widget
+            .notification_snapshot
+            .as_ref()
+            .map(|snapshot| {
+                snapshot
+                    .notifications
+                    .len()
+                    .div_ceil(MAX_VISIBLE_NOTIFICATIONS)
+            })
+            .unwrap_or(0);
+        widget.notification_page = widget.notification_page.min(page_count.saturating_sub(1));
+        widget.redraw_pending = true;
     }
 }
 
@@ -2099,6 +3512,390 @@ fn bluetooth_window_with_settings(
     window
 }
 
+fn connected_devices_window(
+    snapshot: Option<&Result<Vec<ConnectedDevice>, String>>,
+    settings: &WidgetSettings,
+) -> GuiWindow {
+    let dimensions = WindowDimensions::new(DEVICES_PANEL_WIDTH as f64, DEVICES_PANEL_HEIGHT as f64);
+    let visible_limit = settings
+        .max_visible_items
+        .unwrap_or(MAX_VISIBLE_CONNECTED_DEVICES)
+        .clamp(1, MAX_VISIBLE_CONNECTED_DEVICES);
+    let mut window = GuiWindow::new(Point::new(0.0, 0.0), dimensions)
+        .with_corner_radius(settings.corner_radius.unwrap_or(PANEL_CORNER_RADIUS));
+    window.id = Some("devices-widget".to_owned());
+    window.texture = Some(library::gui::CustomTexture::new(PANEL_BACKGROUND_TEXTURE));
+    let mut section = WindowSection::new("devices-content", Point::new(0.0, 0.0), dimensions);
+    section.border_style = WindowBorderStyle::None;
+    append_label_at(
+        &mut section,
+        "devices-title",
+        "Connected devices",
+        20.0,
+        10.0,
+        280.0,
+        32.0,
+    );
+    append_label_at(
+        &mut section,
+        "devices-subtitle",
+        "USB devices connected to this system",
+        20.0,
+        43.0,
+        330.0,
+        22.0,
+    );
+
+    match snapshot {
+        None => append_label_at(
+            &mut section,
+            "devices-empty",
+            "Scanning connected devices…",
+            20.0,
+            92.0,
+            330.0,
+            24.0,
+        ),
+        Some(Err(_)) => append_label_at(
+            &mut section,
+            "devices-error",
+            "USB device information is unavailable",
+            20.0,
+            92.0,
+            330.0,
+            24.0,
+        ),
+        Some(Ok(devices)) if devices.is_empty() => append_label_at(
+            &mut section,
+            "devices-empty",
+            "No USB devices found",
+            20.0,
+            92.0,
+            330.0,
+            24.0,
+        ),
+        Some(Ok(devices)) => {
+            for (index, device) in devices.iter().take(visible_limit).enumerate() {
+                let y = 76.0 + index as f64 * 48.0;
+                section.elements.push(WindowElement::Image(Image::new(
+                    format!("devices-icon-{index}"),
+                    format!("{} icon", device.kind.display_name()),
+                    Point::new(20.0, y + 3.0),
+                    WindowDimensions::new(32.0, 32.0),
+                    connected_device_icon_texture_key(device.kind),
+                )));
+                append_label_at(
+                    &mut section,
+                    &format!("devices-name-{index}"),
+                    truncate_connected_device_name(&device.name),
+                    62.0,
+                    y,
+                    285.0,
+                    22.0,
+                );
+                append_label_at(
+                    &mut section,
+                    &format!("devices-kind-{index}"),
+                    device.kind.display_name(),
+                    62.0,
+                    y + 20.0,
+                    285.0,
+                    18.0,
+                );
+            }
+        }
+    }
+    let status = match snapshot {
+        None => "Reading USB device list",
+        Some(Err(_)) => "Check access to /sys/bus/usb/devices",
+        Some(Ok(devices)) => {
+            if devices.len() > visible_limit {
+                "Showing the first devices"
+            } else {
+                "Updated automatically while this panel is open"
+            }
+        }
+    };
+    append_label_at(
+        &mut section,
+        "devices-status",
+        status,
+        20.0,
+        330.0,
+        342.0,
+        18.0,
+    );
+    append_status_close_button(&mut section, dimensions.width);
+    window.sections.push(section);
+    window
+}
+
+fn notifications_window(
+    snapshot: Option<&NotificationSnapshot>,
+    error: Option<&str>,
+    message: Option<&str>,
+    page: usize,
+    settings: &WidgetSettings,
+) -> GuiWindow {
+    let visible_limit = settings
+        .max_visible_items
+        .unwrap_or(MAX_VISIBLE_NOTIFICATIONS)
+        .clamp(1, MAX_VISIBLE_NOTIFICATIONS);
+    let dimensions = WindowDimensions::new(
+        NOTIFICATIONS_PANEL_WIDTH as f64,
+        NOTIFICATIONS_PANEL_HEIGHT as f64,
+    );
+    let mut window = GuiWindow::new(Point::new(0.0, 0.0), dimensions)
+        .with_corner_radius(settings.corner_radius.unwrap_or(PANEL_CORNER_RADIUS));
+    window.id = Some("notification-widget".to_owned());
+    window.texture = Some(library::gui::CustomTexture::new(PANEL_BACKGROUND_TEXTURE));
+    let mut section = WindowSection::new("notifications-content", Point::new(0.0, 0.0), dimensions);
+    section.border_style = WindowBorderStyle::None;
+
+    append_label_at(
+        &mut section,
+        "notifications-title",
+        "Notifications",
+        20.0,
+        8.0,
+        300.0,
+        32.0,
+    );
+    let replacement_label = snapshot
+        .map(|snapshot| {
+            if snapshot.replace_existing {
+                "Replace existing notification service · On"
+            } else {
+                "Replace existing notification service · Off"
+            }
+        })
+        .unwrap_or("Replace existing notification service");
+    append_control_button(
+        &mut section,
+        "notifications-replace-toggle",
+        replacement_label,
+        20.0,
+        46.0,
+        404.0,
+        30.0,
+    );
+    let service_status = error
+        .or_else(|| snapshot.map(|snapshot| snapshot.service_status.as_str()))
+        .unwrap_or("Starting notification service…");
+    append_label_at(
+        &mut section,
+        "notifications-service-status",
+        truncate_notification_text(service_status, 66),
+        20.0,
+        80.0,
+        404.0,
+        24.0,
+    );
+    append_control_button(
+        &mut section,
+        "notifications-clear-history",
+        "Clear history",
+        324.0,
+        106.0,
+        100.0,
+        30.0,
+    );
+
+    let notifications = snapshot.map(|snapshot| snapshot.notifications.as_slice());
+    match notifications {
+        None => append_label_at(
+            &mut section,
+            "notifications-empty",
+            "Waiting for notification history…",
+            20.0,
+            156.0,
+            400.0,
+            24.0,
+        ),
+        Some([]) => append_label_at(
+            &mut section,
+            "notifications-empty",
+            "No notifications yet",
+            20.0,
+            156.0,
+            400.0,
+            24.0,
+        ),
+        Some(notifications) => {
+            let start = page.saturating_mul(visible_limit);
+            for (row, notification) in notifications
+                .iter()
+                .skip(start)
+                .take(visible_limit)
+                .enumerate()
+            {
+                let y = 144.0 + row as f64 * 54.0;
+                append_label_at(
+                    &mut section,
+                    &format!("notification-title-{row}"),
+                    truncate_notification_text(&notification.title, 44),
+                    20.0,
+                    y,
+                    370.0,
+                    20.0,
+                );
+                append_label_at(
+                    &mut section,
+                    &format!("notification-source-{row}"),
+                    truncate_notification_text(
+                        &format!("{} · {}", notification.kind.label(), notification.source),
+                        54,
+                    ),
+                    20.0,
+                    y + 18.0,
+                    370.0,
+                    17.0,
+                );
+                if !notification.body.is_empty() {
+                    append_label_at(
+                        &mut section,
+                        &format!("notification-body-{row}"),
+                        truncate_notification_text(&notification.body, 54),
+                        20.0,
+                        y + 34.0,
+                        370.0,
+                        17.0,
+                    );
+                }
+                if notification.dismissed {
+                    append_label_at(
+                        &mut section,
+                        &format!("notification-dismissed-{row}"),
+                        "✓",
+                        408.0,
+                        y + 10.0,
+                        24.0,
+                        24.0,
+                    );
+                } else {
+                    append_control_button(
+                        &mut section,
+                        &format!("notification-dismiss-{row}"),
+                        "×",
+                        404.0,
+                        y + 10.0,
+                        30.0,
+                        30.0,
+                    );
+                }
+            }
+        }
+    }
+
+    let item_count = notifications.map_or(0, <[_]>::len);
+    let page_count = item_count.div_ceil(visible_limit);
+    if page_count > 1 {
+        append_control_button(
+            &mut section,
+            "notifications-previous-page",
+            "‹",
+            20.0,
+            424.0,
+            44.0,
+            30.0,
+        );
+        append_label_at(
+            &mut section,
+            "notifications-page",
+            format!("Page {} of {page_count}", page + 1),
+            112.0,
+            426.0,
+            236.0,
+            24.0,
+        );
+        append_control_button(
+            &mut section,
+            "notifications-next-page",
+            "›",
+            380.0,
+            424.0,
+            44.0,
+            30.0,
+        );
+    }
+    if let Some(message) = message {
+        append_label_at(
+            &mut section,
+            "notifications-message",
+            truncate_notification_text(message, 70),
+            20.0,
+            454.0,
+            404.0,
+            18.0,
+        );
+    }
+    append_status_close_button(&mut section, dimensions.width);
+    window.sections.push(section);
+    window
+}
+
+fn truncate_notification_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let mut shortened = chars.by_ref().take(max_chars).collect::<String>();
+    if chars.next().is_some() {
+        shortened.pop();
+        shortened.push('…');
+    }
+    shortened
+}
+
+fn notification_action_at(
+    snapshot: Option<&NotificationSnapshot>,
+    page: usize,
+    x: f64,
+    y: f64,
+) -> Option<NotificationWidgetAction> {
+    if (20.0..=424.0).contains(&x) && (46.0..=76.0).contains(&y) {
+        return snapshot.map(|snapshot| {
+            NotificationWidgetAction::SetReplaceExisting(!snapshot.replace_existing)
+        });
+    }
+    if (324.0..=424.0).contains(&x) && (106.0..=136.0).contains(&y) {
+        return snapshot
+            .is_some_and(|snapshot| !snapshot.notifications.is_empty())
+            .then_some(NotificationWidgetAction::ClearHistory);
+    }
+    if (424.0..=454.0).contains(&y) {
+        let page_count = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .notifications
+                    .len()
+                    .div_ceil(MAX_VISIBLE_NOTIFICATIONS)
+            })
+            .unwrap_or(0);
+        return match x {
+            20.0..=64.0 if page > 0 => Some(NotificationWidgetAction::PreviousPage),
+            380.0..=424.0 if page + 1 < page_count => Some(NotificationWidgetAction::NextPage),
+            _ => None,
+        };
+    }
+    if !(404.0..=434.0).contains(&x) || !(154.0..=414.0).contains(&y) {
+        return None;
+    }
+    let row = ((y - 154.0) / 54.0) as usize;
+    snapshot?
+        .notifications
+        .get(page.saturating_mul(MAX_VISIBLE_NOTIFICATIONS) + row)
+        .filter(|notification| !notification.dismissed)
+        .map(|notification| NotificationWidgetAction::Dismiss(notification.id))
+}
+
+fn truncate_connected_device_name(name: &str) -> String {
+    const MAX_NAME_CHARS: usize = 34;
+    let mut chars = name.chars();
+    let mut shortened = chars.by_ref().take(MAX_NAME_CHARS).collect::<String>();
+    if chars.next().is_some() {
+        shortened.push('…');
+    }
+    shortened
+}
+
 fn default_audio_device_name(
     devices: &[library::models::AudioDevice],
     default_id: Option<u32>,
@@ -2268,57 +4065,776 @@ fn append_label_at(
     section.elements.push(WindowElement::Label(label));
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum SettingsAction {
-    SetAnchor(library::config::DockAnchor),
-    ToggleAutoHide,
-    ToggleDateTime,
-    ToggleStatusIcons,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopSettingsAction {
+    ChooseWallpaper,
+    ClearWallpaper,
+    ToggleTrash,
     DecreaseIconSize,
     IncreaseIconSize,
+    DecreaseColumns,
+    IncreaseColumns,
+    DecreaseRows,
+    IncreaseRows,
     Apply,
 }
 
-fn settings_action_at(x: f64, y: f64) -> Option<SettingsAction> {
-    if (66.0..=102.0).contains(&y) {
+struct SelectedWallpaper {
+    path: PathBuf,
+    display_name: String,
+}
+
+fn desktop_settings_action_at(x: f64, y: f64) -> Option<DesktopSettingsAction> {
+    if (72.0..=110.0).contains(&y) {
         return match x {
-            20.0..=110.0 => Some(SettingsAction::SetAnchor(
-                library::config::DockAnchor::Bottom,
-            )),
-            116.0..=206.0 => Some(SettingsAction::SetAnchor(library::config::DockAnchor::Top)),
-            212.0..=302.0 => Some(SettingsAction::SetAnchor(library::config::DockAnchor::Left)),
-            308.0..=398.0 => Some(SettingsAction::SetAnchor(
-                library::config::DockAnchor::Right,
-            )),
+            20.0..=292.0 => Some(DesktopSettingsAction::ChooseWallpaper),
+            300.0..=400.0 => Some(DesktopSettingsAction::ClearWallpaper),
             _ => None,
         };
     }
-    if (120.0..=156.0).contains(&y) && (20.0..=400.0).contains(&x) {
-        return Some(SettingsAction::ToggleAutoHide);
-    }
-    if (168.0..=204.0).contains(&y) && (20.0..=400.0).contains(&x) {
-        return Some(SettingsAction::ToggleDateTime);
-    }
-    if (216.0..=252.0).contains(&y) && (20.0..=400.0).contains(&x) {
-        return Some(SettingsAction::ToggleStatusIcons);
-    }
-    if (272.0..=320.0).contains(&y) {
+    if (128.0..=166.0).contains(&y) {
         return match x {
-            300.0..=346.0 => Some(SettingsAction::DecreaseIconSize),
-            352.0..=398.0 => Some(SettingsAction::IncreaseIconSize),
+            300.0..=346.0 => Some(DesktopSettingsAction::DecreaseIconSize),
+            354.0..=400.0 => Some(DesktopSettingsAction::IncreaseIconSize),
             _ => None,
         };
     }
-    if (348.0..=392.0).contains(&y) && (140.0..=280.0).contains(&x) {
+    if (184.0..=222.0).contains(&y) {
+        return match x {
+            300.0..=346.0 => Some(DesktopSettingsAction::DecreaseColumns),
+            354.0..=400.0 => Some(DesktopSettingsAction::IncreaseColumns),
+            _ => None,
+        };
+    }
+    if (240.0..=278.0).contains(&y) {
+        return match x {
+            300.0..=346.0 => Some(DesktopSettingsAction::DecreaseRows),
+            354.0..=400.0 => Some(DesktopSettingsAction::IncreaseRows),
+            _ => None,
+        };
+    }
+    if (296.0..=334.0).contains(&y) && (20.0..=400.0).contains(&x) {
+        return Some(DesktopSettingsAction::ToggleTrash);
+    }
+    ((140.0..=280.0).contains(&x) && (356.0..=398.0).contains(&y))
+        .then_some(DesktopSettingsAction::Apply)
+}
+
+fn desktop_settings_window(
+    config: &library::desktop_config::DesktopConfig,
+    message: Option<&str>,
+) -> GuiWindow {
+    let dimensions = WindowDimensions::new(420.0, 440.0);
+    let mut window =
+        GuiWindow::new(Point::new(0.0, 0.0), dimensions).with_corner_radius(PANEL_CORNER_RADIUS);
+    window.id = Some("desktop-settings-widget".to_owned());
+    window.texture = Some(library::gui::CustomTexture::new(PANEL_BACKGROUND_TEXTURE));
+    let mut section =
+        WindowSection::new("desktop-settings-content", Point::new(0.0, 0.0), dimensions);
+    section.border_style = WindowBorderStyle::None;
+
+    append_label_at(
+        &mut section,
+        "desktop-settings-title",
+        "Desktop settings",
+        20.0,
+        10.0,
+        300.0,
+        32.0,
+    );
+    let wallpaper_label = config
+        .wallpaper_display_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            config
+                .wallpaper_path
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+        })
+        .map(|name| format!("Wallpaper · {name}"))
+        .unwrap_or_else(|| "Wallpaper · None".to_owned());
+    append_label_at(
+        &mut section,
+        "desktop-settings-wallpaper-path",
+        wallpaper_label,
+        20.0,
+        42.0,
+        380.0,
+        26.0,
+    );
+    append_control_button(
+        &mut section,
+        "desktop-settings-choose-wallpaper",
+        "Choose image…",
+        20.0,
+        74.0,
+        270.0,
+        34.0,
+    );
+    append_control_button(
+        &mut section,
+        "desktop-settings-clear-wallpaper",
+        "Clear",
+        300.0,
+        74.0,
+        100.0,
+        34.0,
+    );
+    for (id, label, y, value) in [
+        (
+            "desktop-settings-icon-size",
+            "Icon size",
+            130.0,
+            format!("{} px", config.icon_size),
+        ),
+        (
+            "desktop-settings-columns",
+            "Grid columns",
+            186.0,
+            config.grid_columns.to_string(),
+        ),
+        (
+            "desktop-settings-rows",
+            "Grid rows",
+            242.0,
+            config.grid_rows.to_string(),
+        ),
+    ] {
+        append_label_at(
+            &mut section,
+            id,
+            format!("{label} · {value}"),
+            20.0,
+            y,
+            270.0,
+            36.0,
+        );
+    }
+    append_control_button(
+        &mut section,
+        "desktop-settings-show-trash",
+        if config.show_trash {
+            "Show Trash · On"
+        } else {
+            "Show Trash · Off"
+        },
+        20.0,
+        296.0,
+        380.0,
+        38.0,
+    );
+    for (id, label, x, y) in [
+        ("desktop-settings-icon-smaller", "−", 300.0, 130.0),
+        ("desktop-settings-icon-larger", "+", 354.0, 130.0),
+        ("desktop-settings-columns-smaller", "−", 300.0, 186.0),
+        ("desktop-settings-columns-larger", "+", 354.0, 186.0),
+        ("desktop-settings-rows-smaller", "−", 300.0, 242.0),
+        ("desktop-settings-rows-larger", "+", 354.0, 242.0),
+    ] {
+        append_control_button(&mut section, id, label, x, y, 46.0, 36.0);
+    }
+    append_control_button(
+        &mut section,
+        "desktop-settings-apply",
+        "Apply",
+        140.0,
+        356.0,
+        140.0,
+        42.0,
+    );
+    if let Some(message) = message {
+        append_label_at(
+            &mut section,
+            "desktop-settings-message",
+            message,
+            20.0,
+            404.0,
+            380.0,
+            24.0,
+        );
+    }
+    append_status_close_button(&mut section, dimensions.width);
+    window.sections.push(section);
+    window
+}
+
+fn choose_desktop_wallpaper() -> Result<Option<SelectedWallpaper>, String> {
+    const MAX_WALLPAPER_PIXELS: u64 = 32_000_000;
+    let output = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--title=Choose desktop wallpaper",
+            "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif",
+        ])
+        .output()
+        .map_err(|error| format!("Could not start zenity: {error}"))?;
+    if !output.status.success() {
+        return if output.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        };
+    }
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(selected);
+    if !path.is_file() {
+        return Err("Selected wallpaper is not a regular file".to_owned());
+    }
+    let display_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Selected image".to_owned());
+    let (width, height) = image::image_dimensions(&path)
+        .map_err(|error| format!("Could not read image dimensions: {error}"))?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_WALLPAPER_PIXELS {
+        return Err("Wallpaper dimensions exceed the supported 32-megapixel limit".to_owned());
+    }
+    library::desktop_config::persist_wallpaper(&path)
+        .map(|path| Some(SelectedWallpaper { path, display_name }))
+        .map_err(|error| format!("Could not copy wallpaper into Dock settings: {error}"))
+}
+
+fn drain_desktop_wallpaper_updates(widget: &mut StatusWidget) {
+    while let Ok(result) = widget.desktop_wallpaper_rx.try_recv() {
+        widget.wallpaper_picker_open = false;
+        match result {
+            Ok(Some(selected)) => {
+                if let Some(config) = widget.desktop_config.as_mut() {
+                    config.wallpaper_path = Some(selected.path);
+                    config.wallpaper_display_name = Some(selected.display_name);
+                    widget.desktop_settings_message = None;
+                    widget.redraw_pending = true;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => widget.desktop_settings_message = Some(error),
+        }
+    }
+}
+
+fn settings_action_at(x: f64, y: f64, tab: SettingsTab) -> Option<SettingsAction> {
+    if (12.0..=138.0).contains(&x) {
+        for (index, candidate) in SettingsTab::ALL.into_iter().enumerate() {
+            let top = 50.0 + index as f64 * 26.0;
+            if (top..=top + 23.0).contains(&y) {
+                return Some(SettingsAction::SelectTab(candidate));
+            }
+        }
+    }
+    if (250.0..=400.0).contains(&x) && (454.0..=496.0).contains(&y) {
         return Some(SettingsAction::Apply);
+    }
+
+    match tab {
+        SettingsTab::Dock => {
+            if (106.0..=140.0).contains(&y) {
+                return match x {
+                    150.0..=254.0 => Some(SettingsAction::SetAnchor(
+                        library::config::DockAnchor::Bottom,
+                    )),
+                    264.0..=368.0 => {
+                        Some(SettingsAction::SetAnchor(library::config::DockAnchor::Top))
+                    }
+                    _ => None,
+                };
+            }
+            if (146.0..=180.0).contains(&y) {
+                return match x {
+                    150.0..=254.0 => {
+                        Some(SettingsAction::SetAnchor(library::config::DockAnchor::Left))
+                    }
+                    264.0..=368.0 => Some(SettingsAction::SetAnchor(
+                        library::config::DockAnchor::Right,
+                    )),
+                    _ => None,
+                };
+            }
+            if (190.0..=226.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleAutoHide);
+            }
+            if (252.0..=288.0).contains(&y) {
+                return match x {
+                    426.0..=474.0 => Some(SettingsAction::DecreaseIconSize),
+                    480.0..=528.0 => Some(SettingsAction::IncreaseIconSize),
+                    _ => None,
+                };
+            }
+        }
+        SettingsTab::Layout => {
+            for (row_y, decrease, increase_action) in [
+                (
+                    76.0,
+                    SettingsAction::DecreaseDockMargin,
+                    SettingsAction::IncreaseDockMargin,
+                ),
+                (
+                    128.0,
+                    SettingsAction::DecreaseDockSpacing,
+                    SettingsAction::IncreaseDockSpacing,
+                ),
+                (
+                    180.0,
+                    SettingsAction::DecreaseStatusStripGap,
+                    SettingsAction::IncreaseStatusStripGap,
+                ),
+                (
+                    232.0,
+                    SettingsAction::DecreaseDateTimeGap,
+                    SettingsAction::IncreaseDateTimeGap,
+                ),
+                (
+                    284.0,
+                    SettingsAction::DecreaseRunningAppsGap,
+                    SettingsAction::IncreaseRunningAppsGap,
+                ),
+                (
+                    336.0,
+                    SettingsAction::DecreaseSystemTrayGap,
+                    SettingsAction::IncreaseSystemTrayGap,
+                ),
+            ] {
+                if let Some(is_increase) = adjustment_direction_at(x, y, row_y) {
+                    return Some(if is_increase {
+                        increase_action
+                    } else {
+                        decrease
+                    });
+                }
+            }
+        }
+        SettingsTab::AppTray => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleAppTrayBorder);
+            }
+            if (144.0..=180.0).contains(&y) {
+                return match x {
+                    426.0..=474.0 => Some(SettingsAction::DecreaseAppTrayBorderThickness),
+                    480.0..=528.0 => Some(SettingsAction::IncreaseAppTrayBorderThickness),
+                    _ => None,
+                };
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 196.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseRunningAppsGap
+                } else {
+                    SettingsAction::DecreaseRunningAppsGap
+                });
+            }
+        }
+        SettingsTab::Systray => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleStatusIcons);
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 134.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseSystemTrayGap
+                } else {
+                    SettingsAction::DecreaseSystemTrayGap
+                });
+            }
+        }
+        SettingsTab::Time => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleDateTime);
+            }
+            if (144.0..=180.0).contains(&y) {
+                return match x {
+                    426.0..=474.0 => Some(SettingsAction::DecreaseTimeFontSize),
+                    480.0..=528.0 => Some(SettingsAction::IncreaseTimeFontSize),
+                    _ => None,
+                };
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 196.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseDateTimeGap
+                } else {
+                    SettingsAction::DecreaseDateTimeGap
+                });
+            }
+            for (field, row_y) in [
+                (SettingsNumericField::TimeOffsetX, 248.0),
+                (SettingsNumericField::TimeOffsetY, 300.0),
+            ] {
+                if let Some(increase) = adjustment_direction_at(x, y, row_y) {
+                    return Some(SettingsAction::AdjustPosition(field, increase));
+                }
+            }
+        }
+        SettingsTab::Date => {
+            if (82.0..=118.0).contains(&y) {
+                return match x {
+                    426.0..=474.0 => Some(SettingsAction::DecreaseDateFontSize),
+                    480.0..=528.0 => Some(SettingsAction::IncreaseDateFontSize),
+                    _ => None,
+                };
+            }
+            for (field, row_y) in [
+                (SettingsNumericField::DateOffsetX, 134.0),
+                (SettingsNumericField::DateOffsetY, 186.0),
+            ] {
+                if let Some(increase) = adjustment_direction_at(x, y, row_y) {
+                    return Some(SettingsAction::AdjustPosition(field, increase));
+                }
+            }
+        }
+        SettingsTab::User => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleAccountRow);
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 134.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseAccountFontSize
+                } else {
+                    SettingsAction::DecreaseAccountFontSize
+                });
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 186.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseAccountOffsetY
+                } else {
+                    SettingsAction::DecreaseAccountOffsetY
+                });
+            }
+            if let Some(increase) = adjustment_direction_at(x, y, 238.0) {
+                return Some(if increase {
+                    SettingsAction::IncreaseAccountOffsetX
+                } else {
+                    SettingsAction::DecreaseAccountOffsetX
+                });
+            }
+        }
+        SettingsTab::Desktop => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleDesktop);
+            }
+            if (134.0..=170.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleDesktopGridLines);
+            }
+            if (186.0..=224.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::OpenDesktopSettings);
+            }
+        }
+        SettingsTab::Effects => {
+            if (82.0..=118.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleClickAnimation);
+            }
+            if (134.0..=170.0).contains(&y) && (150.0..=538.0).contains(&x) {
+                return Some(SettingsAction::ToggleBounceAnimation);
+            }
+        }
+        widget_tab => return widget_settings_action_at(widget_tab, x, y),
     }
     None
 }
 
-fn settings_window(config: &library::config::DockConfig, message: Option<&str>) -> GuiWindow {
+fn settings_drag_handle_at(x: f64, y: f64) -> bool {
+    (150.0..=500.0).contains(&x) && (0.0..=44.0).contains(&y)
+}
+
+fn should_apply_settings_motion(
+    is_settings: bool,
+    last_motion_index: Option<usize>,
+    event_index: usize,
+) -> bool {
+    !is_settings || last_motion_index == Some(event_index)
+}
+
+fn settings_drag_position(
+    window_position: (i32, i32),
+    pointer_position: (f64, f64),
+    grab_offset: (f64, f64),
+    output_size: (i32, i32),
+    window_size: (i32, i32),
+) -> (i32, i32) {
+    let max_x = (output_size.0 - window_size.0).max(0) as f64;
+    let max_y = (output_size.1 - window_size.1).max(0) as f64;
+    let current_position = (
+        window_position.0.clamp(0, max_x as i32),
+        window_position.1.clamp(0, max_y as i32),
+    );
+    if !pointer_position.0.is_finite()
+        || !pointer_position.1.is_finite()
+        || !grab_offset.0.is_finite()
+        || !grab_offset.1.is_finite()
+        || pointer_position.0 < -2.0
+        || pointer_position.1 < -2.0
+        || pointer_position.0 > window_size.0 as f64 + 2.0
+        || pointer_position.1 > window_size.1 as f64 + 2.0
+    {
+        return current_position;
+    }
+    (
+        (window_position.0 as f64 + pointer_position.0 - grab_offset.0)
+            .round()
+            .clamp(0.0, max_x) as i32,
+        (window_position.1 as f64 + pointer_position.1 - grab_offset.1)
+            .round()
+            .clamp(0.0, max_y) as i32,
+    )
+}
+
+fn widget_settings_action_at(tab: SettingsTab, x: f64, y: f64) -> Option<SettingsAction> {
+    if !(150.0..=538.0).contains(&x) {
+        return None;
+    }
+    if tab == SettingsTab::Volume {
+        if let Some(increase) = adjustment_direction_at(x, y, 76.0) {
+            return Some(if increase {
+                SettingsAction::IncreaseWidgetMargin
+            } else {
+                SettingsAction::DecreaseWidgetMargin
+            });
+        }
+        if (128.0..=164.0).contains(&y) {
+            return Some(SettingsAction::ToggleVolumeCloseButton);
+        }
+        if (178.0..=214.0).contains(&y) {
+            return Some(SettingsAction::ToggleVolumeRefreshButton);
+        }
+        if let Some(increase) = adjustment_direction_at(x, y, 228.0) {
+            return Some(if increase {
+                SettingsAction::IncreaseVolumeRefreshInterval
+            } else {
+                SettingsAction::DecreaseVolumeRefreshInterval
+            });
+        }
+        return None;
+    }
+
+    let mut row = 76.0;
+    if let Some(increase) = adjustment_direction_at(x, y, row) {
+        return Some(if increase {
+            SettingsAction::IncreaseWidgetMargin
+        } else {
+            SettingsAction::DecreaseWidgetMargin
+        });
+    }
+    row += 52.0;
+    if tab.supports_corner_radius() {
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseWidgetCornerRadius
+            } else {
+                SettingsAction::DecreaseWidgetCornerRadius
+            });
+        }
+        row += 52.0;
+    }
+    if tab.supports_font_scale() {
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseWidgetFontScale
+            } else {
+                SettingsAction::DecreaseWidgetFontScale
+            });
+        }
+        row += 52.0;
+    }
+    if tab == SettingsTab::Network {
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseNetworkWidth
+            } else {
+                SettingsAction::DecreaseNetworkWidth
+            });
+        }
+        row += 52.0;
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseNetworkHeight
+            } else {
+                SettingsAction::DecreaseNetworkHeight
+            });
+        }
+        row += 52.0;
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseNetworkRefresh
+            } else {
+                SettingsAction::DecreaseNetworkRefresh
+            });
+        }
+    } else if tab == SettingsTab::Monitor {
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseMonitorRefresh
+            } else {
+                SettingsAction::DecreaseMonitorRefresh
+            });
+        }
+    } else if matches!(
+        tab,
+        SettingsTab::Bluetooth | SettingsTab::Devices | SettingsTab::Notifications
+    ) {
+        if let Some(increase) = adjustment_direction_at(x, y, row) {
+            return Some(if increase {
+                SettingsAction::IncreaseWidgetVisibleItems
+            } else {
+                SettingsAction::DecreaseWidgetVisibleItems
+            });
+        }
+    }
+    None
+}
+
+fn adjustment_direction_at(x: f64, y: f64, row_y: f64) -> Option<bool> {
+    if !(row_y..=row_y + 36.0).contains(&y) {
+        return None;
+    }
+    match x {
+        426.0..=474.0 => Some(false),
+        480.0..=528.0 => Some(true),
+        _ => None,
+    }
+}
+
+fn append_settings_adjustment_row(
+    section: &mut WindowSection<WindowElement<String>>,
+    id: &str,
+    label: &str,
+    value: &str,
+    y: f64,
+) {
+    append_label_at(
+        section,
+        &format!("settings-{id}-value"),
+        format!("{label} · {value}"),
+        154.0,
+        y,
+        264.0,
+        36.0,
+    );
+    append_control_button(
+        section,
+        &format!("settings-{id}-smaller"),
+        "−",
+        426.0,
+        y,
+        48.0,
+        36.0,
+    );
+    append_control_button(
+        section,
+        &format!("settings-{id}-larger"),
+        "+",
+        480.0,
+        y,
+        48.0,
+        36.0,
+    );
+}
+
+fn append_settings_position_row(
+    section: &mut WindowSection<WindowElement<String>>,
+    field: SettingsNumericField,
+    label: &str,
+    value: i32,
+    y: f64,
+    editing: Option<&(SettingsNumericField, String)>,
+) {
+    append_label_at(
+        section,
+        &format!("{}-label", field.id()),
+        label,
+        154.0,
+        y,
+        184.0,
+        36.0,
+    );
+    let mut input = TextField::new(
+        field.id(),
+        Point::new(344.0, y),
+        WindowDimensions::new(74.0, 36.0),
+    );
+    let is_editing = editing.is_some_and(|(active, _)| *active == field);
+    input.value = editing
+        .filter(|(active, _)| *active == field)
+        .map(|(_, text)| text.clone())
+        .unwrap_or_else(|| value.to_string());
+    input.placeholder = "0".to_owned();
+    input.cursor_position = input.value.chars().count();
+    input.max_length = Some(
+        field
+            .bounds()
+            .0
+            .to_string()
+            .len()
+            .max(field.bounds().1.to_string().len()),
+    );
+    input.focused = is_editing;
+    section
+        .elements
+        .push(WindowElement::TextField(Box::new(input)));
+    append_control_button(
+        section,
+        &format!("{}-smaller", field.id()),
+        "−",
+        426.0,
+        y,
+        48.0,
+        36.0,
+    );
+    append_control_button(
+        section,
+        &format!("{}-larger", field.id()),
+        "+",
+        480.0,
+        y,
+        48.0,
+        36.0,
+    );
+}
+
+fn settings_numeric_field_at(x: f64, y: f64, tab: SettingsTab) -> Option<SettingsNumericField> {
+    if !(344.0..=418.0).contains(&x) {
+        return None;
+    }
+    let rows = match tab {
+        SettingsTab::Layout => &[
+            (SettingsNumericField::DockMargin, 76.0),
+            (SettingsNumericField::DockSpacing, 128.0),
+            (SettingsNumericField::StatusStripGap, 180.0),
+            (SettingsNumericField::DateTimeGap, 232.0),
+            (SettingsNumericField::RunningAppsGap, 284.0),
+            (SettingsNumericField::SystemTrayGap, 336.0),
+        ][..],
+        SettingsTab::AppTray => &[(SettingsNumericField::RunningAppsGap, 196.0)][..],
+        SettingsTab::Systray => &[(SettingsNumericField::SystemTrayGap, 134.0)][..],
+        SettingsTab::Time => &[
+            (SettingsNumericField::DateTimeGap, 196.0),
+            (SettingsNumericField::TimeOffsetX, 248.0),
+            (SettingsNumericField::TimeOffsetY, 300.0),
+        ][..],
+        SettingsTab::Date => &[
+            (SettingsNumericField::DateOffsetX, 134.0),
+            (SettingsNumericField::DateOffsetY, 186.0),
+        ][..],
+        SettingsTab::User => &[
+            (SettingsNumericField::AccountOffsetY, 186.0),
+            (SettingsNumericField::AccountOffsetX, 238.0),
+        ][..],
+        _ => &[][..],
+    };
+    rows.iter()
+        .find_map(|(field, top)| (y >= *top && y <= *top + 36.0).then_some(*field))
+}
+
+fn settings_window(
+    config: &library::config::DockConfig,
+    desktop_enabled: bool,
+    message: Option<&str>,
+    tab: SettingsTab,
+    widget_settings: Option<&WidgetSettings>,
+    numeric_edit: Option<&(SettingsNumericField, String)>,
+) -> GuiWindow {
     use library::config::DockAnchor;
 
-    let dimensions = WindowDimensions::new(420.0, 420.0);
+    let dimensions = WindowDimensions::new(560.0, 520.0);
     let mut window =
         GuiWindow::new(Point::new(0.0, 0.0), dimensions).with_corner_radius(PANEL_CORNER_RADIUS);
     window.id = Some("settings-widget".to_owned());
@@ -2329,95 +4845,365 @@ fn settings_window(config: &library::config::DockConfig, message: Option<&str>) 
     append_label_at(
         &mut section,
         "settings-title",
-        "Settings",
-        20.0,
+        "Dock settings",
+        150.0,
         10.0,
-        280.0,
+        320.0,
         32.0,
     );
-    append_label_at(
-        &mut section,
-        "settings-anchor-title",
-        "Dock position",
-        20.0,
-        42.0,
-        260.0,
-        24.0,
-    );
-    for (anchor, id, x, name) in [
-        (DockAnchor::Bottom, "settings-anchor-bottom", 20.0, "Bottom"),
-        (DockAnchor::Top, "settings-anchor-top", 116.0, "Top"),
-        (DockAnchor::Left, "settings-anchor-left", 212.0, "Left"),
-        (DockAnchor::Right, "settings-anchor-right", 308.0, "Right"),
-    ] {
-        let label = if config.anchor == anchor {
-            format!("✓ {name}")
+    for (index, candidate) in SettingsTab::ALL.into_iter().enumerate() {
+        let label = if candidate == tab {
+            format!("› {}", candidate.label())
         } else {
-            name.to_owned()
+            candidate.label().to_owned()
         };
-        append_control_button(&mut section, id, &label, x, 68.0, 90.0, 34.0);
+        append_control_button(
+            &mut section,
+            &format!("settings-tab-{}", candidate.slug()),
+            &label,
+            12.0,
+            50.0 + index as f64 * 26.0,
+            126.0,
+            23.0,
+        );
     }
-    append_control_button(
-        &mut section,
-        "settings-auto-hide",
-        &format!("Auto-hide · {}", on_off(config.auto_hide_enabled)),
-        20.0,
-        120.0,
-        380.0,
-        36.0,
-    );
-    append_control_button(
-        &mut section,
-        "settings-date-time",
-        &format!("Date and time · {}", on_off(config.date_time_block_enabled)),
-        20.0,
-        168.0,
-        380.0,
-        36.0,
-    );
-    append_control_button(
-        &mut section,
-        "settings-status-icons",
-        &format!("Status icons · {}", on_off(config.dashed_block_enabled)),
-        20.0,
-        216.0,
-        380.0,
-        36.0,
-    );
     append_label_at(
         &mut section,
-        "settings-icon-size",
-        format!("Dock icon size · {} px", config.icon_size),
-        20.0,
-        278.0,
-        270.0,
-        36.0,
+        "settings-page-title",
+        format!("{} settings", tab.label()),
+        150.0,
+        48.0,
+        330.0,
+        26.0,
     );
-    append_control_button(
-        &mut section,
-        "settings-icon-smaller",
-        "−",
-        300.0,
-        278.0,
-        46.0,
-        36.0,
-    );
-    append_control_button(
-        &mut section,
-        "settings-icon-larger",
-        "+",
-        354.0,
-        278.0,
-        46.0,
-        36.0,
-    );
+
+    match tab {
+        SettingsTab::Dock => {
+            append_label_at(
+                &mut section,
+                "settings-anchor-title",
+                "Dock position",
+                154.0,
+                78.0,
+                250.0,
+                22.0,
+            );
+            for (anchor, id, x, y, name) in [
+                (
+                    DockAnchor::Bottom,
+                    "settings-anchor-bottom",
+                    150.0,
+                    106.0,
+                    "Bottom",
+                ),
+                (DockAnchor::Top, "settings-anchor-top", 264.0, 106.0, "Top"),
+                (
+                    DockAnchor::Left,
+                    "settings-anchor-left",
+                    150.0,
+                    146.0,
+                    "Left",
+                ),
+                (
+                    DockAnchor::Right,
+                    "settings-anchor-right",
+                    264.0,
+                    146.0,
+                    "Right",
+                ),
+            ] {
+                let label = if config.anchor == anchor {
+                    format!("✓ {name}")
+                } else {
+                    name.to_owned()
+                };
+                append_control_button(&mut section, id, &label, x, y, 104.0, 34.0);
+            }
+            append_control_button(
+                &mut section,
+                "settings-auto-hide",
+                &format!("Auto-hide · {}", on_off(config.auto_hide_enabled)),
+                150.0,
+                190.0,
+                378.0,
+                36.0,
+            );
+            append_settings_adjustment_row(
+                &mut section,
+                "icon-size",
+                "Dock icon size",
+                &format!("{} px", config.icon_size),
+                252.0,
+            );
+        }
+        SettingsTab::Layout => {
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DockMargin,
+                "Dock edge margin",
+                config.margin,
+                76.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DockSpacing,
+                "Dock icon spacing",
+                config.spacing as i32,
+                128.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::StatusStripGap,
+                "Status strip gap",
+                config.dashed_block_gap_from_dock as i32,
+                180.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DateTimeGap,
+                "Time/date block gap",
+                config.date_time_block_gap_from_dock as i32,
+                232.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::RunningAppsGap,
+                "Running-app grid gap",
+                config.running_apps_block_gap_from_dock as i32,
+                284.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::SystemTrayGap,
+                "System tray gap",
+                config.system_tray_gap_from_dock as i32,
+                336.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::AppTray => {
+            append_control_button(
+                &mut section,
+                "settings-app-tray-border",
+                &format!(
+                    "Running-app border · {}",
+                    on_off(config.running_apps_block_border_enabled)
+                ),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_settings_adjustment_row(
+                &mut section,
+                "app-tray-border-thickness",
+                "Border thickness",
+                &format!("{} px", config.running_apps_block_border_thickness),
+                144.0,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::RunningAppsGap,
+                "Grid gap from dock",
+                config.running_apps_block_gap_from_dock as i32,
+                196.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::Systray => {
+            append_control_button(
+                &mut section,
+                "settings-status-icons",
+                &format!("Status icon tray · {}", on_off(config.dashed_block_enabled)),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::SystemTrayGap,
+                "Gap from dock",
+                config.system_tray_gap_from_dock as i32,
+                134.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::Time => {
+            append_control_button(
+                &mut section,
+                "settings-date-time",
+                &format!("Clock block · {}", on_off(config.date_time_block_enabled)),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_settings_adjustment_row(
+                &mut section,
+                "time-font-size",
+                "Time font size",
+                &format!("{} pt", config.date_time_block_time_font_size),
+                144.0,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DateTimeGap,
+                "Gap from dock",
+                config.date_time_block_gap_from_dock as i32,
+                196.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::TimeOffsetX,
+                "Time horizontal offset",
+                config.date_time_block_time_offset_x,
+                248.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::TimeOffsetY,
+                "Time vertical offset",
+                config.date_time_block_time_offset_y_for_anchor(),
+                300.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::Date => {
+            append_settings_adjustment_row(
+                &mut section,
+                "date-font-size",
+                "Date font size",
+                &format!("{} pt", config.date_time_block_date_font_size),
+                82.0,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DateOffsetX,
+                "Date horizontal offset",
+                config.date_time_block_date_offset_x,
+                134.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::DateOffsetY,
+                "Date vertical offset",
+                config.date_time_block_date_offset_y,
+                186.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::User => {
+            append_control_button(
+                &mut section,
+                "settings-account-row",
+                &format!(
+                    "Username and account menu · {}",
+                    on_off(config.date_time_block_account_enabled)
+                ),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_settings_adjustment_row(
+                &mut section,
+                "account-font-size",
+                "Username font size",
+                &format!("{} px", config.date_time_block_account_font_size),
+                134.0,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::AccountOffsetY,
+                "Username vertical offset",
+                config.date_time_block_account_offset_y_for_anchor(),
+                186.0,
+                numeric_edit,
+            );
+            append_settings_position_row(
+                &mut section,
+                SettingsNumericField::AccountOffsetX,
+                "Username horizontal offset",
+                config.date_time_block_account_offset_x,
+                238.0,
+                numeric_edit,
+            );
+        }
+        SettingsTab::Desktop => {
+            append_control_button(
+                &mut section,
+                "settings-desktop-enabled",
+                &format!("Desktop grid · {}", on_off(desktop_enabled)),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_control_button(
+                &mut section,
+                "settings-desktop-grid-lines",
+                &format!(
+                    "Desktop grid lines · {}",
+                    on_off(config.desktop_grid_lines_enabled)
+                ),
+                150.0,
+                134.0,
+                378.0,
+                36.0,
+            );
+            append_control_button(
+                &mut section,
+                "settings-desktop-open",
+                "Open Desktop Settings…",
+                150.0,
+                186.0,
+                378.0,
+                38.0,
+            );
+        }
+        SettingsTab::Effects => {
+            append_control_button(
+                &mut section,
+                "settings-click-animation",
+                &format!("Click animation · {}", on_off(config.click_animation)),
+                150.0,
+                82.0,
+                378.0,
+                36.0,
+            );
+            append_control_button(
+                &mut section,
+                "settings-bounce-animation",
+                &format!("Launch bounce · {}", on_off(config.bounce_animation)),
+                150.0,
+                134.0,
+                378.0,
+                36.0,
+            );
+        }
+        widget_tab => append_widget_settings_page(
+            &mut section,
+            widget_tab,
+            widget_settings.unwrap_or(&WidgetSettings::default()),
+        ),
+    }
+
     append_control_button(
         &mut section,
         "settings-apply",
         "Apply",
-        140.0,
-        348.0,
-        140.0,
+        250.0,
+        454.0,
+        150.0,
         42.0,
     );
     if let Some(message) = message {
@@ -2425,15 +5211,133 @@ fn settings_window(config: &library::config::DockConfig, message: Option<&str>) 
             &mut section,
             "settings-message",
             message,
-            20.0,
-            392.0,
-            380.0,
+            150.0,
+            492.0,
+            350.0,
             20.0,
         );
     }
-    append_status_close_button(&mut section, 420.0);
+    append_status_close_button(&mut section, 560.0);
     window.sections.push(section);
     window
+}
+
+fn append_widget_settings_page(
+    section: &mut WindowSection<WindowElement<String>>,
+    tab: SettingsTab,
+    settings: &WidgetSettings,
+) {
+    let mut row = 76.0;
+    append_settings_adjustment_row(
+        section,
+        "widget-margin",
+        "Panel margin",
+        &format!("{} px", settings.panel_margin.unwrap_or(12)),
+        row,
+    );
+    row += 52.0;
+    if tab.supports_corner_radius() {
+        append_settings_adjustment_row(
+            section,
+            "widget-corner-radius",
+            "Corner radius",
+            &format!(
+                "{} px",
+                settings.corner_radius.unwrap_or(12.0).round() as u32
+            ),
+            row,
+        );
+        row += 52.0;
+    }
+    if tab.supports_font_scale() {
+        append_settings_adjustment_row(
+            section,
+            "widget-font-scale",
+            "Text scale",
+            &format!("{:.1}×", settings.font_scale.unwrap_or(1.0)),
+            row,
+        );
+        row += 52.0;
+    }
+    match tab {
+        SettingsTab::Network => {
+            append_settings_adjustment_row(
+                section,
+                "network-width",
+                "Panel width",
+                &format!("{} px", settings.panel_width.unwrap_or(NETWORK_PANEL_WIDTH)),
+                row,
+            );
+            row += 52.0;
+            append_settings_adjustment_row(
+                section,
+                "network-height",
+                "Panel height",
+                &format!(
+                    "{} px",
+                    settings.panel_height.unwrap_or(NETWORK_PANEL_HEIGHT)
+                ),
+                row,
+            );
+            row += 52.0;
+            append_settings_adjustment_row(
+                section,
+                "network-refresh",
+                "Refresh interval",
+                &format!("{} ms", settings.refresh_interval_ms.unwrap_or(1_000)),
+                row,
+            );
+        }
+        SettingsTab::Bluetooth | SettingsTab::Devices | SettingsTab::Notifications => {
+            append_settings_adjustment_row(
+                section,
+                "widget-visible-items",
+                "Visible items",
+                &settings
+                    .max_visible_items
+                    .unwrap_or(MAX_VISIBLE_NOTIFICATIONS)
+                    .clamp(1, MAX_VISIBLE_NOTIFICATIONS)
+                    .to_string(),
+                row,
+            );
+        }
+        SettingsTab::Volume => {
+            let volume = settings.mounted_volumes_widget.clone().unwrap_or_default();
+            append_control_button(
+                section,
+                "settings-volume-close-button",
+                &format!("Close button · {}", on_off(volume.close_button_enabled)),
+                150.0,
+                128.0,
+                378.0,
+                36.0,
+            );
+            append_control_button(
+                section,
+                "settings-volume-refresh-button",
+                &format!("Refresh button · {}", on_off(volume.refresh_button_enabled)),
+                150.0,
+                178.0,
+                378.0,
+                36.0,
+            );
+            append_settings_adjustment_row(
+                section,
+                "volume-refresh-interval",
+                "Refresh interval",
+                &format!("{} ms", volume.refresh_interval_ms),
+                228.0,
+            );
+        }
+        SettingsTab::Monitor => append_settings_adjustment_row(
+            section,
+            "monitor-refresh",
+            "Refresh interval",
+            &format!("{} ms", settings.refresh_interval_ms.unwrap_or(1_000)),
+            row,
+        ),
+        _ => {}
+    }
 }
 
 fn on_off(enabled: bool) -> &'static str {
@@ -3094,6 +5998,13 @@ impl SeatHandler for StatusWidget {
     ) {
         if capability == Capability::Pointer {
             let _ = self.seat_state.get_pointer(qh, &seat);
+        } else if capability == Capability::Keyboard
+            && matches!(self.kind, StatusWidgetKind::Settings)
+        {
+            match self.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(keyboard) => self.keyboard = Some(keyboard),
+                Err(error) => tracing::warn!(%error, "Could not enable Settings keyboard input"),
+            }
         }
     }
 
@@ -3102,9 +6013,97 @@ impl SeatHandler for StatusWidget {
         _connection: &Connection,
         _qh: &QueueHandle<Self>,
         _seat: WlSeat,
-        _capability: Capability,
+        capability: Capability,
     ) {
         self.audio_dragging = false;
+        if capability == Capability::Keyboard {
+            self.keyboard = None;
+            self.settings_keyboard_focused = false;
+        }
+    }
+}
+
+impl KeyboardHandler for StatusWidget {
+    fn enter(
+        &mut self,
+        _connection: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &WlKeyboard,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        _serial: u32,
+        _raw: &[u32],
+        _keysyms: &[Keysym],
+    ) {
+        if self
+            .layer_surface
+            .as_ref()
+            .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+        {
+            self.settings_keyboard_focused = self.settings_numeric_edit.is_some();
+            self.redraw_pending = true;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _connection: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &WlKeyboard,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        _serial: u32,
+    ) {
+        if self
+            .layer_surface
+            .as_ref()
+            .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+        {
+            self.settings_keyboard_focused = false;
+            self.redraw_pending = true;
+        }
+    }
+
+    fn press_key(
+        &mut self,
+        _connection: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        self.handle_settings_key(event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        connection: &Connection,
+        qh: &QueueHandle<Self>,
+        keyboard: &WlKeyboard,
+        serial: u32,
+        event: KeyEvent,
+    ) {
+        self.press_key(connection, qh, keyboard, serial, event);
+    }
+
+    fn release_key(
+        &mut self,
+        _connection: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &WlKeyboard,
+        _serial: u32,
+        _event: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _connection: &Connection,
+        _qh: &QueueHandle<Self>,
+        _keyboard: &WlKeyboard,
+        _serial: u32,
+        _modifiers: Modifiers,
+        _raw_modifiers: RawModifiers,
+        _layout: u32,
+    ) {
     }
 }
 
@@ -3123,8 +6122,17 @@ impl PointerHandler for StatusWidget {
         else {
             return;
         };
+        let drag_frame_origin = self.window_position;
+        let last_settings_motion = matches!(self.kind, StatusWidgetKind::Settings)
+            .then(|| {
+                events.iter().rposition(|event| {
+                    event.surface.id() == surface_id
+                        && matches!(&event.kind, PointerEventKind::Motion { .. })
+                })
+            })
+            .flatten();
 
-        for event in events {
+        for (event_index, event) in events.iter().enumerate() {
             let event_on_surface = event.surface.id() == surface_id;
             if matches!(
                 &event.kind,
@@ -3135,6 +6143,7 @@ impl PointerHandler for StatusWidget {
             ) {
                 let close_was_pressed = std::mem::replace(&mut self.pressed_close, false);
                 self.audio_dragging = false;
+                self.settings_drag_offset = None;
                 if close_was_pressed {
                     self.redraw_pending = true;
                     if event_on_surface && self.close_button_at(event.position.0, event.position.1)
@@ -3168,8 +6177,18 @@ impl PointerHandler for StatusWidget {
                         self.handle_pointer_press(event.position.0, event.position.1);
                     }
                 }
-                PointerEventKind::Motion { .. } => {
-                    self.handle_pointer_motion(event.position.0, event.position.1)
+                PointerEventKind::Motion { .. }
+                    if should_apply_settings_motion(
+                        matches!(self.kind, StatusWidgetKind::Settings),
+                        last_settings_motion,
+                        event_index,
+                    ) =>
+                {
+                    self.handle_pointer_motion(
+                        event.position.0,
+                        event.position.1,
+                        drag_frame_origin,
+                    )
                 }
                 _ => {}
             }
@@ -3237,25 +6256,33 @@ smithay_client_toolkit::delegate_compositor!(StatusWidget);
 smithay_client_toolkit::delegate_layer!(StatusWidget);
 smithay_client_toolkit::delegate_output!(StatusWidget);
 smithay_client_toolkit::delegate_seat!(StatusWidget);
+smithay_client_toolkit::delegate_keyboard!(StatusWidget);
 smithay_client_toolkit::delegate_pointer!(StatusWidget);
 smithay_client_toolkit::delegate_dmabuf!(StatusWidget);
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::{
         apply_audio_action_to_snapshot, apply_audio_colors, apply_bluetooth_colors,
         apply_keyboard_colors, apply_named_font, apply_network_colors, audio_action_at,
         audio_output_icon_texture_key, audio_slider_action, audio_widget_icon_path, audio_window,
-        bluetooth_action_at, bluetooth_window, format_ping_latency, format_rate,
-        is_waiting_for_audio_snapshot, keyboard_flag_asset_code, keyboard_flag_asset_for_layout,
-        keyboard_flag_index_at, keyboard_flag_svg_path, keyboard_group_toggle_keys,
-        keyboard_group_toggle_steps, keyboard_window, network_window, normalize_layout_label,
+        bluetooth_action_at, bluetooth_window, connected_device_icon_asset_path,
+        connected_devices_window, desktop_settings_action_at, desktop_settings_window,
+        format_ping_latency, format_rate, is_waiting_for_audio_snapshot, keyboard_flag_asset_code,
+        keyboard_flag_asset_for_layout, keyboard_flag_index_at, keyboard_flag_svg_path,
+        keyboard_group_toggle_keys, keyboard_group_toggle_steps, keyboard_window, network_window,
+        normalize_layout_label, notification_action_at, notifications_window,
         parse_keyboard_layout_list, rasterize_audio_widget_icon, settings_action_at,
-        settings_window, status_close_button_at, widget_font_data, ydotool_keyboard_toggle_args,
-        SettingsAction, StatusWidgetKind, WidgetSettings, AUDIO_INPUT_MICROPHONE_ICON,
-        AUDIO_MUTED_MICROPHONE_ICON, AUDIO_MUTED_SPEAKER_ICON, AUDIO_OUTPUT_SPEAKERS_ICON,
-        AUDIO_WIDGET_ICON_ASSETS, AUDIO_WIDGET_ICON_SIZE, MAX_OUTPUT_VOLUME,
-        STATUS_CLOSE_BUTTON_ID, WIDGET_FONT_FAMILY,
+        settings_drag_handle_at, settings_drag_position, settings_window,
+        should_apply_settings_motion, status_close_button_at, widget_font_data,
+        ydotool_keyboard_toggle_args, DesktopSettingsAction, NotificationWidgetAction,
+        SettingsAction, SettingsNumericField, SettingsTab, StatusWidgetKind, WidgetSettings,
+        AUDIO_INPUT_MICROPHONE_ICON, AUDIO_MUTED_MICROPHONE_ICON, AUDIO_MUTED_SPEAKER_ICON,
+        AUDIO_OUTPUT_SPEAKERS_ICON, AUDIO_WIDGET_ICON_ASSETS, AUDIO_WIDGET_ICON_SIZE,
+        CONNECTED_DEVICE_ICON_ASSETS, MAX_OUTPUT_VOLUME, STATUS_CLOSE_BUTTON_ID,
+        WIDGET_FONT_FAMILY,
     };
     use library::app::network::{NetworkFaults, NetworkSnapshot};
     use library::gui::WindowElement;
@@ -3263,25 +6290,41 @@ mod tests {
         AudioAction, AudioDevice, AudioSnapshot, AudioStream, BluetoothAction, BluetoothDevice,
         BluetoothSnapshot,
     };
+    use library::services::connected_devices::{ConnectedDevice, ConnectedDeviceKind};
+    use library::services::notifications::{
+        NotificationKind, NotificationRecord, NotificationSnapshot,
+    };
 
     #[test]
     fn settings_controls_have_distinct_actions_and_panel_rows() {
         use library::config::{DockAnchor, DockConfig};
 
         let config = DockConfig::default();
-        let window = settings_window(&config, Some("Saved, but restart Dock to apply"));
-        assert_eq!(window.dimensions.width, 420.0);
-        assert_eq!(window.dimensions.height, 420.0);
+        let window = settings_window(
+            &config,
+            true,
+            Some("Saved, but restart Dock to apply"),
+            SettingsTab::Dock,
+            None,
+            None,
+        );
+        assert_eq!(window.dimensions.width, 560.0);
+        assert_eq!(window.dimensions.height, 520.0);
+        assert!(settings_drag_handle_at(200.0, 20.0));
+        assert!(!settings_drag_handle_at(200.0, 48.0));
+        assert!(!settings_drag_handle_at(520.0, 20.0));
         let elements = &window.sections[0].elements;
         for id in [
             "settings-title",
+            "settings-page-title",
+            "settings-tab-dock",
+            "settings-tab-systray",
+            "settings-tab-notifications",
             "settings-anchor-title",
             "settings-auto-hide",
-            "settings-date-time",
-            "settings-status-icons",
-            "settings-icon-size",
-            "settings-icon-smaller",
-            "settings-icon-larger",
+            "settings-icon-size-value",
+            "settings-icon-size-smaller",
+            "settings-icon-size-larger",
             "settings-apply",
             "settings-message",
             STATUS_CLOSE_BUTTON_ID,
@@ -3298,38 +6341,408 @@ mod tests {
         }
 
         assert_eq!(
-            settings_action_at(40.0, 80.0),
+            settings_action_at(170.0, 110.0, SettingsTab::Dock),
             Some(SettingsAction::SetAnchor(DockAnchor::Bottom))
         );
         assert_eq!(
-            settings_action_at(150.0, 80.0),
+            settings_action_at(280.0, 110.0, SettingsTab::Dock),
             Some(SettingsAction::SetAnchor(DockAnchor::Top))
         );
         assert_eq!(
-            settings_action_at(60.0, 130.0),
+            settings_action_at(170.0, 150.0, SettingsTab::Dock),
+            Some(SettingsAction::SetAnchor(DockAnchor::Left))
+        );
+        assert_eq!(
+            settings_action_at(280.0, 150.0, SettingsTab::Dock),
+            Some(SettingsAction::SetAnchor(DockAnchor::Right))
+        );
+        assert_eq!(
+            settings_action_at(200.0, 200.0, SettingsTab::Dock),
             Some(SettingsAction::ToggleAutoHide)
         );
         assert_eq!(
-            settings_action_at(60.0, 180.0),
-            Some(SettingsAction::ToggleDateTime)
+            settings_action_at(200.0, 100.0, SettingsTab::Desktop),
+            Some(SettingsAction::ToggleDesktop)
         );
         assert_eq!(
-            settings_action_at(60.0, 230.0),
-            Some(SettingsAction::ToggleStatusIcons)
+            settings_action_at(200.0, 150.0, SettingsTab::Desktop),
+            Some(SettingsAction::ToggleDesktopGridLines)
         );
         assert_eq!(
-            settings_action_at(320.0, 290.0),
+            settings_action_at(200.0, 200.0, SettingsTab::Desktop),
+            Some(SettingsAction::OpenDesktopSettings)
+        );
+        assert_eq!(
+            settings_action_at(450.0, 260.0, SettingsTab::Dock),
             Some(SettingsAction::DecreaseIconSize)
         );
         assert_eq!(
-            settings_action_at(370.0, 290.0),
+            settings_action_at(500.0, 260.0, SettingsTab::Dock),
             Some(SettingsAction::IncreaseIconSize)
         );
         assert_eq!(
-            settings_action_at(210.0, 360.0),
+            settings_action_at(300.0, 470.0, SettingsTab::Dock),
             Some(SettingsAction::Apply)
         );
-        assert_eq!(settings_action_at(10.0, 360.0), None);
+        assert_eq!(settings_action_at(10.0, 470.0, SettingsTab::Dock), None);
+        assert_eq!(
+            settings_action_at(500.0, 90.0, SettingsTab::Layout),
+            Some(SettingsAction::IncreaseDockMargin)
+        );
+        assert_eq!(
+            settings_action_at(450.0, 142.0, SettingsTab::Layout),
+            Some(SettingsAction::DecreaseDockSpacing)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 194.0, SettingsTab::Layout),
+            Some(SettingsAction::IncreaseStatusStripGap)
+        );
+        assert_eq!(
+            settings_action_at(450.0, 246.0, SettingsTab::Layout),
+            Some(SettingsAction::DecreaseDateTimeGap)
+        );
+        assert_eq!(
+            settings_action_at(200.0, 100.0, SettingsTab::User),
+            Some(SettingsAction::ToggleAccountRow)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 148.0, SettingsTab::User),
+            Some(SettingsAction::IncreaseAccountFontSize)
+        );
+        assert_eq!(
+            settings_action_at(450.0, 200.0, SettingsTab::User),
+            Some(SettingsAction::DecreaseAccountOffsetY)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 252.0, SettingsTab::User),
+            Some(SettingsAction::IncreaseAccountOffsetX)
+        );
+        for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
+            assert_eq!(
+                settings_action_at(20.0, 55.0 + index as f64 * 26.0, SettingsTab::Dock),
+                Some(SettingsAction::SelectTab(tab)),
+                "tab {} should be selectable",
+                tab.label()
+            );
+        }
+        assert_eq!(
+            settings_action_at(500.0, 80.0, SettingsTab::Network),
+            Some(SettingsAction::IncreaseWidgetMargin)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 240.0, SettingsTab::Network),
+            Some(SettingsAction::IncreaseNetworkWidth)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 240.0, SettingsTab::Notifications),
+            Some(SettingsAction::IncreaseWidgetVisibleItems)
+        );
+
+        let widget_settings = WidgetSettings {
+            panel_width: Some(200),
+            panel_height: Some(240),
+            panel_margin: Some(16),
+            corner_radius: Some(14.0),
+            font_scale: Some(1.1),
+            refresh_interval_ms: Some(1_500),
+            ..WidgetSettings::default()
+        };
+        let network_window = settings_window(
+            &config,
+            true,
+            None,
+            SettingsTab::Network,
+            Some(&widget_settings),
+            None,
+        );
+        let network_elements = &network_window.sections[0].elements;
+        for id in [
+            "settings-network-width-value",
+            "settings-network-height-value",
+            "settings-network-refresh-value",
+            "settings-widget-corner-radius-value",
+            "settings-widget-font-scale-value",
+        ] {
+            assert!(
+                network_elements.iter().any(|element| match element {
+                    WindowElement::Label(label) => label.id == id,
+                    _ => false,
+                }),
+                "missing widget setting {id}"
+            );
+        }
+
+        let desktop_window =
+            settings_window(&config, false, None, SettingsTab::Desktop, None, None);
+        assert!(desktop_window.sections[0].elements.iter().any(|element| {
+            matches!(element, WindowElement::Button(button)
+                if button.id == "settings-desktop-enabled"
+                    && button.label == "Desktop grid · Off")
+        }));
+
+        let layout_window = settings_window(&config, false, None, SettingsTab::Layout, None, None);
+        let layout_elements = &layout_window.sections[0].elements;
+        for id in [
+            "settings-position-dock-margin",
+            "settings-position-dock-spacing",
+            "settings-position-status-strip-gap",
+            "settings-position-date-time-gap",
+            "settings-position-running-apps-gap",
+            "settings-position-system-tray-gap",
+        ] {
+            assert!(layout_elements.iter().any(|element| {
+                matches!(element, WindowElement::TextField(field) if field.id == id)
+            }));
+        }
+
+        let user_window = settings_window(&config, false, None, SettingsTab::User, None, None);
+        let user_elements = &user_window.sections[0].elements;
+        assert!(user_elements.iter().any(|element| {
+            matches!(element, WindowElement::Button(button)
+                if button.id == "settings-account-row")
+        }));
+        assert!(user_elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label)
+                if label.id == "settings-account-font-size-value")
+        }));
+        assert!(user_elements.iter().any(|element| {
+            matches!(element, WindowElement::TextField(field)
+                if field.id == "settings-position-account-offset-y"
+                    && field.value
+                        == config.date_time_block_account_offset_y_for_anchor().to_string())
+        }));
+        assert!(user_elements.iter().any(|element| {
+            matches!(element, WindowElement::TextField(field)
+                if field.id == "settings-position-account-offset-x"
+                    && field.value == config.date_time_block_account_offset_x.to_string())
+        }));
+        let time_window = settings_window(&config, false, None, SettingsTab::Time, None, None);
+        let time_elements = &time_window.sections[0].elements;
+        for id in [
+            "settings-position-time-offset-x",
+            "settings-position-time-offset-y",
+        ] {
+            assert!(time_elements.iter().any(|element| {
+                matches!(element, WindowElement::TextField(field) if field.id == id)
+            }));
+        }
+        let date_window = settings_window(&config, false, None, SettingsTab::Date, None, None);
+        let date_elements = &date_window.sections[0].elements;
+        for id in [
+            "settings-position-date-offset-x",
+            "settings-position-date-offset-y",
+        ] {
+            assert!(date_elements.iter().any(|element| {
+                matches!(element, WindowElement::TextField(field) if field.id == id)
+            }));
+        }
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 200.0, SettingsTab::User),
+            Some(super::SettingsNumericField::AccountOffsetY)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 252.0, SettingsTab::User),
+            Some(super::SettingsNumericField::AccountOffsetX)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 180.0, SettingsTab::User),
+            None
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 200.0, SettingsTab::AppTray),
+            Some(super::SettingsNumericField::RunningAppsGap)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 140.0, SettingsTab::Systray),
+            Some(super::SettingsNumericField::SystemTrayGap)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 200.0, SettingsTab::Time),
+            Some(super::SettingsNumericField::DateTimeGap)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 252.0, SettingsTab::Time),
+            Some(super::SettingsNumericField::TimeOffsetX)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 304.0, SettingsTab::Time),
+            Some(super::SettingsNumericField::TimeOffsetY)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 138.0, SettingsTab::Date),
+            Some(super::SettingsNumericField::DateOffsetX)
+        );
+        assert_eq!(
+            super::settings_numeric_field_at(360.0, 190.0, SettingsTab::Date),
+            Some(super::SettingsNumericField::DateOffsetY)
+        );
+        assert_eq!(
+            settings_action_at(500.0, 252.0, SettingsTab::Time),
+            Some(SettingsAction::AdjustPosition(
+                SettingsNumericField::TimeOffsetX,
+                true
+            ))
+        );
+        assert_eq!(
+            settings_action_at(500.0, 200.0, SettingsTab::AppTray),
+            Some(SettingsAction::IncreaseRunningAppsGap)
+        );
+        assert_eq!(
+            settings_action_at(440.0, 140.0, SettingsTab::Systray),
+            Some(SettingsAction::DecreaseSystemTrayGap)
+        );
+    }
+
+    #[test]
+    fn settings_drag_position_preserves_grab_offset_and_stays_on_output() {
+        assert!(!should_apply_settings_motion(true, Some(1), 0));
+        assert!(should_apply_settings_motion(true, Some(1), 1));
+        assert!(should_apply_settings_motion(false, None, 0));
+        assert_eq!(
+            settings_drag_position(
+                (100, 100),
+                (20.0, 18.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (100, 100)
+        );
+        assert_eq!(
+            settings_drag_position(
+                (100, 100),
+                (40.0, 28.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (120, 110)
+        );
+        assert_eq!(
+            settings_drag_position(
+                (100, 100),
+                (50.0, 28.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (130, 110),
+            "motions in one pointer frame must be computed from the same pre-frame origin"
+        );
+        assert_eq!(
+            settings_drag_position(
+                (120, 110),
+                (20.0, 18.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (120, 110),
+            "a pointer position relative to the moved window must not snap it back"
+        );
+        assert_eq!(
+            settings_drag_position(
+                (120, 110),
+                (25.0, 18.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (125, 110),
+            "movement after repositioning must continue from the current origin"
+        );
+        assert_eq!(
+            settings_drag_position(
+                (120, 110),
+                (f64::NAN, 18.0),
+                (20.0, 18.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (120, 110),
+            "invalid surface coordinates must not send the window to an output edge"
+        );
+        assert_eq!(
+            settings_drag_position(
+                (1350, 550),
+                (30.0, 20.0),
+                (20.0, 10.0),
+                (1920, 1080),
+                (560, 520),
+            ),
+            (1360, 560)
+        );
+    }
+
+    #[test]
+    fn desktop_settings_controls_follow_shared_widget_theme_and_actions() {
+        let config = library::desktop_config::DesktopConfig::default();
+        let window = desktop_settings_window(&config, None);
+        assert_eq!(window.dimensions.width, 420.0);
+        assert_eq!(window.dimensions.height, 440.0);
+        let elements = &window.sections[0].elements;
+        for id in [
+            "desktop-settings-title",
+            "desktop-settings-wallpaper-path",
+            "desktop-settings-choose-wallpaper",
+            "desktop-settings-clear-wallpaper",
+            "desktop-settings-icon-size",
+            "desktop-settings-columns",
+            "desktop-settings-rows",
+            "desktop-settings-show-trash",
+            "desktop-settings-apply",
+            STATUS_CLOSE_BUTTON_ID,
+        ] {
+            assert!(
+                elements.iter().any(|element| match element {
+                    WindowElement::Label(label) => label.id == id,
+                    WindowElement::Button(button) => button.id == id,
+                    WindowElement::Image(image) => image.id == id,
+                    _ => false,
+                }),
+                "missing desktop settings control {id}"
+            );
+        }
+        assert_eq!(
+            desktop_settings_action_at(35.0, 80.0),
+            Some(DesktopSettingsAction::ChooseWallpaper)
+        );
+        assert_eq!(
+            desktop_settings_action_at(320.0, 148.0),
+            Some(DesktopSettingsAction::DecreaseIconSize)
+        );
+        assert_eq!(
+            desktop_settings_action_at(370.0, 202.0),
+            Some(DesktopSettingsAction::IncreaseColumns)
+        );
+        assert_eq!(
+            desktop_settings_action_at(320.0, 260.0),
+            Some(DesktopSettingsAction::DecreaseRows)
+        );
+        assert_eq!(
+            desktop_settings_action_at(210.0, 315.0),
+            Some(DesktopSettingsAction::ToggleTrash)
+        );
+        assert_eq!(
+            desktop_settings_action_at(210.0, 372.0),
+            Some(DesktopSettingsAction::Apply)
+        );
+        assert_eq!(
+            StatusWidgetKind::DesktopSettings.config_name(),
+            "desktop-settings-widget"
+        );
+
+        let selected_config = library::desktop_config::DesktopConfig {
+            wallpaper_path: Some(PathBuf::from("/config/desktop-wallpaper.png")),
+            wallpaper_display_name: Some("family-photo.jpg".to_owned()),
+            ..library::desktop_config::DesktopConfig::default()
+        };
+        let selected_window = desktop_settings_window(&selected_config, None);
+        assert!(selected_window.sections[0].elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label)
+                if label.id == "desktop-settings-wallpaper-path"
+                    && label.text == "Wallpaper · family-photo.jpg")
+        }));
     }
 
     #[test]
@@ -3571,6 +6984,8 @@ mod tests {
                 id: 99,
                 name: "Browser".to_owned(),
                 application_id: None,
+                process_id: None,
+                window_title: None,
                 volume: 0.75,
                 muted: false,
             }],
@@ -3727,8 +7142,19 @@ mod tests {
                 bluetooth_window(&BluetoothSnapshot::default()),
             ),
             (
+                StatusWidgetKind::ConnectedDevices,
+                connected_devices_window(None, &WidgetSettings::default()),
+            ),
+            (
                 StatusWidgetKind::Settings,
-                settings_window(&library::config::DockConfig::default(), None),
+                settings_window(
+                    &library::config::DockConfig::default(),
+                    true,
+                    None,
+                    SettingsTab::Dock,
+                    None,
+                    None,
+                ),
             ),
         ];
 
@@ -4015,6 +7441,8 @@ mod tests {
             id: 100,
             name: "Chat".to_owned(),
             application_id: None,
+            process_id: None,
+            window_title: None,
             volume: 0.6,
             muted: false,
         });
@@ -4056,6 +7484,45 @@ mod tests {
             assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         }
         assert!(audio_widget_icon_path("../flags/us.svg").is_none());
+    }
+
+    #[test]
+    fn connected_device_icons_resolve_from_the_bundled_devices_folder_and_rasterize() {
+        for (_, filename) in CONNECTED_DEVICE_ICON_ASSETS {
+            let path = connected_device_icon_asset_path(filename)
+                .unwrap_or_else(|| panic!("missing connected-device icon asset {filename}"));
+            let svg = std::fs::read(path).expect("connected-device icon should be readable");
+            let pixels = rasterize_audio_widget_icon(&svg)
+                .unwrap_or_else(|| panic!("invalid connected-device icon SVG {filename}"));
+            assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+        }
+        assert!(connected_device_icon_asset_path("../flags/us.svg").is_none());
+    }
+
+    #[test]
+    fn connected_device_panel_shows_usb_labels_and_bundled_category_icon() {
+        let snapshot = Ok(vec![ConnectedDevice {
+            id: "1-2".to_owned(),
+            name: "Dock Labs Keyboard".to_owned(),
+            kind: ConnectedDeviceKind::Keyboard,
+        }]);
+        let window = connected_devices_window(Some(&snapshot), &WidgetSettings::default());
+        let elements = &window.sections[0].elements;
+        assert!(elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "devices-name-0" && label.text == "Dock Labs Keyboard")
+        }));
+        assert!(elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "devices-kind-0" && label.text == "Keyboard")
+        }));
+        assert!(elements.iter().any(|element| {
+            matches!(element, WindowElement::Image(image) if image.id == "devices-icon-0" && image.texture.as_ref().is_some_and(|texture| texture.key == "devices-widget:input-keyboard.svg"))
+        }));
+
+        let empty = Ok(Vec::new());
+        let empty_window = connected_devices_window(Some(&empty), &WidgetSettings::default());
+        assert!(empty_window.sections[0].elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.text == "No USB devices found")
+        }));
     }
 
     #[test]
@@ -4476,6 +7943,97 @@ mod tests {
         let window = bluetooth_window(&snapshot);
         assert!(window.sections[0].elements.iter().any(|element| {
             matches!(element, WindowElement::Button(button) if button.label == "Scanning elsewhere")
+        }));
+    }
+
+    #[test]
+    fn notification_panel_exposes_service_setting_history_close_and_dismiss_actions() {
+        let snapshot = NotificationSnapshot {
+            notifications: vec![NotificationRecord {
+                id: 17,
+                timestamp_ms: 10,
+                source: "Mail".to_owned(),
+                title: "A new message".to_owned(),
+                body: "Hello from a test".to_owned(),
+                kind: NotificationKind::Email,
+                dismissed: false,
+            }],
+            replace_existing: true,
+            owns_notification_service: true,
+            service_status: "Dock owns org.freedesktop.Notifications".to_owned(),
+        };
+        let window =
+            notifications_window(Some(&snapshot), None, None, 0, &WidgetSettings::default());
+        assert_eq!(window.dimensions.width, 460.0);
+        assert_eq!(window.dimensions.height, 480.0);
+        let elements = &window.sections[0].elements;
+        for id in [
+            "notifications-title",
+            "notifications-replace-toggle",
+            "notifications-service-status",
+            "notifications-clear-history",
+            "notification-title-0",
+            "notification-body-0",
+            "notification-dismiss-0",
+            STATUS_CLOSE_BUTTON_ID,
+        ] {
+            assert!(
+                elements.iter().any(|element| match element {
+                    WindowElement::Label(label) => label.id == id,
+                    WindowElement::Button(button) => button.id == id,
+                    WindowElement::Image(image) => image.id == id,
+                    _ => false,
+                }),
+                "missing notification control {id}"
+            );
+        }
+        assert_eq!(
+            notification_action_at(Some(&snapshot), 0, 100.0, 60.0),
+            Some(NotificationWidgetAction::SetReplaceExisting(false))
+        );
+        assert_eq!(
+            notification_action_at(Some(&snapshot), 0, 420.0, 170.0),
+            Some(NotificationWidgetAction::Dismiss(17))
+        );
+        assert_eq!(
+            notification_action_at(Some(&snapshot), 0, 360.0, 120.0),
+            Some(NotificationWidgetAction::ClearHistory)
+        );
+
+        let paged_snapshot = NotificationSnapshot {
+            notifications: (1..=3)
+                .map(|id| NotificationRecord {
+                    id,
+                    timestamp_ms: id as u64,
+                    source: "Mail".to_owned(),
+                    title: format!("Message {id}"),
+                    body: String::new(),
+                    kind: NotificationKind::Email,
+                    dismissed: false,
+                })
+                .collect(),
+            replace_existing: false,
+            owns_notification_service: true,
+            service_status: "Dock owns org.freedesktop.Notifications".to_owned(),
+        };
+        let page_settings = WidgetSettings {
+            max_visible_items: Some(2),
+            ..WidgetSettings::default()
+        };
+        let paged_window =
+            notifications_window(Some(&paged_snapshot), None, None, 0, &page_settings);
+        let paged_elements = &paged_window.sections[0].elements;
+        assert!(paged_elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "notification-title-0")
+        }));
+        assert!(paged_elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "notification-title-1")
+        }));
+        assert!(!paged_elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "notification-title-2")
+        }));
+        assert!(paged_elements.iter().any(|element| {
+            matches!(element, WindowElement::Label(label) if label.id == "notifications-page")
         }));
     }
 }

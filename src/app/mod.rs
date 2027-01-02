@@ -27,6 +27,7 @@ pub mod process_popup;
 pub mod rclone;
 pub mod rclone_popup;
 pub mod system_bar;
+pub(crate) mod user_menu;
 
 pub mod dashed_block;
 pub mod date_time_block;

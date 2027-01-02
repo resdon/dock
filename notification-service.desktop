@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Dock Notification Service
+Comment=Collect desktop and system notifications for Dock
+Exec=notification-widget --daemon
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

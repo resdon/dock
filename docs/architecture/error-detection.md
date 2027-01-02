@@ -923,7 +923,7 @@ WAYLAND_DEBUG=1 cargo run 2>&1 | grep -E "(create_surface|destroy)"
 
 ### 5.2 PipeWire Diagnostics
 
-PipeWire errors cause screen capture failures, stream negotiation issues, and DMA-BUF problems. The `pw-cli` and `pw-top` tools provide real-time insight into PipeWire state.
+PipeWire errors can cause capture-session, stream-negotiation, or frame-delivery failures. The `pw-cli` and `pw-top` tools provide real-time insight into PipeWire state. Dock's current window-preview path copies mapped SPA pixels to CPU-owned data; PipeWire-to-wgpu DMA-BUF import is not implemented, so distinguish those capture errors from the separate wgpu-to-Wayland DMA-BUF export path.
 
 **`pw-cli` — Object and Node Inspection:**
 ```bash

@@ -215,12 +215,14 @@ and is not currently used to create Dock's existing popup surfaces automatically
 `src/bin/volume_widget.rs` is a separate executable (`volume-widget`) that uses
 the generic GUI models and renderer without starting Dock's `AppState`. Run it
 with `cargo run --bin volume-widget`; the installed package also provides a
-`Mounted Drives` desktop entry. It creates a 420×360 logical-pixel
-`wlr-layer-shell` surface. A direct launch defaults to the top-right of the first
-discovered output; a dock launch positions it beside the clicked status strip on
-that output. The panel is non-exclusive and occupies its own top layer. Its rows keep
-the 50%-larger vertical spacing from the 240×240 design, while horizontal content
-scales to fit the 420-pixel width. The five visible rows remain available through
+`Volume` desktop entry. The separate `desktop-settings-widget` binary has its
+own `Desktop Settings` desktop entry as well. The volume panel creates a
+420×360 logical-pixel `wlr-layer-shell` surface. A direct launch defaults to
+the top-right of the first discovered output; a dock launch positions it beside
+the clicked status strip on that output. The panel is non-exclusive and occupies
+its own top layer. Its rows keep the 50%-larger vertical spacing from the
+240×240 design, while horizontal content scales to fit the 420-pixel width. The
+five visible rows remain available through
 the existing scrollbar and wheel controls.
 
 `services::mounted_volumes` scans Linux mountinfo and queries eligible local
@@ -253,9 +255,30 @@ and semantic color tokens are maintained in `src/bin/shared/widget_style.rs` for
 reuse by standalone widgets.
 
 The standalone Dock Settings panel reuses this status-widget renderer and the
-bundled Noto Serif font. It provides anchor selection, auto-hide/date-time/
-status-icon switches, a bounded dock icon-size control, and an Apply action
-that saves the complete existing `DockConfig` before requesting Dock restart.
+bundled Noto Serif font. A left-side tab list separates Dock, Layout, App Tray,
+Systray, Time, Date, User, Desktop, Effects, and each standalone widget. Layout
+controls adjust the dock edge margin and icon spacing plus the gaps for the
+status strip, running-app grid, system tray, and time/date block. Each position
+value has a numeric text field and decrement/increment controls; numeric fields
+accept bounded integer input and commit it with Enter. The User tab controls
+whether the username row and account menu are shown, its font size, and its
+horizontal and vertical offsets relative to the date/time surface; the default
+horizontal offset is 12 logical pixels. The Time and Date tabs each expose
+independent horizontal and vertical text offsets. These placement settings are
+persistent and included in the clock render cache key so edits redraw
+immediately.
+Settings-window drag motion is coalesced to the final pointer position in each
+Wayland pointer frame, computed from the current window origin, and clamped to
+the output bounds; invalid or out-of-surface pointer coordinates are ignored.
+Dock-level changes continue to save the complete existing `DockConfig` and
+request reconfiguration;
+widget presentation and sampling values are saved to the corresponding
+`~/.config/dock/widgets/<widget-name>.json` file. Widget changes apply when that
+widget is reopened. Desktop grid dimensions, wallpaper, icon size, and Trash
+visibility remain in the dedicated Desktop Settings panel, opened from its tab.
+The widget pages expose only options already consumed by their runtime, such as
+panel spacing, text scale, network/monitor refresh, network dimensions, and
+visible device or notification counts.
 
 The widget reads button and scan settings from `mounted_volumes_widget` in
 `~/.config/dock/config.json` unless a dedicated

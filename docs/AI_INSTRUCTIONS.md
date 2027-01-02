@@ -12,7 +12,7 @@ Dock is a hardware-accelerated desktop dock/application launcher for Linux (Wayl
 | **Vulkan** | GPU backend via wgpu |
 | **wgpu** | GPU rendering, compute and render pipelines |
 | **Wayland** | Window management, compositor integration, input |
-| **PipeWire** | Screen/window capture, video streams, DMA-BUF |
+| **PipeWire** | Portal-backed window capture and video streams; current preview capture copies CPU pixels, while DMA-BUF export is a separate Wayland presentation path |
 | **Rust widgets** | Dock icons, controls, and UI widget behavior |
 | **FemtoVG** | **Removed** — replaced by wgpu-api custom renderer |
 | **Rapier2D** | Rigid-body physics (collision detection, joints) |

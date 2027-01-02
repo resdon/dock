@@ -1,6 +1,8 @@
 # Async & Concurrency Reference
 
-Covers the direct `tokio`, `futures-util`, `parking_lot`, and `once_cell` dependencies, plus standard-library channel patterns.
+This reference covers Dock's async runtime, future combinators, synchronization,
+and cross-thread communication patterns. `once_cell` and `lazy_static` notes are
+historical; they are not direct dependencies in the current manifests.
 
 ---
 
@@ -44,7 +46,11 @@ tokio is used for:
 - The tokio runtime runs on a separate thread from the main Wayland event loop.
 - Use `tokio::task::spawn_blocking()` for CPU-bound work to avoid blocking the async runtime.
 - Channels are used to communicate between async tasks and the main thread.
-- PipeWire operations may block; use `spawn_blocking()` for PipeWire callbacks.
+- PipeWire stream callbacks run on dedicated per-stream PipeWire worker threads,
+  not through `spawn_blocking()`. They must return borrowed buffers promptly,
+  copy only the selected frame or due preview snapshot, and avoid portal D-Bus,
+  Wayland, or GPU work. Portal requests and capture monitoring are async Tokio
+  tasks; see [`../architecture/pipewire.md`](../architecture/pipewire.md).
 
 ---
 
@@ -87,7 +93,8 @@ futures-util provides combinators and utilities for working with async futures. 
 ### Architecture in Dock
 
 parking_lot provides improved synchronization primitives. Dock uses it for:
-- Timeout-based Mutex to prevent PipeWire threads from freezing.
+- Short-lived/nonblocking locks for shared capture frame state; a contended
+  PipeWire callback skips a frame rather than waiting on the UI thread.
 - RwLock for read-heavy shared state.
 - Condvar for thread coordination.
 
@@ -103,8 +110,9 @@ parking_lot provides improved synchronization primitives. Dock uses it for:
 #### Integration Notes
 
 - parking_lot's `Mutex` is faster than `std::sync::Mutex`.
-- Use `try_lock_for()` to avoid indefinite blocking.
-- PipeWire threads may hold locks; use timeouts to prevent deadlocks.
+- Use `try_lock()` or bounded `try_lock_for()` on latency-sensitive paths, as
+  appropriate to the call site; the capture callback specifically uses
+  nonblocking lock attempts.
 
 ---
 
@@ -117,29 +125,14 @@ add a concurrent map solely to match historical cache documentation.
 
 ---
 
-## 5. once_cell & lazy_static
+## 5. Lazy initialization
 
-**Versions:** once_cell `1.21` (lazy_static removed)
-
-### Official Documentation
-
-| Resource | URL |
-|----------|-----|
-| once_cell | https://docs.rs/once_cell |
-| lazy_static | https://docs.rs/lazy_static |
-
-### Architecture in Dock
-
-once_cell and lazy_static provide lazy static initialization. Dock uses them for:
-- Static caching maps
-- Singleton resources (font database, icon theme)
-- Configuration values
-
-#### Integration Notes
-
-- once_cell is preferred over lazy_static for new code (more flexible).
-- Use `OnceCell` for single-assignment statics.
-- Use `SyncOnceCell` for thread-safe single-assignment.
+`once_cell` and `lazy_static` are not direct dependencies in the current
+manifests. For new process-local lazy initialization, prefer the standard
+library's `OnceLock` or `LazyLock` when their semantics fit and the value's
+ownership is genuinely process-wide. PipeWire portal sessions, stream workers,
+and frame payloads are service/stream-owned; they should not be hidden in a
+global singleton.
 
 ---
 

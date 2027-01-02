@@ -119,13 +119,20 @@ impl AppState {
         } else {
             use gio::prelude::*;
             let uri = gio::File::for_path(path).uri().to_string();
-            let request = launch_request(
-                launch_core::PinId::new(format!("transient-uri:{uri}")),
-                launch_core::LaunchTarget::Uri { uri },
-            );
-            if let Err(error) = self.submit_launch_request(request) {
-                tracing::error!(path = %path.display(), %error, "Could not queue file URI activation");
-            }
+            self.launch_uri(&uri);
+        }
+    }
+
+    /// Opens a URI with its selected GIO handler through the launch manager.
+    pub fn launch_uri(&mut self, uri: &str) {
+        let request = launch_request(
+            launch_core::PinId::new(format!("transient-uri:{uri}")),
+            launch_core::LaunchTarget::Uri {
+                uri: uri.to_owned(),
+            },
+        );
+        if let Err(error) = self.submit_launch_request(request) {
+            tracing::error!(uri, %error, "Could not queue URI activation");
         }
     }
 

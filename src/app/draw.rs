@@ -214,6 +214,7 @@ impl AppState {
                     &frame,
                     dock::MainDockRenderState {
                         manually_hidden: self.dock_manually_hidden,
+                        visibility_alpha: dock_alpha,
                         icon_cache: &self.icon_cache,
                         badges: &self.badges,
                         is_dragging: self.is_dragging,
@@ -319,6 +320,20 @@ impl AppState {
                     output_state: &self.output_state,
                 },
                 dock_alpha,
+                &self.config,
+            );
+            super::user_menu::draw_menu_popup(
+                dock_instance,
+                RenderResources {
+                    qh,
+                    gpu_context: self.gpu_context.as_mut(),
+                    dmabuf_state: &self.dmabuf_state,
+                    dmabuf_pool: &self.dmabuf_pool,
+                    slot_pool: &mut self.pool,
+                    compositor_state: &self.compositor_state,
+                    subcompositor: self.subcompositor.as_ref(),
+                    output_state: &self.output_state,
+                },
                 &self.config,
             );
 

@@ -1,6 +1,10 @@
 # PipeWire & Screen Capture Reference
 
-Covers: **pipewire**, **pipewire-sys**, **libspa-sys**
+This reference covers the PipeWire and XDG Desktop Portal ScreenCast integration
+used by the root Dock application. The root manifest directly declares
+`pipewire = 0.10.1`; `pipewire-sys` and `libspa-sys` are transitive bindings
+pulled in by that crate. Exact resolved versions are recorded in the root
+`Cargo.lock`. The separate `wgpu-api` graph does not own this portal integration.
 
 ---
 
@@ -20,52 +24,73 @@ Covers: **pipewire**, **pipewire-sys**, **libspa-sys**
 
 ### Architecture in Dock
 
-The `pipewire` crate provides Rust bindings for the PipeWire C API. Dock uses it for screen/window capture via the ScreenCast portal protocol.
+`src/services/pipewire_capture.rs` is the live application capture service. It
+uses the `pipewire` crate for PipeWire main loops, contexts, streams, SPA format
+parsing, mapped buffer access, and stream callbacks. It uses `zbus` for portal
+requests. The stream callback copies validated pixels to CPU-owned storage;
+application renderer code later uploads a selected frame or preview snapshot.
+It does not pass a borrowed `pw_buffer` to wgpu.
 
-#### Key Concepts
+One worker thread owns each captured PipeWire stream and its PipeWire loop.
+Portal requests and the monitor are asynchronous Tokio work; the Wayland and
+renderer work stays on Dock's main thread. A node ID is the stable PipeWire
+stream identity; vector indexes are transient and may change when streams are
+removed. Window matching prefers stable Wayland toplevel IDs, with a guarded
+title fallback for unbound streams.
 
-- **Context**: The top-level PipeWire connection. One per application.
-- **Core**: The PipeWire server connection. Handles object creation and event dispatch.
-- **Stream**: A data producer or consumer. For screen capture, Dock creates a capture stream.
-- **Node**: A processing element in the PipeWire graph. Streams connect to nodes.
-- **Port**: Input or output connection point on a node.
-- **Props**: Properties dictionary used for negotiation and configuration.
+### ScreenCast request sequence
 
-#### Screen Capture Flow
+Dock uses these ScreenCast portal calls over the session bus:
 
-```
-1. Create PipeWire context
-2. Connect to PipeWire server
-3. Create capture stream with ScreenCast props
-4. Negotiate format (resolution, format, framerate)
-5. Receive frames via buffer callbacks
-6. Process frames (format conversion, GPU upload)
-7. Release buffers promptly
-```
+1. `CreateSession` creates a portal session and returns a session object path.
+2. `SelectSources` sets source-type mask `3` (monitor `1` plus window `2`),
+   allows multiple sources, excludes the cursor, and supplies a saved restore
+   token when available. It requests `persist_mode = 2`, which is
+   backend-dependent. Dock's configured chooser emits one selected window line
+   per invocation; the monitor manages window capture through repeated capture
+   operations.
+3. `Start` returns the stream list. Dock reads the PipeWire node ID and optional
+   size metadata from each stream tuple.
+4. `OpenPipeWireRemote` returns a file descriptor for the PipeWire remote; Dock
+   creates owned FD clones for the corresponding stream workers.
+5. A `Session.Close` call ends a probe/failed session or a session after its
+   final worker has stopped. A session backing an active worker must remain
+   alive.
 
-#### Buffer Handling
+The portal's `Response` signals are awaited with bounded timeouts. The
+`chooser-all.sh` script and `/tmp/chooser-*.txt` files are a Dock-specific
+integration used to enumerate/select window titles; they are not part of the
+XDG portal contract.
+See [the architecture page](../architecture/pipewire.md) for the call/lifetime
+diagram and exact current policies.
 
-PipeWire provides buffers in two forms:
+### SPA format and buffer contract
 
-| Buffer Type | Access Method | Use Case |
-|-------------|---------------|----------|
-| Shared memory (SHM) | `mmap()` accessible | CPU processing, format conversion |
-| DMA-BUF | GPU import via fd | Zero-copy GPU upload (Path A) |
+Dock requests raw `BGRx`, `BGRA`, `RGBA`, and `RGB` video formats. The preferred
+size comes from portal metadata, otherwise 1920×1080 is used as the preference;
+the SPA range permits up to 7680×4320. The requested framerate has a 75 fps
+upper bound. Negotiated `VideoInfoRaw`, not the preference, is authoritative for
+frame dimensions and pixel format.
 
-**Critical Rule:** Buffers must be released promptly. Never retain a borrowed buffer beyond its valid lifetime.
+The callback must validate each SPA chunk's offset, size, stride, and the
+optional `SPA_META_VideoCrop` rectangle before copying rows. Invalid chunk
+geometry is dropped; invalid crop metadata is ignored. Packed rows are copied
+to CPU-owned bytes, after which the PipeWire buffer is released as the callback
+returns. This behavior applies even if the buffer's storage is shared memory;
+the current Dock application path does not import PipeWire DMA-BUFs directly
+into a GPU texture.
 
-#### DMA-BUF Integration
+### Current DMA-BUF status
 
-For zero-copy GPU sharing (Path A), follow the [PipeWire DMA-BUF sharing procedure](https://docs.pipewire.org/devel/page_dma_buf.html):
-
-1. **Capability negotiation**: Both producer and consumer must negotiate `SPA_DATA_DmaBuf` support.
-2. **Format modifier negotiation**: Announce supported DRM modifiers via `SPA_FORMAT_VIDEO_modifier`.
-3. **DMA-BUF mapping**: Most DMA-BUFs from discrete GPUs cannot be `mmap()`'d. Use GPU-side import.
-4. **Buffer release**: Even with DMA-BUF, the PipeWire buffer must be released after the frame is imported.
-5. **Synchronization**: Use fences or semaphores to synchronize between producer and consumer.
-6. **Fallback**: If DMA-BUF negotiation fails, fall back to CPU upload (Path B).
-
-Current implementation uses **Path B (CPU upload)** for all frames.
+PipeWire's DMA-BUF flow requires both parties to negotiate data type, DRM
+format/modifier compatibility, and safe synchronization/lifetime. Most
+DMA-BUFs must not be assumed CPU-mappable. The PipeWire-to-wgpu capture import
+path is not implemented: `wgpu-api/src/video.rs` contains placeholder
+`FrameBufferSource::DmaBuf` and `FrameBuffer::dma_buf` API, while the application
+uses CPU copies and renderer uploads. Conversely, `src/render/dmabuf_export.rs`
+is for wgpu-to-Wayland presentation; it is not capture import. Before changing
+either path, follow [PipeWire's DMA-BUF documentation](https://docs.pipewire.org/devel/page_dma_buf.html)
+and the GPU backend's ownership/synchronization rules.
 
 ---
 
@@ -82,17 +107,12 @@ Current implementation uses **Path B (CPU upload)** for all frames.
 
 ### Architecture in Dock
 
-pipewire-sys provides low-level FFI bindings to the PipeWire C library. Dock typically uses the higher-level `pipewire` crate, but pipewire-sys may be needed for:
-
-- Accessing unreleased PipeWire features not yet in the Rust bindings.
-- Direct buffer manipulation for DMA-BUF handling.
-- Custom event loop integration.
-
-#### Integration Notes
-
-- pipewire-sys types are `#[repr(C)]` and should not be used directly in Rust code without proper FFI safety.
-- Memory management follows C conventions — manual allocation and deallocation.
-- Use the `pipewire` crate's safe wrappers whenever possible.
+`pipewire-sys` is a low-level transitive FFI dependency of the high-level
+`pipewire` crate. Dock does not directly declare it in the root manifest or
+call its raw bindings from `src/services/pipewire_capture.rs`. If a future
+change needs direct FFI, first verify that the high-level API cannot express
+the required operation and document the unsafe boundary, ownership, and
+version-specific API assumptions.
 
 ---
 
@@ -110,41 +130,51 @@ pipewire-sys provides low-level FFI bindings to the PipeWire C library. Dock typ
 
 ### Architecture in Dock
 
-SPA (Simple Plugin API) is the underlying framework for PipeWire's buffer and format negotiation. Dock uses SPA types for:
+SPA (Simple Plugin API) is the underlying framework for PipeWire's format,
+buffer, and metadata contracts. The capture service accesses it through
+`pipewire::spa`; `libspa-sys` is transitive, not a direct root dependency. Dock
+uses SPA types for:
 
 - **Format negotiation**: `SPA_FORMAT_VIDEO` for video frame formats.
-- **Buffer types**: `SPA_DATA_MemFd` (SHM) and `SPA_DATA_DmaBuf` (DMA-BUF).
+- **Buffer/data types**: parsing the data exposed by PipeWire's mapped buffer.
+  DMA-BUF import is not implemented by the application capture path.
 - **Property dictionaries**: `SPA_POD` (Plain Old Data) for parameter passing.
 - **Buffer metadata**: Frame timestamps, dimensions, stride, and optional video-crop information.
 
 #### Key SPA Types
 
-| Type | Purpose |
-|------|---------|
-| `SPA_POD` | Generic data type for properties |
-| `SPA_FORMAT_VIDEO` | Video format description |
-| `SPA_DATA_MemFd` | Shared memory buffer |
-| `SPA_DATA_DmaBuf` | DMA-BUF buffer |
-| `SPA_BUFFER_META` | Buffer metadata (timestamps, strides) |
+| Type | Meaning | Dock status |
+|------|---------|--------------|
+| `SPA_POD` | Generic property/parameter data | Used for format and metadata parameters |
+| `SPA_FORMAT_VIDEO` | Video format description | Used to negotiate raw video formats |
+| `SPA_DATA_MemFd` | PipeWire shared-memory data type | May be exposed by mapped buffers; Dock copies visible bytes |
+| `SPA_DATA_DmaBuf` | PipeWire DMA-BUF data type | General SPA type; PipeWire-to-wgpu import is not implemented |
+| `SPA_BUFFER_META` | Buffer metadata such as crop and timing | Dock reads negotiated buffer chunk and optional video-crop metadata |
 
 #### Format Negotiation
 
 Video format negotiation uses SPA's POD system:
 
-1. Client announces supported formats via `SPA_PARAM_Format`.
-2. Server fixates on a single format from the announced list.
-3. Buffer type (SHM vs DMA-BUF) is negotiated via `SPA_PARAM_BUFFERS_dataType`.
-4. Format modifiers (for DMA-BUF) are negotiated via `SPA_FORMAT_VIDEO_modifier`.
+1. Dock announces raw video format choices and a preferred size range with an
+   `SPA_PARAM_EnumFormat` pod.
+2. PipeWire negotiates one `SPA_PARAM_Format`; Dock parses it into
+   `VideoInfoRaw` and records the actual size and format.
+3. The callback reads buffer chunk metadata and optional crop metadata, then
+   validates and packs visible pixels for the application preview path.
+4. DMA-BUF data types and modifiers are relevant to a future import path only;
+   the current code does not announce a DRM-modifier support list.
 
 #### DMA-BUF Format Modifiers
 
-For DMA-BUF support, the client announces supported DRM format modifiers:
+For a future DMA-BUF import path, the client would need to announce supported
+DRM format modifiers, for example:
 
 ```
 SPA_FORMAT_VIDEO_modifier → SPA_CHOICE_Enum of DRM modifiers
 ```
 
-The server selects a modifier from the announced list. If no modifier is announced, the server may fall back to modifier-less buffers.
+The producer selects a compatible modifier from negotiated capabilities. Dock
+currently does not perform this negotiation for preview capture.
 
 Dock requests `SPA_META_VideoCrop` for captured streams and validates the crop rectangle against the negotiated frame before copying rows. After applying metadata, it removes consecutive outer rows and columns whose RGB channels are all exactly zero, ignoring alpha/padding; fully black frames and frames without black margins retain their dimensions. The effective cropped dimensions are used by both preview upload paths.
 
@@ -162,67 +192,83 @@ Dock requests `SPA_META_VideoCrop` for captured streams and validates the crop r
 
 ### Architecture in Dock
 
-Screen capture on Linux uses the XDG Desktop Portal's ScreenCast protocol, which routes through PipeWire. The flow is:
+Dock's window-list previews use the XDG Desktop Portal ScreenCast protocol,
+which authorizes and provisions the PipeWire connection. The portal/backend and
+PipeWire daemon are separate services; Dock is a client. The flow is:
 
 ```
-1. D-Bus call to ScreenCast portal
-2. User selects screen/window/region to capture
-3. Portal returns PipeWire node IDs
-4. Dock connects to PipeWire nodes as capture streams
-5. Frames flow via PipeWire buffers
+1. Dock calls `CreateSession`, `SelectSources`, and `Start` on the portal.
+2. The chooser integration selects individual window sources and the portal
+   returns stream node IDs and optional stream metadata.
+3. Dock calls `OpenPipeWireRemote` for the session FD and connects a capture
+   stream to each returned node.
+4. PipeWire delivers raw video buffers through each stream's process callback.
+5. Dock validates/copies the buffer to CPU-owned frame data, then the window
+   list asks the renderer to upload the selected frame or cached snapshot.
 ```
 
 #### D-Bus Integration
 
-The ScreenCast portal is accessed via D-Bus:
+The ScreenCast portal is accessed via session D-Bus:
 
 - **Service**: `org.freedesktop.portal.Desktop`
 - **Interface**: `org.freedesktop.portal.ScreenCast`
-- **Method**: `Open()` to start capture, `Close()` to stop
+- **Session methods**: `CreateSession`, `SelectSources`, `Start`, and
+  `OpenPipeWireRemote`; close the returned session object with `Session.Close`.
 
 Dock uses `zbus` for D-Bus communication with the portal.
 
-#### Capture Types
-
-| Type | Description |
-|------|-------------|
-| Screen | Full screen capture |
-| Window | Single window capture |
-| Virtual | Virtual monitor capture |
-
 #### Permissions
 
-Screen capture requires user authorization via the portal's selection dialog. The dialog is managed by the desktop environment (GNOME, KDE, Sway, etc.).
+The portal/backend controls authorization and source selection. A first capture
+can show a desktop-managed prompt; later prompts may be suppressed by a restore
+token or backend permission persistence. The current Dock request sets the
+monitor/window source mask, allows multiple sources, and excludes the cursor;
+the configured chooser currently selects one window per invocation. Support
+for those options and the list of capture sources is backend/compositor
+dependent; do not infer working compatibility from the protocol alone.
 
 ---
 
-## Dependency Compatibility
+## Dependency and host compatibility
 
-| Library | Version | Compatible PipeWire | Notes |
-|---------|---------|---------------------|-------|
-| pipewire | `0.10` | 0.3.x - 1.0.x | Rust bindings |
-| pipewire-sys | `0.10` | 0.3.x - 1.0.x | FFI bindings |
-| libspa-sys | `0.10` | 0.3.x - 1.0.x | SPA FFI bindings |
+| Item | Dock relationship | Maintenance note |
+|---|---|---|
+| `pipewire` Rust crate | Direct root dependency, currently `0.10.1`. | Owns the safe PipeWire API used by capture workers. |
+| `pipewire-sys` | Transitive binding. | Do not add a direct dependency just to reach APIs already available through `pipewire`. |
+| `libspa-sys` | Transitive binding. | SPA access used by Dock is through the high-level crate's SPA module. |
+| PipeWire daemon and portal backend | Host runtime services, not Cargo dependencies. | Their protocol behavior, source enumeration, and buffer negotiation can vary by version and compositor. |
 
-**Warning:** All three libraries are from the same ecosystem and should be kept at matching versions.
+Do not infer a supported system PipeWire version range from the Rust crate
+version. Check the upstream `pipewire-rs` release notes and the target
+distribution's development/runtime package metadata when changing the Rust
+bindings or supported host environment.
 
-## Common Issues
+## Failure isolation
 
-| Issue | Cause | Solution |
-|-------|-------|----------|
-| Capture fails | Portal not available | Check for `org.freedesktop.portal.ScreenCast` |
-| Black frames | Format mismatch | Verify negotiated format matches buffer format |
-| Buffer access denied | DMA-BUF not mappable | Use GPU-side import, not `mmap()` |
-| Frame drops | Buffer not released | Release buffers promptly after processing |
-| Stream disconnects | PipeWire server restart | Reconnect and recreate streams |
-| Permission denied | User denied capture | Re-prompt via portal's selection dialog |
+| Symptom | Likely layer | First evidence to collect |
+|---|---|---|
+| No portal request or no capture session | Session bus / portal service | Check that `org.freedesktop.portal.Desktop` and its ScreenCast interface are available; launch with capture debug enabled. |
+| Portal request timeout, chooser failure, or portal `buffer constraint mismatch` | Portal/backend | Record backend/compositor version and portal logs. Dock cannot fix a failure that prevents a usable PipeWire frame from being produced. |
+| Node is returned but no negotiated format appears | PipeWire connection or stream negotiation | Check Dock's format debug output and PipeWire node state; compare requested size/formats to the negotiated result. |
+| Negotiated format exists but there are no buffer diagnostics | PipeWire graph/backend delivery | Check `pw-top` and portal logs; distinguish an idle/static source from a delivery stall. |
+| Buffer diagnostics appear but preview is blank or malformed | Chunk metadata / crop / pixel conversion / renderer | Compare offset, size, stride, crop and packed dimensions; then inspect frame fetch and texture-cache decisions. |
+| Preview updates only after pointer or other UI activity | Frame-ready wakeup / event loop | Check eventfd/popup diagnostics and verify the selected stream is the one publishing frames. |
+| Preview freezes after previously updating | Stream or portal/backend | The selected-stream watchdog requires at least five seconds of buffer activity followed by 15 seconds of silence while the popup is open. It cannot detect repeated unusable buffers. |
+| Wrong window preview | Window-to-stream binding | Verify stable toplevel ID binding and title fallback diagnostics; duplicate titles and transient portal lists need special attention. |
 
-## Testing
+For commands and a staged diagnosis, see
+[`docs/testing/pipewire-capture.md`](../testing/pipewire-capture.md).
 
-- **PipeWire changes**: Run with PipeWire stream active
-- **DMA-BUF changes**: Verify format modifier negotiation
-- **Buffer handling**: Monitor buffer release timing
-- **Portal changes**: Test with different desktop environments
+## Testing boundary
+
+Unit tests can validate format parsing helpers, chunk bounds, crop/stride
+packing, snapshot policy, session-retention decisions, and recovery thresholds.
+They do not prove that a portal supplies frames or that the GPU/Wayland path
+renders them correctly. Portal/session, live update, compositor, GPU, and
+long-running resource checks require a real desktop session; the standard CI
+runner does not provide that runtime environment. The capture testing guide
+lists the manual checklist and evidence to record.
 
 For diagnosing whether Dock's background ScreenCast requests interact with another
 application, run Dock with `DOCK_DISABLE_WINDOW_CAPTURE=1`. This skips its XDG

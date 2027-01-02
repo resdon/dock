@@ -5,8 +5,8 @@
 Dock manages three categories of memory resources:
 
 1. **GPU memory** — textures, buffers, pipelines owned by wgpu
-2. **CPU memory** — scene graph, physics state, caches
-3. **Shared memory** — PipeWire buffers, DMA-BUF file descriptors
+2. **CPU memory** — scene graph, physics state, caches, and copied preview frames
+3. **External/shared handles** — borrowed PipeWire buffer memory and owned portal/Wayland FDs
 
 ```mermaid
 flowchart TD
@@ -17,9 +17,9 @@ flowchart TD
     F[CPU Memory] --> G[Scene Graph]
     F --> H[Physics State]
     F --> I[Caches]
-    J[Shared Memory] --> K[PipeWire Buffers]
-    J --> L[DMA-BUF FDs]
-    J --> M[Memory-Mapped Files]
+    J[External/shared handles] --> K[Borrowed PipeWire buffer memory]
+    J --> L[Owned portal remote and Wayland FDs]
+    J --> M[Memory-mapped files]
 ```
 
 ## GPU Memory (wgpu)
@@ -37,7 +37,7 @@ Create → Upload → Render → (Repeat) → Destroy
 ```
 
 1. **Create**: Renderer allocates a texture via `device.create_texture()`.
-2. **Upload**: Data is copied to GPU via `queue.write_texture()` or DMA-BUF import.
+2. **Upload**: CPU-owned pixels are copied to GPU through the renderer's upload path. PipeWire DMA-BUF import is not implemented.
 3. **Render**: Texture is bound in a render pass and used by shaders.
 4. **Destroy**: Texture is dropped when no longer referenced; wgpu handles async cleanup.
 
@@ -51,10 +51,18 @@ Create → Upload → Render → (Repeat) → Destroy
 
 ### DMA-BUF Integration
 
-- **Export**: wgpu renders to a texture, which is exported as a DMA-BUF FD to Wayland.
-- **Import**: PipeWire provides frames via DMA-BUF FDs, which wgpu imports as textures.
-- DMA-BUF sharing avoids CPU copies but requires format and modifier negotiation.
-- The bounded DMA-BUF render pool retains one Wayland `wl_buffer` proxy per pooled texture slot and reuses it only after `wl_buffer.release`; fallback proxies are destroyed after release.
+- **Export (implemented presentation path)**: wgpu renders Dock surfaces and
+  `src/render/dmabuf_export.rs` exports them as DMA-BUF-backed Wayland buffers.
+  The bounded output pool reuses a slot only after its `wl_buffer.release`;
+  fallback proxies are destroyed after release.
+- **Import (PipeWire preview path)**: Not implemented. `src/services/pipewire_capture.rs`
+  copies validated mapped PipeWire pixels into CPU-owned `Arc<[u8]>` data and
+  the application renderer uploads selected frames/snapshots. The
+  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` declarations in
+  `wgpu-api/src/video.rs` are placeholders, not an active import pipeline.
+- Importing PipeWire DMA-BUFs would require negotiated formats/modifiers,
+  explicit FD/resource ownership, and synchronization until GPU reads complete;
+  it must not be added by treating a DMA-BUF as ordinary `mmap()`-able memory.
 
 **Reference**: `docs/architecture/pipewire.md` (DMA-BUF section), `docs/reference/gpu-rendering.md`
 
@@ -95,30 +103,52 @@ Create → Upload → Render → (Repeat) → Destroy
 
 ## Shared Memory (PipeWire)
 
-### Buffer Borrowing
+### Borrowed PipeWire buffers and copied frames
 
-- PipeWire buffers are **borrowed**, not owned.
-- The application must call `buffer.release()` promptly after use.
-- Never retain a borrowed buffer beyond its valid lifetime.
+- A `pw_buffer` and its SPA memory are borrowed from the PipeWire stream callback.
+- The callback validates the chunk offset/size/stride and optional crop metadata,
+  copies visible rows into tightly packed CPU-owned storage, and returns from the
+  callback without retaining the PipeWire buffer or a pointer into it.
+- Never store a borrowed buffer/pointer in an `Arc`, send it to the UI thread,
+  or hold it until a renderer/GPU operation completes. The callback's return is
+  the buffer's hand-back boundary.
+- Selected preview frames are reference-counted `Arc<[u8]>` payloads so readers
+  can share an owned snapshot without copying the full payload while holding a
+  mutex.
 
 ### Stream vs Frame Lifetime
 
 - **Stream lifetime**: The duration of a capture session (seconds to hours).
 - **Frame lifetime**: A single frame buffer (milliseconds).
-- Only the active stream's frames are uploaded to GPU each frame.
+- **Selected preview**: The open window-list popup's selected stream may retain
+  its latest full-size copied frame. A generation counter indicates content
+  changes for conversion/upload caching.
+- **Inactive preview**: Each stream keeps at most one RGBA snapshot, refreshed
+  at most once per second and downscaled so neither dimension exceeds 320
+  pixels. Buffers between refreshes are drained without making a full copy.
+- Closing the popup clears full-size frame and conversion-cache payloads but
+  retains preview snapshots and captured dimensions for reopening. This bounds
+  retained image data per stream; it does not bound unrelated application/GPU
+  allocations or guarantee a process-wide memory ceiling.
 
-### DMA-BUF File Descriptors
+### Portal remote FDs versus frame DMA-BUF FDs
 
-- DMA-BUF FDs are shared between PipeWire, wgpu, and Wayland.
-- FDs are cloned for sharing and closed when no longer needed.
-- **Never close an FD while another subsystem still holds a clone.**
+- `OpenPipeWireRemote` returns an owned FD used to connect a worker to the
+  portal's PipeWire remote. The service clones that FD for worker ownership;
+  each clone closes when its owner is dropped.
+- This portal remote FD is not the same thing as a per-frame DMA-BUF FD. The
+  current window-preview path does not import per-frame DMA-BUFs into wgpu.
+- Wayland output DMA-BUF FDs are separately owned by the renderer/export path.
+  Never close any owned FD while another subsystem still holds the owning
+  handle/clone.
 
 ## Memory Invariants
 
 1. **GPU resources** are owned by the renderer and accessed only from the main thread.
 2. **PipeWire buffers** are released promptly after each frame.
 3. **Caches** have bounded sizes to prevent unbounded memory growth.
-4. **DMA-BUF FDs** are reference-counted via cloning, not manual tracking.
+4. **Owned remote/export FDs** are closed through RAII ownership; distinguish
+   portal remote descriptors from future per-frame DMA-BUF imports.
 5. **mmap guards** are dropped before the underlying file is modified or deleted.
 6. **No circular references** between scene nodes and physics bodies.
 
@@ -146,7 +176,7 @@ identifies allocation overhead as a bottleneck, and benchmark before and after.
 | Issue | Symptom | Fix |
 |-------|---------|-----|
 | GPU texture leak | Growing VRAM usage | Ensure textures are dropped when no longer needed |
-| PipeWire buffer retention | Stream stalls | Release buffers promptly after frame upload |
+| PipeWire buffer retention | Stream stalls | Copy required bytes during the callback and return the borrowed buffer before any GPU upload |
 | Cache unbounded growth | OOM over time | Add LRU eviction or size limits |
 | mmap guard leak | File cannot be deleted | Drop mmap guards in scope |
 | Channel buffer growth | Memory grows under load | Use bounded channels with backpressure |

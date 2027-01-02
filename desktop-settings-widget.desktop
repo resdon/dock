@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Settings
+Comment=Configure desktop icons, grid layout, and wallpaper
+Exec=desktop-settings-widget
+Icon=applications-system-symbolic
+Terminal=false
+Categories=Settings;DesktopSettings;

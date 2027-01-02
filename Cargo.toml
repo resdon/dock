@@ -1,6 +1,6 @@
 [package]
 name = "dock"
-version = "1.6.3"
+version = "1.6.4"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -48,8 +48,20 @@ name = "bluetooth-widget"
 path = "src/bin/bluetooth_widget.rs"
 
 [[bin]]
+name = "devices-widget"
+path = "src/bin/devices_widget.rs"
+
+[[bin]]
+name = "notification-widget"
+path = "src/bin/notification_widget.rs"
+
+[[bin]]
 name = "settings-widget"
 path = "src/bin/settings_widget.rs"
+
+[[bin]]
+name = "desktop-settings-widget"
+path = "src/bin/desktop_settings_widget.rs"
 
 [[bin]]
 name = "dock-browser-bridge"
@@ -96,7 +108,7 @@ dirs = "6.0.0"
 libc = "0.2"
 os_pipe = "1.2.3"
 
-zbus = { version = "6", features = ["tokio"] }
+zbus = { version = "6.12", features = ["tokio"] }
 futures-util = "0.3"
 
 # wgpu GPU rendering (via wgpu-api crate)

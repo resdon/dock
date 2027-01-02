@@ -317,6 +317,14 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
         return Some(found);
     }
 
+    if let Some(found) = find_bundled_fallback_icon(&name) {
+        crate::diagnostics::icon_debug(format_args!(
+            "resolved icon path app_id={app_id} icon_name={name} path={} source=bundled_fallback_asset",
+            found.display()
+        ));
+        return Some(found);
+    }
+
     None
 }
 
@@ -324,6 +332,16 @@ pub fn get_icon_path(app_id: &str) -> Option<PathBuf> {
 fn find_bundled_ui_icon(icon_name: &str) -> Option<PathBuf> {
     // Keep this list explicit so unrelated nested assets, such as keyboard flags, are not scanned.
     let asset_dirs = ["systray", "systray/volume-widget", "buttons"];
+    find_bundled_asset_icon(icon_name, &asset_dirs)
+}
+
+/// Searches app, device, desktop, and user icons only after system themes fail.
+fn find_bundled_fallback_icon(icon_name: &str) -> Option<PathBuf> {
+    let asset_dirs = ["devices", "apps", "desktop", "user"];
+    find_bundled_asset_icon(icon_name, &asset_dirs)
+}
+
+fn find_bundled_asset_icon(icon_name: &str, asset_dirs: &[&str]) -> Option<PathBuf> {
     let icon_path = Path::new(icon_name);
     if icon_path.file_name()?.to_str()? != icon_name {
         return None;
@@ -375,8 +393,8 @@ fn find_icon_in_theme_roots(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_bundled_ui_icon, find_icon_in_roots, find_icon_in_theme_roots, get_icon_path,
-        strip_desktop_extension,
+        find_bundled_fallback_icon, find_bundled_ui_icon, find_icon_in_roots,
+        find_icon_in_theme_roots, get_icon_path, strip_desktop_extension,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -467,6 +485,12 @@ mod tests {
         let asset_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/svg");
         for icon_name in [
             "applications-system-symbolic",
+            "audio-volume-high",
+            "audio-volume-high-danger",
+            "audio-volume-high-warning",
+            "audio-volume-low",
+            "audio-volume-medium",
+            "audio-volume-muted",
             "audio-speaker-left-side-testing",
             "audio-speaker-left-side",
             "bluetooth",
@@ -476,7 +500,15 @@ mod tests {
             "emblem-system",
             "icloud",
             "network-wired",
+            "network-mobile-available",
+            "network-mobile-off",
+            "network-mobile-on",
+            "network-unavailable",
+            "network-wired-activated-limited",
+            "network-wired-activated-locked",
+            "network-wired-available",
             "network-wireless",
+            "network-wireless-disconnected",
             "vcs-added",
             "vcs-conflicting",
             "vcs-normal",
@@ -501,5 +533,25 @@ mod tests {
                 "missing bundled UI icon {icon_name}"
             );
         }
+    }
+
+    #[test]
+    fn bundled_app_device_and_desktop_icons_are_fallbacks() {
+        for (icon_name, relative_path) in [
+            ("cpu-x", "apps/cpu-x.svg"),
+            ("cpu", "devices/cpu.svg"),
+            ("folder-yellow", "desktop/folder-yellow.svg"),
+            ("user-trash", "desktop/user-trash.svg"),
+            ("avatar-default", "user/avatar-default.svg"),
+        ] {
+            assert_eq!(
+                find_bundled_fallback_icon(icon_name)
+                    .as_deref()
+                    .map(|path| path.ends_with(relative_path)),
+                Some(true),
+                "missing bundled fallback icon {icon_name}"
+            );
+        }
+        assert!(find_bundled_fallback_icon("../cpu-x").is_none());
     }
 }

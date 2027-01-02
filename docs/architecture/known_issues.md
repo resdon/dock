@@ -88,27 +88,55 @@ The following tests were previously listed as failing but now pass:
 
 ### 1. PipeWire DMA-BUF Import (Path A)
 
-- **Status**: Stubbed, not implemented.
-- **Current**: CPU upload path (Path B) is active.
-- **Impact**: Screen capture frames are copied via CPU instead of zero-copy DMA-BUF import.
-- **Workaround**: Path B works correctly; DMA-BUF import is an optimization, not a requirement.
-- **Future**: Implement capability negotiation and DMA-BUF import when performance requires it.
+- **Status**: Not implemented. `wgpu-api/src/video.rs` has placeholder
+  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` API only.
+- **Current**: `src/services/pipewire_capture.rs` copies validated, mapped SPA
+  pixels into CPU-owned frame data; the renderer uploads selected frames and
+  snapshots. `src/render/dmabuf_export.rs` is the opposite direction
+  (wgpu-to-Wayland presentation), not PipeWire capture import.
+- **Impact**: Preview capture uses CPU copying and GPU upload rather than a
+  zero-copy PipeWire-to-GPU path.
+- **Workaround**: The CPU path is the supported capture behavior. Lower
+  `pipewire_scale_factor` in Dock's `config.json` if large previews need a lower
+  quality/memory ceiling; this does not remove the copy.
+- **Future**: Any import work needs negotiated format/modifier support, explicit
+  FD and frame lifetime management, and GPU synchronization. Do not treat
+  DMA-BUF FDs as ordinary `mmap()`-able memory.
 
-### 2. Rapier2D Integration
+### 2. Portal/backend capture failures and silent stalls
+
+- **Boundary**: Portal/backend session and screencopy failures occur before a
+  usable frame reaches Dock. Messages such as `buffer constraint mismatch`
+  require portal/backend logs and version information; changing Dock's pixel
+  conversion cannot fix a backend that does not deliver a usable buffer.
+- **Dock recovery**: `Error` and post-negotiation `Unconnected` states request
+  stream shutdown and portal recapture. A selected preview that previously
+  delivered buffers across at least five seconds can also be recaptured after
+  15 seconds of silence while the window-list popup is open. The watchdog does
+  not detect unusable frames that continue arriving and does not infer a stall
+  for streams that never demonstrated ongoing delivery.
+- **Diagnostics**: Run with `DOCK_PIPEWIRE_DEBUG=1`, correlate Dock's negotiated
+  format/buffer diagnostics with portal backend logs, and see
+  [`docs/testing/pipewire-capture.md`](../testing/pipewire-capture.md).
+- **Validation limitation**: Unit tests cover the Dock-side logic, not the
+  compositor's portal behavior. Reproduce with an animated selected window in a
+  real portal/PipeWire/Wayland session before claiming live recovery works.
+
+### 3. Rapier2D Integration
 
 - **Status**: Basic integration complete via `RapierBackend` wrapper.
 - **Limitation**: Rapier is used as an optional backend; the custom collision system is the default.
 - **Impact**: Full rigid-body simulation with joints and constraints requires explicit Rapier usage.
 - **Workaround**: Custom collision detection handles most dock scenarios.
 
-### 3. Soft Body Deformation
+### 4. Soft Body Deformation
 
 - **Status**: Not implemented.
 - **Current**: Transform-based squash and stretch only.
 - **Impact**: No arbitrary mesh deformation for groups or windows.
 - **Workaround**: Visual effects system provides squash/stretch via scale transforms.
 
-### 4. Multi-Monitor Support
+### 5. Multi-Monitor Support
 
 - **Status**: Partial.
 - **Current**: Dock can detect multiple outputs via Wayland output management.
@@ -129,9 +157,12 @@ The following tests were previously listed as failing but now pass:
 
 ### 2. Screen Capture Permissions
 
-- **Issue**: XDG Desktop Portal requires user confirmation for screen capture.
-- **Workaround**: Use `restore_token` to bypass confirmation for subsequent captures.
-- **Limitation**: First capture always requires user interaction.
+- **Issue**: XDG Desktop Portal capture may require user confirmation.
+- **Behavior**: A restore token may be passed to `SelectSources`; some portal
+  backends instead persist permission internally. Whether a prompt is shown is
+  backend-dependent.
+- **Limitation**: Do not assume a token is returned or that later capture
+  requests are prompt-free across all portal implementations.
 
 ### 3. D-Bus Service Availability
 

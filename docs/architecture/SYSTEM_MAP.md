@@ -6,7 +6,7 @@ This file tells an AI agent where to look before it starts changing anything. Ev
 
 For dependency-specific documentation (official docs, API references, integration notes), see the [Reference Library](../reference/README.md).
 
-For application-level standalone network, keyboard, audio, and Bluetooth panels, see [Standalone Status and Media Widgets](network-widget.md).
+For application-level standalone network, keyboard, audio, Bluetooth, connected-device, notification-history, and volume panels, see [Standalone Status and Media Widgets](network-widget.md), [Connected Devices Widget](connected-devices-widget.md), and [Notification Service and History Widget](notifications.md).
 
 For the optional browser-tab/native-messaging bridge used by the window list, see [Browser Tab Integration](browser-tabs.md).
 

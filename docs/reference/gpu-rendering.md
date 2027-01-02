@@ -25,9 +25,10 @@ Covers: **wgpu**, **Vulkan**, **wgpu-dmabuf**
 `wgpu` is the GPU backend used by both the root application and `wgpu-api`.
 `wgpu-api` has a direct `wgpu 30` dependency for its backend implementation,
 while its public rendering API hides `wgpu` types from application callers.
-The root application also uses `wgpu` for DMA-BUF interop. Application code
-describes **what** to render through the `wgpu-api` interface rather than
-allocating backend buffers directly.
+The root application also uses `wgpu` for DMA-BUF-backed Wayland output
+presentation through `src/render/dmabuf_export.rs`; this is not PipeWire capture
+import. Application code describes **what** to render through the `wgpu-api`
+interface rather than allocating backend buffers directly.
 
 **Critical:** wgpu types (`Device`, `Queue`, `Texture`, `Surface`) must not
 appear in the public `wgpu-api` API. They are used internally by the
@@ -65,7 +66,9 @@ wgpu directly.
 ### Integration Points
 
 - **wgpu-dmabuf**: Exports wgpu textures as DMA-BUFs for Wayland surface presentation. Depends on wgpu `30.0.1`.
-- **PipeWire**: Video frames are uploaded to wgpu textures via staging buffers.
+- **PipeWire**: Window-preview buffers are copied to CPU-owned pixels and then
+  uploaded through the renderer. PipeWire-to-wgpu DMA-BUF import is not
+  implemented.
 - **Scene Graph**: Scene nodes reference wgpu textures by handle, not by wgpu type.
 
 ---
@@ -88,7 +91,9 @@ wgpu directly.
 
 Vulkan is the backend GPU API used by wgpu. Dock does not call Vulkan directly — all Vulkan operations go through wgpu's abstraction layer. However, understanding Vulkan is essential for:
 
-- **DMA-BUF sharing**: Vulkan's `VK_KHR_external_memory_fd` extension is used for zero-copy buffer imports.
+- **DMA-BUF sharing**: Vulkan external-memory support is relevant to the
+  implemented wgpu-to-Wayland export path and a possible future PipeWire import;
+  the latter is not implemented.
 - **Synchronization**: Understanding fences, semaphores, and command buffers helps debug rendering issues.
 - **Memory management**: Vulkan's memory allocation model affects texture upload strategies.
 - **Multi-GPU**: Understanding device groups for systems with integrated + discrete GPUs.
@@ -97,16 +102,17 @@ Vulkan is the backend GPU API used by wgpu. Dock does not call Vulkan directly �
 
 | Concept | Relevance |
 |---------|-----------|
-| External memory import | DMA-BUF zero-copy from PipeWire |
+| External memory | Implemented output export; possible future PipeWire input import |
 | Image layouts | Texture format conversions (BGRx → RGBA) |
-| Synchronization | Fence/semaphore coordination between PipeWire and wgpu |
+| Synchronization | Required by output export; a future PipeWire DMA-BUF import would also need producer/consumer synchronization |
 | Memory heaps | VRAM vs system memory allocation |
 | Swapchain | Wayland surface presentation |
-| Format modifiers | DRM format negotiation for DMA-BUF |
+| Format modifiers | DRM format negotiation for output export and a possible future PipeWire import |
 
 #### DMA-BUF and Vulkan
 
-For DMA-BUF GPU sharing (Path A), the Vulkan flow is:
+For a future PipeWire DMA-BUF import path (not implemented by Dock), a Vulkan
+flow would require:
 
 1. PipeWire provides a DMA-BUF file descriptor.
 2. Vulkan imports the fd via `vkImportMemoryFdKHR`.

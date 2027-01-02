@@ -1,24 +1,20 @@
 # Dock
 
-[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.6.3)](https://github.com/resdon/dock/actions/workflows/ci.yml)
+[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.6.4)](https://github.com/resdon/dock/actions/workflows/ci.yml)
 
 A GPU-accelerated Wayland dock and application launcher written in Rust.
 
 ## Features
 
-- **Auto-hide**: Remains hidden until the cursor hovers near the screen edge, sliding smoothly into view.
-- **Smart focus**: Click an application icon to switch focus, bring its window to the foreground, or background.
-- **Window list**: Hover over an icon to see open windows; Firefox and Chromium can show individual browser tabs when their optional extensions are installed. Click a row to activate it or its red close box to close it.
-- **Drag&Drop**: Drag files directly onto dock icons to pass context or launch them with specific applications.
-- **Context Menu**: Right-click an icon to access app-specific actions (e.g., "Open in Incognito Mode").
-- **Pins**: Pin or unpin applications, and drag-and-drop icons to reorder them anywhere on the dock.
-- **Wayland Native**: Built with Layer Shell and Foreign Toplevel protocols for smooth integration.
-- **Animated transparency**: Smooth show/hide transitions and responsive dock interactions.
-- **Desktop & Steam Integration**: Resolves application icons, `.desktop` files, and Steam game launcher shortcuts dynamically.
-- **D-Bus Support**: Integrates with system protocols for dynamic window management, drag-and-drop handling, and running status indicators.
-- **Mounted-drive widget**: A separate 240×240 top-right Wayland panel displays mounted-volume icons, used/total/free capacity, and usage meters.
-- **Standalone media widgets**: Separate volume-mixer and Bluetooth panels provide audio sliders/mute controls, Bluetooth scanning, and device pairing/connection actions.
-- **Dock Settings**: Click the system icon beside the bottom visibility handle to configure dock position, auto-hide, date/time and status icons, and dock icon size; Apply saves the settings and restarts Dock to apply them.
+- **A configurable Wayland dock**: Anchor it to the top, bottom, left, or right edge; tune size, spacing, appearance, hover outlines, animations, and auto-hide. The edge handle can toggle visibility.
+- **Application launch and organization**: Discover Linux desktop applications and Steam entries, show running/focused indicators, pin or unpin apps, reorder pins by dragging, and drop files onto app icons to open them with that application. App context menus provide focus, new-instance, minimize, desktop-entry actions, pin/unpin, and quit controls as applicable.
+- **Window list and previews**: Hover an app to inspect its open windows, activate or close a window, and view a live PipeWire capture preview when the portal/compositor provides one. Matching windows expose their own audio-stream controls rather than repeating every app mixer on every row.
+- **Optional browser tabs**: Firefox and Chromium-family extensions can show individual tabs in the window list, activate or close a tab, and control supported HTML audio/video volume or the browser tab's mute state. The extension does not send page URLs; setup is described below.
+- **Desktop file grid**: Display files, folders, and launchers with MIME-aware icons on an interactive desktop surface. Configure icon size, grid dimensions, wallpaper, and Trash visibility; saved item positions persist across scans. Select and move groups, move items to Trash, and use context actions to open, open with another app, open the containing folder, rename, or create files, folders, and symlinks.
+- **System tray and status**: Integrate StatusNotifier tray items and a running-app grid, and show active keyboard layout, network traffic/link type, local date/time, and a clickable user menu for sleep, log out, reboot, and power off.
+- **Tabbed settings**: Configure Dock, layout, app tray, system tray, time/date, user row, desktop, effects, and standalone widget options. Desktop grid and wallpaper settings have their own panel and saved configuration.
+- **Standalone utilities**: Separate launchable panels provide network status, keyboard layout, process/system monitoring, mounted-volume capacity, audio mixing, Bluetooth management, connected USB-device inventory, and notification history. They share Dock's visual style but can run independently.
+- **Wayland/GPU rendering**: Uses Wayland layer-shell and foreign-toplevel protocols with a `wgpu` renderer. Surface placement and protocol behavior remain compositor-dependent; the current verification status is listed in the [compatibility matrix](docs/testing/compositor-compatibility.md).
 
 ## Wayland compositor compatibility
 
@@ -159,6 +155,36 @@ dock &
   exec-once = dock
   ```
 
+### Configure the desktop file grid
+
+Right-click an empty area of the desktop and choose **Settings** to open the
+desktop-specific panel. It controls desktop icon size, grid columns and rows,
+Trash visibility, and an optional wallpaper image. The grid supports MIME-aware
+icons, saved item positions, marquee selection and group dragging, and moving
+selected files to Trash. A file's context menu can open it with its default or
+another application, open its containing folder, rename it, or move it to Trash;
+the empty-space menu can create a file or folder, or open a `zenity` picker for a
+symlink target. **Apply** saves these settings separately in
+`~/.config/dock/desktop.json` and asks Dock to reconfigure. Wallpaper selection
+uses the optional `zenity` package; Dock copies the selected image into its
+configuration directory so it remains available if the original is moved.
+
+### Open Dock Settings
+
+Click the gear beside the dock's visibility handle. The tabbed panel includes
+Dock appearance and behavior, element positions and spacing, app and system
+trays, time/date, the username row, desktop enablement, effects, and supported
+options for each standalone widget. Dock-level changes are saved in
+`~/.config/dock/config.json`; applying settings requests Dock to reload them.
+The **User** controls can hide or show the account row and set its text size and
+offsets. Clicking the row opens a menu with sleep, log out, reboot, and power-off
+actions. The panel can also be opened independently with
+`cargo run --bin settings-widget`; without Dock running it saves settings but
+cannot restart Dock to apply startup-only changes.
+
+Desktop Settings can also be launched independently with
+`cargo run --bin desktop-settings-widget`.
+
 ### Run the standalone mounted-drive widget
 
 Build and run the separate Wayland layer-shell app with:
@@ -167,13 +193,12 @@ Build and run the separate Wayland layer-shell app with:
 cargo run --bin volume-widget
 ```
 
-The Arch package and `make install` provide `volume-widget` and a `Mounted
-Drives` desktop entry.
-It refreshes mounted drives and capacity every second by default, with a header
-button for immediate refresh and another to close the widget. Refresh cadence and
-button appearance/visibility are configurable under `mounted_volumes_widget` in
-`~/.config/dock/config.json`. It filters kernel pseudo-filesystems and supports
-scrolling when more than five storage volumes are mounted. It requires
+The Arch package and `make install` provide `volume-widget` and a **Mounted
+Drives** desktop entry. Its 420×360 logical-pixel panel shows mounted-volume
+icons, used/total/free capacity, and usage meters; it filters kernel
+pseudo-filesystems, supports scrolling for longer lists, and double-clicking a
+row opens the mount point in the default file manager. It refreshes every second
+by default and has manual-refresh and close controls. It requires
 `wlr-layer-shell` and compositor DMA-BUF support.
 
 ### Run the standalone system monitor
@@ -262,6 +287,36 @@ of a discovery session started by another client. It requires `wlr-layer-shell`,
 compositor DMA-BUF support, and BlueZ. The Arch package and `make install` provide
 a **Bluetooth Devices** desktop entry with a Bluetooth icon.
 
+### Connected USB devices
+
+```bash
+cargo run --bin devices-widget
+```
+
+The read-only panel lists connected USB devices from Linux sysfs, classifies
+common cameras, keyboards, mice, controllers, printers, and storage devices, and
+uses the corresponding bundled Papirus icons. It refreshes every two seconds
+while open; Bluetooth devices remain in the separate BlueZ widget. The Arch
+package and `make install` provide a **Connected Devices** desktop entry.
+
+### Notifications
+
+The independent `notification-widget` utility runs a small session service and
+stores a bounded history at `$XDG_STATE_HOME/dock/notifications.json` (or the
+user state directory selected by `dirs`). It records standard desktop
+notifications, USB and default-network transitions, and MPRIS playback start/
+stop events. Email and download categories are inferred from standard app
+notification text and source names; apps that do not send desktop notifications
+cannot be detected generically. Playback requires an MPRIS player.
+
+The service starts from the installed XDG autostart entry and when the history
+widget is opened. Its settings button controls whether Dock requests replacement
+of an existing notification daemon. D-Bus only permits replacement when that
+daemon allows it; Dock does not kill another process. If Dock cannot own
+`org.freedesktop.Notifications`, the widget still shows Dock-observed events and
+history but external application notifications continue going to the other
+daemon.
+
 ### Widget configuration
 
 Bundled JSON templates for every standalone widget are in `config/widgets/` and
@@ -277,6 +332,8 @@ validated and bounded before use.
 | `keyboard-widget` | `panel_margin`, `corner_radius`, `font_scale`, `layout_helper`, `layout_helper_args` |
 | `audio-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
 | `bluetooth-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
+| `devices-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
+| `notification-widget` | `panel_margin`, `corner_radius`, `font_scale`, `max_visible_items` |
 | `monitor-widget` | `panel_margin`, `refresh_interval_ms`, `sort_debounce_ms`, `font_scale` |
 | `volume-widget` | `panel_margin`, and `mounted_volumes_widget` button visibility, size, gap, colors, and refresh interval |
 
@@ -287,12 +344,15 @@ The mounted-volume widget continues to read `mounted_volumes_widget` from
 present.
 
 The dashed status-icon strip beside the dock launches the network, system monitor,
-mounted-drives, volume-mixer, and Bluetooth standalone widgets. Click the
-keyboard-layout flag to open the keyboard status panel. Click an icon again to
-close its panel; selecting a different icon replaces the currently launched
-panel. Dock-launched panels appear beside the status strip on the output that was
-clicked; direct launches retain their default top-right placement. Widget
-binaries are resolved beside the dock executable or from `PATH`.
+mounted-drives, connected USB devices, volume-mixer, notifications, and Bluetooth
+standalone widgets. Each widget also has its own application launcher; the
+mounted-volume launcher is named **Volume**, and **Desktop Settings** can be
+launched independently as well. Click the keyboard-layout flag to open the
+keyboard status panel. Click an icon again to close its panel; selecting a
+different icon replaces the currently launched panel. Dock-launched panels
+appear beside the status strip on the output that was clicked; direct launches
+retain their default top-right placement. Widget binaries are resolved beside
+the dock executable or from `PATH`.
 
 ## Repository Structure
 
@@ -337,31 +397,17 @@ details and runtime checks. CPU, RAM, frame rate, and process VRAM vary by
 workload and hardware; optional `[RESOURCE]` telemetry can be enabled with
 `DOCK_RESOURCE_PROFILE=1` rather than relying on fixed performance claims.
 
-## Tray and status widgets
+## In-dock controls
 
-The centered app row is flanked by a StatusNotifierItem tray and a utility
-shortcut panel. Keyboard layout, network throughput, and date/time appear in a
-pass-through strip below the row. The tray and status panels have independent
-surfaces and input regions; see the [layout](docs/architecture/layout.md) and
-[interaction](docs/architecture/interaction.md) documentation for details.
-
-### PipeWire audio mixer
-
-A speaker control opens an in-dock quick mixer for output/input volume, mute,
-default device selection, and active application stream volume. It uses
-WirePlumber's `wpctl` from a background worker; `pavucontrol` is an optional
-launch target for its full mixer UI. It requires a working PipeWire/WirePlumber
-session; `pavucontrol` is optional.
-### Bluetooth device manager
-
-A Bluetooth glyph next to the speaker opens a compact BlueZ device panel. It
-shows the local adapter power state, connected devices first, paired devices,
-and newly discovered devices. The panel can power the adapter, start/stop its
-own discovery session, pair new devices, and connect or disconnect known ones.
-BlueZ D-Bus operations run off the Wayland event loop. The app-row layout,
-input behavior, and application-launch policy are documented in the
-[layout](docs/architecture/layout.md), [interaction](docs/architecture/interaction.md),
-and [launch manager](docs/architecture/launch-manager.md) guides.
+The system area includes a StatusNotifier tray, a running-app grid, and the
+keyboard/network/date-time indicators. The keyboard flag opens its layout panel;
+the speaker opens a quick mixer for default input/output volume and mute plus
+active application streams, while the Bluetooth icon opens controls for the adapter and
+known or nearby devices. The account row above the clock opens the sleep, log-out,
+reboot, and power-off menu. These controls are separate from the independently
+launchable widgets described above. For surface placement and input behavior,
+see the [layout](docs/architecture/layout.md) and
+[interaction](docs/architecture/interaction.md) guides.
 
 ## Reporting problems
 

@@ -24,6 +24,26 @@ impl PointerHandler for AppState {
             return;
         }
 
+        // Account-menu events must bypass generic GUI routing and ordinary dock
+        // hit testing. Wayland has already constrained them to the username's
+        // input region, so route the frame directly to its dedicated handler.
+        let mut unhandled_user_menu_events = None;
+        for (index, event) in events.iter().enumerate() {
+            if crate::app::user_menu::handle_pointer_event(self, event) {
+                if unhandled_user_menu_events.is_none() {
+                    let mut unhandled = Vec::with_capacity(events.len());
+                    unhandled.extend(events[..index].iter().cloned());
+                    unhandled_user_menu_events = Some(unhandled);
+                }
+            } else if let Some(unhandled) = unhandled_user_menu_events.as_mut() {
+                unhandled.push(event.clone());
+            }
+        }
+        let events = unhandled_user_menu_events.as_deref().unwrap_or(events);
+        if events.is_empty() {
+            return;
+        }
+
         let (gui_handled, gui_redraw) = self.generic_gui.pointer_events(events);
         if gui_redraw {
             self.needs_redraw = true;
@@ -40,6 +60,7 @@ impl PointerHandler for AppState {
         if events.is_empty() {
             return;
         }
+
         for event in events {
             if let PointerEventKind::Press { button, serial, .. } = event.kind {
                 if matches!(button, click::BTN_LEFT | click::BTN_MIDDLE) {

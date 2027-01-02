@@ -161,6 +161,12 @@ pub fn handle_motion_events(
         let is_popup_surface = is_context_menu_surface
             || is_window_list_surface
             || is_hover_popup_surface
+            || state.docks.iter().any(|dock| {
+                dock.date_time_block_surface
+                    .as_ref()
+                    .and_then(|block| block.user_menu_popup.as_ref())
+                    .is_some_and(|popup| popup.surface == event.surface)
+            })
             || is_audio_popup_surface
             || is_bluetooth_popup_surface
             || is_rclone_popup_surface

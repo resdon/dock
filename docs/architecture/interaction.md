@@ -75,18 +75,20 @@ slider per matching stream, with a 100% marker. Multiple controls are stacked
 below the title and numbered in snapshot order; slider presses and drags update
 only the targeted stream without activating or closing the window. A stateful
 speaker icon beside each slider toggles only that stream's mute state; its
-pointer release is consumed so it cannot activate the window row. PipeWire
-exposes application identity rather than a reliable foreign-toplevel ID for
-these streams, so matching controls repeat on every window row for that app.
-Browser tab rows keep using the extension's per-tab media sliders instead of
-app-wide PipeWire controls. Each tab row also has a speaker icon that toggles
-the browser's native mute state for that tab; its click release is consumed so
-the tab row is not activated accidentally.
+pointer release is consumed so it cannot activate the window row. A stream is
+assigned to a row by an exact PipeWire window title, or by a process ID when it
+uniquely identifies one visible window. Streams without enough per-window
+identity are shown only when the popup has a single window row; ambiguous
+streams are omitted rather than repeated across every window. Browser tab rows
+keep using the extension's per-tab media sliders instead of app-wide PipeWire
+controls. Each tab row also has a speaker icon that toggles the browser's native
+mute state for that tab; its click release is consumed so the tab row is not
+activated accidentally.
 
-The date/time widget is a visual-only layer surface with an empty Wayland input
-region. Pointer input passes through its entire surface, including transparent
-space above or beside the text; click routing also ignores any date/time
-surface events defensively.
+The date/time widget keeps its clock/date area click-through. Its account row
+alone has a bounded Wayland input region; clicking the username opens an
+interactive child menu with sleep, log-off, reboot, and power-off actions.
+Clicks outside that row continue to pass through to the underlying surface.
 
 For left/right docks, application hit-testing uses a horizontal virtual row even
 though the Wayland surface is vertical. Popup geometry and rendering use the
@@ -325,14 +327,16 @@ cancel; the filesystem operation runs on the scanner worker. Rename refuses
 invalid names and never overwrites
 an existing item. An empty-cell context menu offers `Open Desktop`, `New File`,
 `New Folder`, and `New Symlink`. The creation prompt is
-rendered in the clicked cell and uses the grid's on-demand keyboard focus; Enter
-creates the item and Escape cancels. New names must be single valid path
-components, and existing entries are never overwritten. A symlink prompt asks
-for its target path and names the link after the target's basename; relative
-targets are relative to the Desktop directory. New entries prefer the clicked
-cell when it is available, otherwise they use the first free cell. All creation
-operations run on the scanner worker. Paths are passed as process arguments or
-file descriptors, without shell expansion. Left-dragging from an empty cell draws a translucent selection box;
+rendered in the clicked cell for files and folders and uses the grid's on-demand
+keyboard focus; Enter creates the item and Escape cancels. New names must be
+single valid path components, and existing entries are never overwritten. New
+Symlink opens a `zenity` file chooser on a background thread to select its
+target. The link is named after the selected target's basename and is created on
+the desktop scanner worker; canceling the chooser leaves the Desktop unchanged.
+New entries prefer the clicked cell when it is available, otherwise
+they use the first free cell. All creation operations run on the scanner worker.
+Paths are passed as process arguments or file descriptors, without shell
+expansion. Left-dragging from an empty cell draws a translucent selection box;
 files whose cell centers fall inside it are highlighted and remain selected
 after release. Clicking an empty cell clears the current selection. Dragging an
 item that is part of a multi-selection moves the selected items together while

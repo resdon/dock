@@ -6,7 +6,7 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::Proxy;
 
 use crate::config::DockConfig;
-use crate::types::DockInstance;
+use crate::types::{DateTimeRenderKey, DockInstance};
 use std::sync::{Mutex, OnceLock};
 use wgpu_api::Renderer as WgpuRenderer;
 
@@ -64,13 +64,14 @@ fn date_time_text_command(
     color: wgpu_api::Color,
     font_family: Option<&str>,
     max_width: f32,
+    align: f32,
 ) -> wgpu_api::DrawCommand {
     super::popup_font::text_command_with_max_width(
         position,
         content,
         font_size,
         color,
-        0.5,
+        align,
         font_family,
         max_width,
     )
@@ -82,8 +83,9 @@ fn date_time_single_line_text_command(
     font_size: f32,
     color: wgpu_api::Color,
     font_family: Option<&str>,
+    align: f32,
 ) -> wgpu_api::DrawCommand {
-    super::popup_font::text_command(position, content, font_size, color, 0.5, font_family)
+    super::popup_font::text_command(position, content, font_size, color, align, font_family)
 }
 
 fn date_time_background_command(
@@ -134,6 +136,25 @@ fn current_local_tm() -> Option<libc::tm> {
     } else {
         Some(local)
     }
+}
+
+fn date_time_render_key(local: Option<libc::tm>, config: &DockConfig) -> Option<DateTimeRenderKey> {
+    local.map(|local| DateTimeRenderKey {
+        year: local.tm_year,
+        month: local.tm_mon,
+        day: local.tm_mday,
+        hour: local.tm_hour,
+        minute: local.tm_min,
+        account_enabled: config.date_time_block_account_enabled,
+        account_on_right: config.anchor == crate::config::DockAnchor::Right,
+        account_font_size: config.date_time_block_account_font_size,
+        account_offset_x: config.date_time_block_account_offset_x,
+        account_offset_y: config.date_time_block_account_position_offset_y_for_anchor(),
+        time_offset_x: config.date_time_block_time_offset_x,
+        time_offset_y: config.date_time_block_time_position_offset_y_for_anchor(),
+        date_offset_x: config.date_time_block_date_position_offset_x_for_anchor(),
+        date_offset_y: config.date_time_block_date_position_offset_y_for_anchor(),
+    })
 }
 
 fn format_clock_time(local: &libc::tm) -> String {
@@ -325,6 +346,29 @@ fn fit_time_baseline(
     (font_size, baseline_y)
 }
 
+fn fit_time_baseline_with_post_clamp_offset(
+    text: &str,
+    preferred_size: f32,
+    block_width: f32,
+    configured_y: f32,
+    block_height: f32,
+    column_padding: u32,
+    post_clamp_offset_y: f32,
+) -> (f32, f32) {
+    let (font_size, baseline_y) = fit_time_baseline(
+        text,
+        preferred_size,
+        block_width,
+        configured_y,
+        block_height,
+        column_padding,
+    );
+    (
+        font_size,
+        (baseline_y + post_clamp_offset_y).clamp(font_size, block_height.max(font_size)),
+    )
+}
+
 fn date_time_column_layout(block_width: f32, time_column_ratio: f32) -> (f32, f32, f32, f32) {
     let block_width = block_width.max(1.0);
     let time_column_ratio = if time_column_ratio.is_finite() {
@@ -349,6 +393,26 @@ fn date_time_details_column_layout(block_width: f32, time_column_ratio: f32) -> 
         details_center_x - DATE_DETAILS_LEFT_SHIFT,
         details_column_width,
     )
+}
+
+fn date_time_column_text_anchors(
+    block_width: f32,
+    time_column_ratio: f32,
+    column_padding: u32,
+    anchor: &crate::config::DockAnchor,
+) -> (f32, f32, f32, f32) {
+    let (_, time_width, _, _) = date_time_column_layout(block_width, time_column_ratio);
+    let padding = column_padding as f32 * 0.5;
+    match anchor {
+        crate::config::DockAnchor::Left => (padding, 0.0, time_width + padding, 0.0),
+        crate::config::DockAnchor::Right => (block_width - padding, 1.0, time_width - padding, 1.0),
+        _ => {
+            let (time_center, _, _, _) = date_time_column_layout(block_width, time_column_ratio);
+            let (details_center, _) =
+                date_time_details_column_layout(block_width, time_column_ratio);
+            (time_center, 0.5, details_center, 0.5)
+        }
+    }
 }
 
 fn date_year_label(date: &str, year: &str) -> String {
@@ -386,17 +450,18 @@ pub fn draw_date_time_block(
         mut gpu_context,
         dmabuf_state,
         dmabuf_pool,
+        compositor_state,
         ..
     } = resources;
-    // Skip rendering if the date/time block is disabled in config
-    if !config.date_time_block_enabled {
-        return;
-    }
-
     let block = match &mut dock.date_time_block_surface {
         Some(b) => b,
         None => return,
     };
+    super::user_menu::update_account_input_region(block, qh, compositor_state, config);
+    // Skip rendering if the date/time block is disabled in config
+    if !config.date_time_block_enabled {
+        return;
+    }
 
     // Use configured dimensions, falling back to defaults for the surface size constants
     let block_width = config.date_time_block_width.max(1) as i32;
@@ -407,13 +472,12 @@ pub fn draw_date_time_block(
     let a = alpha.clamp(0.0, 1.0);
 
     // Skip rendering if the minute hasn't changed — the date/time widget only updates once per minute.
-    let minute_key =
-        current_local_tm().map(|l| (l.tm_year, l.tm_mon, l.tm_mday, l.tm_hour, l.tm_min));
-    if minute_key == dock.last_date_time_key && dock.last_date_time_alpha == alpha {
+    let render_key = date_time_render_key(current_local_tm(), config);
+    if render_key == dock.last_date_time_key && dock.last_date_time_alpha == alpha {
         return;
     }
     // Update tracking after successful render
-    dock.last_date_time_key = minute_key;
+    dock.last_date_time_key = render_key;
     dock.last_date_time_alpha = alpha;
 
     // Try GPU rendering via DMA-BUF first
@@ -421,7 +485,7 @@ pub fn draw_date_time_block(
         register_date_time_fonts(renderer);
         let time_font_family = Some(config.date_time_block_time_font_family.as_str());
         let details_font_family = Some(config.date_time_block_date_font_family.as_str());
-        let mut draw_commands = Vec::with_capacity(5);
+        let mut draw_commands = Vec::with_capacity(7);
 
         if let Some(background) = date_time_background_command(
             block_width,
@@ -442,12 +506,95 @@ pub fn draw_date_time_block(
         // Text coordinates use logical-pixel baselines. Leave enough vertical
         // room between rows, even when older config files retain the old values.
         let (time_str, weekday_str, date_str, year_str) = cached_date_time_strings();
-        let (time_center_x, time_column_width, _, _) =
+        let (_, time_column_width, _, _) =
             date_time_column_layout(block_width as f32, config.date_time_block_time_column_ratio);
-        let (details_center_x, details_column_width) = date_time_details_column_layout(
+        let (_, details_column_width) = date_time_details_column_layout(
             block_width as f32,
             config.date_time_block_time_column_ratio,
         );
+        let (time_text_x, time_text_align, details_text_x, details_text_align) =
+            date_time_column_text_anchors(
+                block_width as f32,
+                config.date_time_block_time_column_ratio,
+                config.date_time_block_column_padding,
+                &config.anchor,
+            );
+        let (account_left, account_top, account_width, account_height) =
+            super::user_menu::account_button_bounds_for_anchor(
+                block_width as u32,
+                block_height as u32,
+                config.date_time_block_time_column_ratio,
+                config.date_time_block_account_offset_x,
+                config.date_time_block_account_position_offset_y_for_anchor(),
+                &config.anchor,
+            );
+        let account_height = if config.date_time_block_account_enabled {
+            account_height
+        } else {
+            0
+        };
+        if config.date_time_block_account_enabled {
+            let account_icon_size = (account_height as f32 * 0.5).clamp(1.0, 16.0);
+            let account_icon_x = if config.anchor == crate::config::DockAnchor::Right {
+                (account_left + account_width) as f32 - account_icon_size
+            } else {
+                account_left as f32
+            };
+            let account_icon_y =
+                account_top as f32 + (account_height as f32 - account_icon_size) / 2.0;
+            if let Some((texture, _)) = super::user_menu::account_icon_texture(renderer, scale) {
+                draw_commands.push(wgpu_api::DrawCommand::Image {
+                    dest_rect: wgpu_api::Rect::new(
+                        account_icon_x,
+                        account_icon_y,
+                        account_icon_size,
+                        account_icon_size,
+                    ),
+                    texture,
+                    source_uv: wgpu_api::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                    },
+                    tint: text_col,
+                });
+            }
+            let (account_label_x, account_label_align, account_label_width) =
+                if config.anchor == crate::config::DockAnchor::Right {
+                    let label_right = account_icon_x - 6.0;
+                    (
+                        label_right,
+                        1.0,
+                        (label_right - account_left as f32 - 8.0).max(1.0),
+                    )
+                } else {
+                    let label_x = account_icon_x + account_icon_size + 6.0;
+                    let account_right = (account_left + account_width) as f32;
+                    (label_x, 0.0, (account_right - label_x - 8.0).max(1.0))
+                };
+            let account_name = super::user_menu::username();
+            let account_font_size = fit_single_line_font_size(
+                renderer,
+                account_name,
+                config.date_time_block_account_font_size.clamp(8, 32) as f32,
+                account_label_width,
+                0,
+                time_font_family,
+            );
+            draw_commands.push(super::popup_font::text_command_with_max_width(
+                wgpu_api::Point::new(
+                    account_label_x,
+                    account_top as f32 + account_height as f32 * 0.7,
+                ),
+                account_name.to_owned(),
+                account_font_size,
+                text_col,
+                account_label_align,
+                time_font_family,
+                account_label_width,
+            ));
+        }
         let time_font_size = fit_single_line_time_font_size(
             renderer,
             &time_str,
@@ -458,7 +605,7 @@ pub fn draw_date_time_block(
             time_font_family,
         );
         let aligned_time_baseline = if config.anchor == crate::config::DockAnchor::Top {
-            top_dock_clock_baseline(time_font_size)
+            top_dock_clock_baseline(time_font_size + account_height as f32)
         } else {
             dock_icon_bottom_baseline(
                 block_height as f32,
@@ -466,16 +613,23 @@ pub fn draw_date_time_block(
                 config.icon_size as f32,
             )
         };
-        let (_, time_text_y) = fit_time_baseline(
+        let is_vertical = crate::app::dock_layout::is_vertical(&config.anchor);
+        let time_position_offset_y =
+            config.date_time_block_time_position_offset_y_for_anchor() as f32;
+        let (pre_clamp_offset_y, post_clamp_offset_y) = if is_vertical {
+            (0.0, time_position_offset_y)
+        } else {
+            (time_position_offset_y, 0.0)
+        };
+        let (_, time_text_y) = fit_time_baseline_with_post_clamp_offset(
             &time_str,
             time_font_size,
             time_column_width,
-            aligned_time_baseline
-                + config.date_time_block_time_text_y as f32
-                + config.date_time_block_time_offset_y as f32
+            aligned_time_baseline + config.date_time_block_time_text_y as f32 + pre_clamp_offset_y
                 - DEFAULT_ALIGNED_TIME_BASELINE,
             block_height as f32,
             config.date_time_block_column_padding,
+            post_clamp_offset_y,
         );
         let date_label = date_year_label(&date_str, &year_str);
         let date_font_size = fit_single_line_font_size(
@@ -498,7 +652,13 @@ pub fn draw_date_time_block(
                 config.date_time_block_year_y,
             )
         };
-        let date_text_y = date_text_y.clamp(
+        let date_offset_x = config.date_time_block_date_position_offset_x_for_anchor() as f32;
+        let date_offset_y = config.date_time_block_date_position_offset_y_for_anchor() as f32;
+        let weekday_text_y = (weekday_text_y + date_offset_y).clamp(
+            date_font_size,
+            (block_height as f32 - date_font_size * 0.2).max(date_font_size),
+        );
+        let date_text_y = (date_text_y + date_offset_y).clamp(
             date_font_size,
             (block_height as f32 - date_font_size * 0.2).max(date_font_size),
         );
@@ -512,7 +672,10 @@ pub fn draw_date_time_block(
         if !time_str.is_empty() {
             draw_commands.push(date_time_text_command(
                 time_str,
-                wgpu_api::Point::new(time_center_x, time_text_y),
+                wgpu_api::Point::new(
+                    time_text_x + config.date_time_block_time_offset_x as f32,
+                    time_text_y,
+                ),
                 time_font_size,
                 text_col,
                 time_font_family,
@@ -520,6 +683,7 @@ pub fn draw_date_time_block(
                     time_column_width,
                     config.date_time_block_column_padding,
                 ),
+                time_text_align,
             ));
         }
 
@@ -527,7 +691,7 @@ pub fn draw_date_time_block(
         if !weekday_str.is_empty() {
             draw_commands.push(date_time_text_command(
                 weekday_str,
-                wgpu_api::Point::new(details_center_x, weekday_text_y),
+                wgpu_api::Point::new(details_text_x + date_offset_x, weekday_text_y),
                 weekday_font_size,
                 text_col,
                 details_font_family,
@@ -535,6 +699,7 @@ pub fn draw_date_time_block(
                     details_column_width,
                     config.date_time_block_column_padding,
                 ),
+                details_text_align,
             ));
         }
 
@@ -542,10 +707,11 @@ pub fn draw_date_time_block(
         if !date_label.is_empty() {
             draw_commands.push(date_time_single_line_text_command(
                 date_label,
-                wgpu_api::Point::new(details_center_x, date_text_y),
+                wgpu_api::Point::new(details_text_x + date_offset_x, date_text_y),
                 date_font_size,
                 text_col,
                 details_font_family,
+                details_text_align,
             ));
         }
 
@@ -611,12 +777,13 @@ pub fn draw_date_time_block(
 mod tests {
     use super::{
         aligned_date_baselines, date_time_background_command, date_time_column_layout,
-        date_time_column_text_width, date_time_details_column_layout, date_time_font_data,
+        date_time_column_text_anchors, date_time_column_text_width,
+        date_time_details_column_layout, date_time_font_data, date_time_render_key,
         date_time_single_line_text_command, date_time_text_command, date_year_label,
         dock_icon_bottom_baseline, fit_row_font_size, fit_text_font_size, fit_time_baseline,
-        fit_time_font_size, format_clock_time, reduce_font_size_until_single_line,
-        top_dock_clock_baseline, vertical_date_row_baselines, DATE_TIME_FONT_FAMILY,
-        DEFAULT_ALIGNED_TIME_BASELINE,
+        fit_time_baseline_with_post_clamp_offset, fit_time_font_size, format_clock_time,
+        reduce_font_size_until_single_line, top_dock_clock_baseline, vertical_date_row_baselines,
+        DATE_TIME_FONT_FAMILY, DEFAULT_ALIGNED_TIME_BASELINE,
     };
 
     #[test]
@@ -636,6 +803,39 @@ mod tests {
     }
 
     #[test]
+    fn account_and_clock_offsets_invalidate_the_date_time_render_cache() {
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        local.tm_year = 127;
+        local.tm_mon = 0;
+        local.tm_mday = 1;
+        local.tm_hour = 10;
+        local.tm_min = 12;
+
+        let mut config = crate::config::DockConfig::default();
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_account_offset_y += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.anchor = crate::config::DockAnchor::Right;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_account_offset_x += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_time_offset_x += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_time_offset_y += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_date_offset_x += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+        let initial = date_time_render_key(Some(local), &config);
+        config.date_time_block_date_offset_y += 3;
+        assert_ne!(initial, date_time_render_key(Some(local), &config));
+    }
+
+    #[test]
     fn date_time_text_commands_use_the_configured_font_families() {
         let config = crate::config::DockConfig::default();
         assert_eq!(config.date_time_block_time_font_family, "Noto Serif");
@@ -647,6 +847,7 @@ mod tests {
             wgpu_api::Color::WHITE,
             Some(config.date_time_block_time_font_family.as_str()),
             96.0,
+            0.5,
         );
 
         assert!(matches!(
@@ -665,6 +866,7 @@ mod tests {
             wgpu_api::Color::WHITE,
             Some(config.date_time_block_date_font_family.as_str()),
             96.0,
+            0.5,
         );
         assert!(matches!(
             date_command,
@@ -769,6 +971,7 @@ mod tests {
             16.0,
             wgpu_api::Color::WHITE,
             Some("Noto Serif"),
+            0.5,
         );
         assert!(matches!(
             command,
@@ -808,6 +1011,15 @@ mod tests {
     }
 
     #[test]
+    fn side_dock_clock_text_aligns_to_its_outer_screen_edge() {
+        let left = date_time_column_text_anchors(384.0, 0.5, 8, &crate::config::DockAnchor::Left);
+        let right = date_time_column_text_anchors(384.0, 0.5, 8, &crate::config::DockAnchor::Right);
+
+        assert_eq!(left, (4.0, 0.0, 196.0, 0.0));
+        assert_eq!(right, (380.0, 1.0, 188.0, 1.0));
+    }
+
+    #[test]
     fn clock_baseline_tracks_icon_bottom_when_dock_geometry_changes() {
         let block_height = 120.0;
         let dock_height = 80.0;
@@ -840,6 +1052,34 @@ mod tests {
         assert!(weekday_baseline > date_baseline);
         assert!(date_baseline >= 24.0);
         assert!(weekday_baseline + 24.0 * 0.2 < 108.0);
+    }
+
+    #[test]
+    fn side_clock_offsets_survive_baseline_clamping() {
+        let left = crate::config::DockConfig {
+            anchor: crate::config::DockAnchor::Left,
+            ..crate::config::DockConfig::default()
+        };
+        let right = crate::config::DockConfig {
+            anchor: crate::config::DockAnchor::Right,
+            ..crate::config::DockConfig::default()
+        };
+        let baseline = dock_icon_bottom_baseline(108.0, 296.0, left.icon_size as f32);
+        let clock_y = |config: &crate::config::DockConfig| {
+            fit_time_baseline_with_post_clamp_offset(
+                "08:47 AM",
+                config.date_time_block_time_font_size as f32,
+                config.date_time_block_width as f32 / 2.0,
+                baseline + config.date_time_block_time_text_y as f32
+                    - DEFAULT_ALIGNED_TIME_BASELINE,
+                config.date_time_block_height as f32,
+                config.date_time_block_column_padding,
+                config.date_time_block_time_position_offset_y_for_anchor() as f32,
+            )
+            .1
+        };
+
+        assert_eq!(clock_y(&right) - clock_y(&left), 8.0);
     }
 
     #[test]

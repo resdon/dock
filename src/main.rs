@@ -246,6 +246,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // frame, a simultaneous status update must not downgrade it to a
         // sidecar-only render.
         let full_redraw_was_already_pending = state.needs_redraw;
+        mark_pending_redraw(&mut frame_scheduler, full_redraw_was_already_pending);
 
         // 3. INTERACTION: Re-enabled for click handling
         let is_near = state.check_dock_proximity();
@@ -635,6 +636,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(launch_timeout) = state.launch_manager.next_timeout() {
             timeout_ms = timeout_ms.min(launch_timeout.as_millis().min(i32::MAX as u128) as i32);
         }
+        if let Some(user_menu_timeout) = library::interaction::user_menu_auto_hide_remaining(&state)
+        {
+            timeout_ms =
+                timeout_ms.min(user_menu_timeout.as_millis().clamp(1, i32::MAX as u128) as i32);
+        }
 
         // Keep wakeups responsive while popup fades are in progress.
         if menu_fade_animating || window_list_fade_animating {
@@ -788,9 +794,40 @@ fn window_capture_disabled_from_setting(setting: Option<&str>) -> bool {
     setting == Some("1")
 }
 
+fn mark_pending_redraw(
+    frame_scheduler: &mut library::frame_scheduler::FrameScheduler,
+    redraw_pending: bool,
+) {
+    if redraw_pending {
+        frame_scheduler.mark_content_changed();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::window_capture_disabled_from_setting;
+    use super::{mark_pending_redraw, window_capture_disabled_from_setting};
+
+    #[test]
+    fn pending_wayland_redraw_is_scheduled_immediately() {
+        let mut scheduler = library::frame_scheduler::FrameScheduler::new();
+        scheduler.set_continuous_render(false);
+        scheduler.on_frame_rendered();
+
+        mark_pending_redraw(&mut scheduler, true);
+
+        assert!(scheduler.should_render(true));
+    }
+
+    #[test]
+    fn no_pending_redraw_does_not_schedule_a_frame() {
+        let mut scheduler = library::frame_scheduler::FrameScheduler::new();
+        scheduler.set_continuous_render(false);
+        scheduler.on_frame_rendered();
+
+        mark_pending_redraw(&mut scheduler, false);
+
+        assert!(!scheduler.should_render(true));
+    }
 
     #[test]
     fn window_capture_is_disabled_only_by_explicit_one() {

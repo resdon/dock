@@ -392,7 +392,7 @@ fn grid_surface_origin(
     let output_width = output_size.0;
     let grid_width = SURFACE_WIDTH as i32;
     let grid_height = BLOCK_HEIGHT as i32;
-    let gap = config.dashed_block_gap_from_dock as i32;
+    let gap = config.running_apps_block_gap_from_dock as i32;
     let dock_left = output_width / 2 - dock_width / 2;
     let dock_y = dock_surface_origin(dock_width, dock_height, output_size, config).1;
     let grid_y = if crate::app::dock_layout::is_vertical(&config.anchor) {
@@ -1589,9 +1589,9 @@ mod tests {
             if crate::app::dock_layout::is_vertical(&anchor) {
                 let dock_bottom = dock_y + dock_height;
                 let expected_top = dock_bottom
-                    + config.dashed_block_gap_from_dock as i32
+                    + config.running_apps_block_gap_from_dock as i32
                     + config.dashed_block_height as i32
-                    + config.dashed_block_gap_from_dock as i32;
+                    + config.running_apps_block_gap_from_dock as i32;
                 assert!(positioned_y >= dock_bottom, "{anchor:?}");
                 assert_eq!(positioned_y, expected_top, "{anchor:?}");
                 assert_eq!(

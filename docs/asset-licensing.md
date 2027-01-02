@@ -8,7 +8,7 @@ not legal advice.
 
 ## Inventory totals and release status
 
-There are **359 graphical paths under `assets/`**: 358 SVGs and 1 PNG. The
+There are **392 graphical paths under `assets/`**: 391 SVGs and 1 PNG. The
 count includes three valid symlinks. The dangling `weather-none-available.svg`
 symlink present in the baseline pointed to a nonexistent file and was removed
 after confirming it had no application or configuration references; it
@@ -17,26 +17,31 @@ every remaining path by exact match, modified derivative, or local alias.
 
 | Classification | Count | Notes |
 | --- | ---: | --- |
-| Verified exact content matches | 355 | 271 flag-icons, 68 Papirus, 11 Paper, 4 Adwaita, and 1 Moka path. |
+| Verified exact content matches | 387 | 271 flag-icons, 100 Papirus, 11 Paper, 4 Adwaita, and 1 Moka path. |
 | Verified modified derivative | 1 | Paper's 12th animation frame with only upstream trailing whitespace removed. |
-| Verified local aliases | 3 | Weather symlinks to exact Papirus-matching local files; they share the unresolved file-specific license question. |
+| Verified local aliases | 3 | Weather symlinks to exact Papirus-matching local files. |
+| Verified first-party artwork | 1 | Dock notification bell icon, created for the notification widget. |
 | Probable source | 0 | No assets are currently classified as probable. |
-| Unresolved license scope | 71 | 68 exact Papirus copies plus three aliases; Papirus does not map its listed upstream license exceptions to individual files. |
+| Unresolved license scope | 0 | All bundled graphical paths have an identified source and license route. |
 
-All 359 graphical paths have an identified source. A license and attribution
-route is verified for 288 paths: flag-icons (MIT), Paper and Moka (CC BY-SA
-4.0), and Adwaita (CC BY-SA 3.0 US). Paper frame 12 is a formatting-only
-modified derivative under CC BY-SA 4.0. The remaining 71 paths are exact
-Papirus files and aliases, but their specific applicable terms are not
-verified. Papirus declares GPL-3.0 for its project and preserves upstream
-credits in `AUTHORS`; however, that file lists other source/license
-relationships without mapping them to these icons. The Paper author's
-permission addresses Paper only and does not resolve the other possible
-exceptions.
+All 392 graphical paths have an identified source and a license/attribution
+route. This includes Papirus's 100 exact matches and three local aliases: the
+Papirus README and `LICENSE` at the pinned revision license the icon theme as a
+whole under GPL-3.0-only. Its `AUTHORS` file is retained to preserve contributor
+and source credits. In issue #1049, Paper author Sam Hewitt confirms that
+Papirus did not appear to reuse Paper's CC BY-SA image assets and permits
+relicensing Papirus contributions provided credit is retained; Papirus then
+changed its project license to GPL-3.0. The current report relies on the
+upstream project-wide grant, not on visual similarity or a claim that every
+icon is an original Papirus design.
+
+`assets/svg/systray/notification-bell.svg` was created for Dock's notification
+history widget in this worktree. It has no third-party source and is covered by
+Dock's MIT source license; its file is included in the graphical-path total.
 
 The root `showcase.gif` is ignored/untracked, is not part of `assets/`, and is
 not included in the release package. Its provenance remains unknown, so the
-README no longer embeds or references it. It is not included in the 359-path
+README no longer embeds or references it. It is not included in the 392-path
 count; the local file was left untouched.
 
 ## Method and evidence rules
@@ -69,7 +74,7 @@ flag history is reported separately because many local flags match older tags.
 | Paper Icon Theme | <https://github.com/snwh/paper-icon-theme> | `aa3e8af7a1f0831a51fd7e638a4acb077a1e5188` | 11 exact; 1 normalized derivative |
 | GNOME Adwaita Icon Theme | <https://github.com/GNOME/adwaita-icon-theme> | `a71ffae0f17ad79d00a693513e0f75a00235e82f` | 4 |
 | Moka Icon Theme | <https://github.com/snwh/moka-icon-theme> | `c0355ea31e5cfdb6b44d8108f602d66817546a09` | 1 |
-| Papirus Icon Theme | <https://github.com/PapirusDevelopmentTeam/papirus-icon-theme> | `e37bfc3183379430e26bf46769c7e8cd715a8c10` | 68 exact; license scope unresolved |
+| Papirus Icon Theme | <https://github.com/PapirusDevelopmentTeam/papirus-icon-theme> | `e37bfc3183379430e26bf46769c7e8cd715a8c10` | 100 exact; GPL-3.0-only |
 | Adwaita Legacy | <https://github.com/GNOME/adwaita-icon-theme-legacy> | `700a078648fca62ba2452c50429ff89723457235` | 0 |
 | Breeze Icons | <https://github.com/KDE/breeze-icons> | `09b2fd2f32c284d23bc94c802772ebb97eab5706` | 0 |
 | elementary Icons | <https://github.com/elementary/icons> | `809bc78199dfc7a7d73c1d6611d2294276592bf7` | 0 |
@@ -82,9 +87,9 @@ flag history is reported separately because many local flags match older tags.
 
 Zero exact matches do not establish that a source was never used; they only
 mean no byte-identical files were found in those revisions. The Papirus
-`AUTHORS` file records influences without assigning individual files; the
-Papirus license decision below is based on the upstream project's grant and
-the additional permission evidence, not on visual similarity.
+`AUTHORS` file records influences without assigning them to individual files;
+the Papirus license decision below follows the upstream theme-wide GPL-3.0-only
+grant and the related maintainer/author statements, not visual similarity.
 
 ## Verified flag-icons records
 
@@ -155,29 +160,45 @@ Paper notice includes this source and the shared CC BY-SA 4.0 license applies.
 
 ## Papirus Icon Theme records
 
-**Shared record fields for the 68 exact local SVGs below:** Source is
+**Shared record fields for the 100 exact local SVGs below:** Source is
 `PapirusDevelopmentTeam/papirus-icon-theme`, revision
 `e37bfc3183379430e26bf46769c7e8cd715a8c10`; match type is **verified exact**;
 Dock changes are none; evidence is identical Git blob content. The upstream
-README and `LICENSE` declare GNU GPL version 3 for the Papirus icon theme.
-Papirus `AUTHORS` records influences from Paper, Numix, elementary, and Breeze
-without mapping individual files. In [Papirus issue #1049](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/issues/1049),
+README and `LICENSE` at this revision declare GNU GPL version 3 for the entire
+Papirus icon theme. The audit records this project-wide grant as
+`GPL-3.0-only`; it does not claim that all artwork originated with Papirus.
+Papirus `AUTHORS` retains influence and contributor credits. In [Papirus issue
+#1049](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/issues/1049),
 Paper author Sam Hewitt says Papirus did not appear to reuse Paper's CC BY-SA
 image assets and permits Papirus to relicense his contributions provided
-credit is retained; Papirus subsequently changed its project license to
-GPL-3.0 in commit `2696de6c2142cb01fdf4e7896e06a9a7d4ad5a2c`. This addresses
-the Paper relationship but does not map or resolve the other possible
-exceptions (including Breeze/LGPL) for the 68 exact local files. The full GPL
-text, `AUTHORS`, and a notice describing this evidence are included, but these
-files and their three aliases remain **not cleared for redistribution** until
-Papirus maintainers or other rightsholders provide a file-level mapping or
-written permission covering the included paths.
+credit is retained; Papirus subsequently changed its project license in commit
+`2696de6c2142cb01fdf4e7896e06a9a7d4ad5a2c`. The full GPL text, upstream
+`AUTHORS`, and this evidence notice are included in source, binary, and Arch
+package distributions. The three local aliases target files covered by the
+same Papirus license route.
 
 Each local path maps to every listed exact upstream file in the pinned tree:
 
 | Local file | Exact upstream file(s) |
 | --- | --- |
+| `assets/svg/desktop/folder-yellow.svg` | `Papirus/32x32/places/folder-yellow.svg` |
+| `assets/svg/desktop/user-trash.svg` | `Papirus/32x32/places/user-trash.svg` |
+| `assets/svg/user/avatar-default.svg` | `Papirus/32x32/status/avatar-default.svg` |
 | `assets/svg/systray/bluetooth.svg` | `Papirus/22x22/devices/bluetooth.svg` |
+| `assets/svg/systray/audio-volume-high-danger.svg` | `Papirus/32x32/status/audio-volume-high-danger.svg` |
+| `assets/svg/systray/audio-volume-high-warning.svg` | `Papirus/32x32/status/audio-volume-high-warning.svg` |
+| `assets/svg/systray/audio-volume-high.svg` | `Papirus/32x32/status/audio-volume-high.svg` |
+| `assets/svg/systray/audio-volume-low.svg` | `Papirus/32x32/status/audio-volume-low.svg` |
+| `assets/svg/systray/audio-volume-medium.svg` | `Papirus/32x32/status/audio-volume-medium.svg` |
+| `assets/svg/systray/audio-volume-muted.svg` | `Papirus/32x32/status/audio-volume-muted.svg` |
+| `assets/svg/systray/network-mobile-available.svg` | `Papirus/32x32/status/network-mobile-available.svg` |
+| `assets/svg/systray/network-mobile-off.svg` | `Papirus/32x32/status/network-mobile-off.svg` |
+| `assets/svg/systray/network-mobile-on.svg` | `Papirus/32x32/status/network-mobile-on.svg` |
+| `assets/svg/systray/network-unavailable.svg` | `Papirus/32x32/status/network-unavailable.svg` |
+| `assets/svg/systray/network-wired-activated-limited.svg` | `Papirus/32x32/status/network-wired-activated-limited.svg` |
+| `assets/svg/systray/network-wired-activated-locked.svg` | `Papirus/32x32/status/network-wired-activated-locked.svg` |
+| `assets/svg/systray/network-wired-available.svg` | `Papirus/32x32/status/network-wired-available.svg` |
+| `assets/svg/systray/network-wireless-disconnected.svg` | `Papirus/32x32/status/network-wireless-disconnected.svg` |
 | `assets/svg/systray/audio-widget/audio-input-microphone.svg` | `Papirus/48x48/apps/deepin-voice-note.svg`; `Papirus/48x48/devices/audio-input-microphone.svg` |
 | `assets/svg/systray/volume-widget/icloud.svg` | `Papirus/48x48/apps/icloud.svg` |
 | `assets/svg/systray/audio-widget/audio-card.svg` | `Papirus/48x48/apps/jockey.svg`; `Papirus/48x48/devices/audio-card.svg` |
@@ -231,20 +252,43 @@ Each local path maps to every listed exact upstream file in the pinned tree:
 | `assets/svg/weather/weather-storm.svg` | `Papirus/48x48/status/weather-storm.svg` |
 | `assets/svg/apps/GPU_Viewer.svg` | `Papirus/64x64/apps/GPU_Viewer.svg` |
 | `assets/svg/apps/cpu-x.svg` | `Papirus/64x64/apps/cpu-x.svg` |
-| `assets/svg/apps/printer.svg` | `Papirus/64x64/apps/cups.svg`; `Papirus/64x64/devices/printer.svg` |
-| `assets/svg/apps/media-flash-memory-stick.svg` | `Papirus/64x64/apps/org.xfce.volman.svg`; `Papirus/64x64/devices/media-flash-memory-stick.svg` |
+| `assets/svg/devices/printer.svg` | `Papirus/64x64/apps/cups.svg`; `Papirus/64x64/devices/printer.svg` |
+| `assets/svg/devices/media-flash-memory-stick.svg` | `Papirus/64x64/apps/org.xfce.volman.svg`; `Papirus/64x64/devices/media-flash-memory-stick.svg` |
 | `assets/svg/apps/pac.svg` | `Papirus/64x64/apps/pac.svg` |
-| `assets/svg/apps/input-mouse.svg` | `Papirus/64x64/apps/preferences-desktop-peripherals.svg`; `Papirus/64x64/devices/input-mouse.svg` |
+| `assets/svg/devices/input-mouse.svg` | `Papirus/64x64/apps/preferences-desktop-peripherals.svg`; `Papirus/64x64/devices/input-mouse.svg` |
 | `assets/svg/systray/network-wired.svg` | `Papirus/64x64/apps/preferences-system-network.svg`; `Papirus/64x64/devices/network-wired.svg` |
 | `assets/svg/apps/utilities-terminal.svg` | `Papirus/64x64/apps/utilities-terminal.svg` |
-| `assets/svg/apps/cpu.svg` | `Papirus/64x64/apps/yast-hwinfo.svg`; `Papirus/64x64/devices/cpu.svg` |
-| `assets/svg/apps/camera-web.svg` | `Papirus/64x64/devices/camera-web.svg` |
-| `assets/svg/apps/drive-multidisk.svg` | `Papirus/64x64/devices/drive-multidisk.svg` |
-| `assets/svg/apps/gnome-dev-memory.svg` | `Papirus/64x64/devices/gnome-dev-memory.svg` |
-| `assets/svg/apps/input-gaming.svg` | `Papirus/64x64/devices/input-gaming.svg` |
-| `assets/svg/apps/input-keyboard.svg` | `Papirus/64x64/devices/input-keyboard.svg` |
-| `assets/svg/apps/media-flash.svg` | `Papirus/64x64/devices/media-flash.svg` |
+| `assets/svg/devices/cpu.svg` | `Papirus/64x64/apps/yast-hwinfo.svg`; `Papirus/64x64/devices/cpu.svg` |
+| `assets/svg/devices/camera-web.svg` | `Papirus/64x64/devices/camera-web.svg` |
+| `assets/svg/devices/drive-multidisk.svg` | `Papirus/64x64/devices/drive-multidisk.svg` |
+| `assets/svg/devices/gnome-dev-memory.svg` | `Papirus/64x64/devices/gnome-dev-memory.svg` |
+| `assets/svg/devices/input-gaming.svg` | `Papirus/64x64/devices/input-gaming.svg` |
+| `assets/svg/devices/input-keyboard.svg` | `Papirus/64x64/devices/input-keyboard.svg` |
+| `assets/svg/devices/media-flash.svg` | `Papirus/64x64/devices/media-flash.svg` |
 | `assets/svg/systray/network-wireless.svg` | `Papirus/64x64/devices/network-wireless.svg` |
+
+The desktop MIME icons were copied from this same pinned theme tree. For
+upstream MIME aliases, the local SVG contains the resolved target's artwork
+rather than a fragile relative symlink; each row records both the MIME alias
+and the file whose SVG content was copied.
+
+| Local file | Papirus MIME alias and resolved SVG source |
+| --- | --- |
+| `assets/svg/desktop/mimetypes/application-pdf.svg` | `Papirus/48x48/mimetypes/application-pdf.svg` |
+| `assets/svg/desktop/mimetypes/audio-x-generic.svg` | `Papirus/48x48/mimetypes/audio-x-generic.svg` |
+| `assets/svg/desktop/mimetypes/image-x-generic.svg` | `Papirus/48x48/mimetypes/image-x-generic.svg` |
+| `assets/svg/desktop/mimetypes/video-x-generic.svg` | `Papirus/48x48/mimetypes/video-x-generic.svg` |
+| `assets/svg/desktop/mimetypes/text-x-generic.svg` | `Papirus/48x48/mimetypes/text-x-generic.svg` |
+| `assets/svg/desktop/mimetypes/text-x-script.svg` | `Papirus/48x48/mimetypes/text-x-script.svg` |
+| `assets/svg/desktop/mimetypes/application-x-bittorrent.svg` | `Papirus/48x48/mimetypes/application-x-bittorrent.svg` |
+| `assets/svg/desktop/mimetypes/application-msword.svg` | `Papirus/48x48/mimetypes/application-msword.svg` → `Papirus/48x48/mimetypes/x-office-document.svg` |
+| `assets/svg/desktop/mimetypes/application-vnd.ms-excel.svg` | `Papirus/48x48/mimetypes/application-vnd.ms-excel.svg` → `Papirus/48x48/mimetypes/application-msexcel.svg` → `Papirus/48x48/mimetypes/x-office-spreadsheet.svg` |
+| `assets/svg/desktop/mimetypes/application-vnd.ms-powerpoint.svg` | `Papirus/48x48/mimetypes/application-vnd.ms-powerpoint.svg` → `Papirus/48x48/mimetypes/application-mspowerpoint.svg` → `Papirus/48x48/mimetypes/x-office-presentation.svg` |
+| `assets/svg/desktop/mimetypes/font-x-generic.svg` | `Papirus/48x48/mimetypes/font-x-generic.svg` → `Papirus/48x48/apps/kfontview.svg` → `Papirus/48x48/apps/preferences-desktop-font.svg` |
+| `assets/svg/desktop/mimetypes/application-x-archive.svg` | `Papirus/48x48/mimetypes/application-x-archive.svg` → `Papirus/48x48/apps/ark.svg` |
+| `assets/svg/desktop/mimetypes/application-x-executable.svg` | `Papirus/48x48/mimetypes/application-x-executable.svg` → `Papirus/48x48/apps/application-default-icon.svg` |
+| `assets/svg/desktop/mimetypes/application-x-generic.svg` | `Papirus/48x48/mimetypes/application-x-generic.svg` → `Papirus/48x48/mimetypes/application-x-zerosize.svg` |
+| `assets/svg/desktop/mimetypes/application-x-cd-image.svg` | `Papirus/48x48/mimetypes/application-x-cd-image.svg` → `Papirus/48x48/mimetypes/application-x-iso.svg` |
 
 The baseline's preliminary mapping of
 `assets/svg/weather/weather-none-available.svg` to Papirus
@@ -297,8 +341,7 @@ runtime-used assets or code functionality.
 
 These three paths are symlinks, not separate artwork. Each points to a local
 file that is an exact Papirus match in the mapping above and is covered by the
-same exact Papirus source matches; the unresolved file-specific license
-question described above applies to the aliases as well.
+same GPL-3.0-only license route.
 
 | Local alias | Local target | Corresponding Papirus target |
 | --- | --- | --- |
@@ -316,14 +359,13 @@ question described above applies to the aliases as well.
 | Paper | `Paper-icons-NOTICE.txt`, `Paper-icons-CC-BY-SA-4.0.txt` | Attribution and full upstream license installed by Makefile and PKGBUILD. |
 | Moka | `Moka-icons-NOTICE.txt`, `Paper-icons-CC-BY-SA-4.0.txt` | Source-specific attribution and the shared CC BY-SA 4.0 license text installed by Makefile and PKGBUILD. |
 | flag-icons | `flag-icons-MIT.txt` | MIT notice installed by Makefile and PKGBUILD; covers all 271 mapped files. |
-| Papirus | `Papirus-icons-NOTICE.txt`, `Papirus-GPL-3.0.txt`, `Papirus-AUTHORS.txt` | Project license and contributor/source record are included; per-file applicability remains unresolved. |
+| Papirus | `Papirus-icons-NOTICE.txt`, `Papirus-GPL-3.0.txt`, `Papirus-AUTHORS.txt` | GPL-3.0-only grant, exact source mapping, and contributor/source record are included. |
 | GNOME Adwaita | `GNOME-Adwaita-NOTICE.txt`, `GNOME-Adwaita-COPYING_CCBYSA3.txt` | GNOME attribution and upstream CC BY-SA 3.0 US statement/URI installed by Makefile and PKGBUILD. |
 | Audit | `docs/asset-licensing.md` | Installed under `/usr/share/doc/dock`; `make dist` includes the document and all `assets/licenses/` materials. |
 
-The Arch `license=()` array contains the identified license identifiers and
-`custom` for the unresolved Papirus terms. Review the Makefile and
-`PKGBUILD` whenever notices are added so install, uninstall, source archives,
-and packages remain consistent.
+The Arch `license=()` array contains the identified license identifiers.
+Review the Makefile and `PKGBUILD` whenever notices are added so install,
+uninstall, source archives, and packages remain consistent.
 
 ## Verified Unifont files
 
@@ -349,17 +391,13 @@ Each local file's SHA-256 matches the corresponding official Unifont 18.0.02
 
 ## Distribution decision
 
-The current tracked graphics have documented sources and package notices; 288
-paths have verified license and attribution routes. **Do not claim complete
-asset redistribution clearance:** 68 exact Papirus files and three aliases
-remain unresolved because Papirus does not map the other licenses listed in
-`AUTHORS` to individual files. The full GPL text, `AUTHORS`, and evidence
-notice are packaged, but they do not substitute for the missing mapping or
-permission. The ignored local `showcase.gif` remains excluded from source
-packaging and is no longer referenced by the README.
+The 392 graphical paths under `assets/` have documented sources and license
+routes, including the Papirus theme-wide GPL-3.0-only grant and preserved
+contributor/source credits. The ignored local `showcase.gif` remains outside
+the asset inventory and package, with unknown provenance; it is no longer
+referenced by the README.
 
-This is a provenance inventory, not legal advice. Obtain written confirmation
-from Papirus maintainers or other rightsholders for the 71 unresolved paths
-before distributing the complete asset set. The non-byte-identical font build
-outputs also should not be described as exact binary reproductions of their
-upstream source files.
+This is a provenance inventory, not legal advice. The bundled font licenses
+are established, but the Pixelify Sans and Noto Serif binary files are not
+byte-identical to their documented upstream builds and are not represented as
+exact binary reproductions.

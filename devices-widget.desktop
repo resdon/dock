@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Connected Devices
+Comment=Show connected USB devices
+Exec=devices-widget
+Icon=drive-multidisk
+Terminal=false
+Type=Application
+Categories=System;Utility;

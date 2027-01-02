@@ -2,25 +2,36 @@
 BINARY_NAME ?= dock
 BUILD_PROFILE ?= release
 INSTALL_BINARIES := dock-browser-bridge volume-widget monitor-widget network-widget \
-	keyboard-widget audio-widget bluetooth-widget settings-widget
+	keyboard-widget audio-widget bluetooth-widget devices-widget notification-widget \
+	settings-widget desktop-settings-widget
 BUILD_BINARIES := $(sort $(BINARY_NAME) $(INSTALL_BINARIES))
 BUILD_DIR := target/$(BUILD_PROFILE)
 DIST_ARCH ?= $(shell uname -m)
 DIST_NAME ?= dock-linux-$(DIST_ARCH)
 DIST_ARCHIVE ?= $(DIST_NAME).tar.gz
-PREFIX ?= $(HOME)/.local
+# A sudo uninstall without an explicit PREFIX should find the invoking user's local install.
+SUDO_HOME := $(shell if [ -n "$(SUDO_USER)" ]; then getent passwd "$(SUDO_USER)" 2>/dev/null | cut -d: -f6; fi)
+DEFAULT_HOME := $(if $(and $(filter uninstall,$(MAKECMDGOALS)),$(SUDO_HOME)),$(SUDO_HOME),$(HOME))
+PREFIX ?= $(DEFAULT_HOME)/.local
 BINDIR ?= $(PREFIX)/bin
-ifeq ($(PREFIX),$(HOME)/.local)
+ifeq ($(PREFIX),$(DEFAULT_HOME)/.local)
 DATADIR ?= $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME)/dock,$(PREFIX)/share/dock)
 else
 DATADIR ?= $(PREFIX)/share/dock
 endif
+AUTOSTART_DIR ?= $(if $(filter $(DEFAULT_HOME)/.local,$(PREFIX)),$(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(DEFAULT_HOME)/.config)/autostart,/etc/xdg/autostart)
+INSTALL_DESKTOP_ENTRIES := volume-widget.desktop monitor-widget.desktop network-widget.desktop \
+	keyboard-widget.desktop audio-widget.desktop bluetooth-widget.desktop devices-widget.desktop \
+	notification-widget.desktop settings-widget.desktop desktop-settings-widget.desktop
+INSTALL_AUTOSTART_ENTRIES := notification-service.desktop
 
 # Support standard DESTDIR for packaging
 DESTDIR ?=
 
 FINAL_BINDIR = $(DESTDIR)$(BINDIR)
 FINAL_DATADIR = $(DESTDIR)$(DATADIR)
+APPLICATIONS_DIR = $(DESTDIR)$(PREFIX)/share/applications
+FINAL_AUTOSTART_DIR = $(DESTDIR)$(AUTOSTART_DIR)
 
 .PHONY: all build install uninstall dist clean
 
@@ -46,12 +57,15 @@ install: build
 		done
 	@echo "Installing required desktop entries..."
 	@set -eu; \
-		applications_dir="$(DESTDIR)$(PREFIX)/share/applications"; \
-		mkdir -p "$$applications_dir"; \
-		for desktop in volume-widget.desktop monitor-widget.desktop network-widget.desktop \
-			keyboard-widget.desktop audio-widget.desktop bluetooth-widget.desktop settings-widget.desktop; do \
+		mkdir -p "$(APPLICATIONS_DIR)"; \
+		for desktop in $(INSTALL_DESKTOP_ENTRIES); do \
 			if [ ! -f "$$desktop" ]; then echo "Required desktop entry $$desktop is missing." >&2; exit 1; fi; \
-			install -m 644 "$$desktop" "$$applications_dir/$$desktop"; \
+			install -m 644 "$$desktop" "$(APPLICATIONS_DIR)/$$desktop"; \
+		done; \
+		mkdir -p "$(FINAL_AUTOSTART_DIR)"; \
+		for desktop in $(INSTALL_AUTOSTART_ENTRIES); do \
+			if [ ! -f "$$desktop" ]; then echo "Required autostart entry $$desktop is missing." >&2; exit 1; fi; \
+			install -m 644 "$$desktop" "$(FINAL_AUTOSTART_DIR)/$$desktop"; \
 		done
 	
 	@echo "Installing assets to $(FINAL_DATADIR)..."
@@ -114,9 +128,7 @@ dist: build
 		package="$$stage/$(DIST_NAME)"; \
 		mkdir -p "$$package/assets" "$$package/scripts" "$$package/config/widgets"; \
 		for bin in $(BUILD_BINARIES); do cp "$(BUILD_DIR)/$$bin" "$$package/"; done; \
-		cp volume-widget.desktop monitor-widget.desktop network-widget.desktop \
-			keyboard-widget.desktop audio-widget.desktop bluetooth-widget.desktop \
-			settings-widget.desktop "$$package/"; \
+		cp $(INSTALL_DESKTOP_ENTRIES) $(INSTALL_AUTOSTART_ENTRIES) "$$package/"; \
 		cp Makefile README.md LICENSE "$$package/"; \
 		mkdir -p "$$package/docs"; \
 		cp docs/asset-licensing.md "$$package/docs/"; \
@@ -132,22 +144,14 @@ clean:
 	rm -f $(DIST_ARCHIVE)
 
 uninstall:
-	rm -f $(FINAL_BINDIR)/$(BINARY_NAME)
-	rm -f $(FINAL_BINDIR)/dock-browser-bridge
-	rm -f $(FINAL_BINDIR)/volume-widget
-	rm -f $(FINAL_BINDIR)/monitor-widget
-	rm -f $(FINAL_BINDIR)/network-widget
-	rm -f $(FINAL_BINDIR)/keyboard-widget
-	rm -f $(FINAL_BINDIR)/audio-widget
-	rm -f $(FINAL_BINDIR)/bluetooth-widget
-	rm -f $(FINAL_BINDIR)/settings-widget
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/volume-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/monitor-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/network-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/keyboard-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/audio-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/bluetooth-widget.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/settings-widget.desktop
+	@set -eu; \
+		for bin in $(BUILD_BINARIES); do rm -f "$(FINAL_BINDIR)/$$bin"; done; \
+		for desktop in $(INSTALL_DESKTOP_ENTRIES); do \
+			rm -f "$(APPLICATIONS_DIR)/$$desktop"; \
+		done; \
+		for desktop in $(INSTALL_AUTOSTART_ENTRIES); do \
+			rm -f "$(FINAL_AUTOSTART_DIR)/$$desktop"; \
+		done
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/LICENSE
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/Unifont-OFL-1.1.txt
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/dock/Google-Fonts-OFL-1.1-NOTICE.txt

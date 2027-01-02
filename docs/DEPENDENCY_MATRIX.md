@@ -87,6 +87,12 @@ cargo tree -i libspa-sys
 
 **Expected**: All three at 0.10.x, aligned with the same PipeWire release.
 
+In the root graph, only `pipewire` is a direct Dock dependency; `pipewire-sys`
+and `libspa-sys` are transitive bindings. The reverse-dependency commands above
+show those paths and do not imply that Dock source uses their raw FFI directly.
+This is the root application's graph; `wgpu-api` has an independent lockfile
+and does not implement the XDG portal capture service.
+
 ### D-Bus Stack
 
 ```bash
@@ -94,7 +100,8 @@ cargo tree -i libspa-sys
 cargo tree -i zbus
 ```
 
-**Expected**: zbus 6.0 (zvariant is merged into zbus, no separate dependency needed).
+**Expected**: zbus 6.12.0 in the current root lockfile (zvariant is used through
+zbus; do not infer a separate direct dependency from transitive tree paths).
 
 ## Current Dependency Versions
 
@@ -117,11 +124,15 @@ cargo tree -i zbus
 
 ### Core — PipeWire
 
-| Library | Version | Notes |
-|---------|---------|-------|
-| pipewire | 0.10.1 | Screen capture |
-| pipewire-sys | 0.10.x | Low-level FFI |
-| libspa-sys | 0.10.x | SPA FFI |
+| Library | Version | Ownership / Notes |
+|---------|---------|-------------------|
+| pipewire | 0.10.1 | Direct root dependency; portal-backed window capture workers |
+| pipewire-sys | 0.10.1 | Transitive via `pipewire`; lower-level FFI, not directly used by Dock source |
+| libspa-sys | 0.10.1 | Transitive via `pipewire`; SPA bindings behind the safe API |
+
+PipeWire preview buffers are copied to CPU-owned pixels before renderer upload.
+PipeWire-to-wgpu DMA-BUF import is not implemented; `wgpu-dmabuf` is used for
+the distinct wgpu-to-Wayland output path.
 
 ### Physics
 
@@ -159,15 +170,15 @@ cargo tree -i zbus
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| tokio | 1.54 | Async runtime |
+| tokio | 1.54 | Async runtime with selected features; portal requests and capture monitoring run here, stream loops run on worker threads |
 | futures-util | 0.3 | Future combinators |
-| parking_lot | 0.12 | Timeout mutex |
+| parking_lot | 0.12 | Shared state locks; capture callback uses nonblocking access |
 
 ### D-Bus & System
 
 | Library | Version | Notes |
 |---------|---------|-------|
-| zbus | 6.0 | D-Bus client/server |
+| zbus | 6.12.0 | D-Bus client/server, including portal requests |
 | sysinfo | 0.38.4 locked (`0.38` manifest range) | System monitoring; compatible with Rust 1.89 |
 | libc | 0.2.x | C FFI |
 

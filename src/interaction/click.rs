@@ -612,6 +612,7 @@ pub fn handle_click_events(
                                     &tab_rows,
                                     crate::app::window_list::PopupRowPointerContext {
                                         row_titles: &title_refs,
+                                        row_process_ids: &[],
                                         config: &state.config,
                                         scale: dock_scale as f32,
                                         popup_width: *popup_width as f32,
@@ -637,12 +638,20 @@ pub fn handle_click_events(
                             } else {
                                 let audio_mute_target = if tab_rows.is_empty() {
                                     if let Some(app_id) = target_app_id.as_deref() {
-                                        let titles = window_list_row_titles(
+                                        let row_details = window_list_row_details(
                                             state,
                                             running_by_app,
                                             app_id,
                                             output_id,
                                         );
+                                        let titles: Vec<String> = row_details
+                                            .iter()
+                                            .map(|(title, _)| title.clone())
+                                            .collect();
+                                        let row_process_ids: Vec<Option<u32>> = row_details
+                                            .iter()
+                                            .map(|(_, process_id)| *process_id)
+                                            .collect();
                                         let title_refs: Vec<&str> =
                                             titles.iter().map(String::as_str).collect();
                                         let renderer = state.gpu_context.as_mut();
@@ -651,6 +660,7 @@ pub fn handle_click_events(
                                             app_id,
                                             crate::app::window_list::PopupRowPointerContext {
                                                 row_titles: &title_refs,
+                                                row_process_ids: &row_process_ids,
                                                 config: &state.config,
                                                 scale: dock_scale as f32,
                                                 popup_width: *popup_width as f32,
@@ -672,12 +682,20 @@ pub fn handle_click_events(
                                 } else {
                                     let stream_id = if tab_rows.is_empty() {
                                         if let Some(app_id) = target_app_id.as_deref() {
-                                            let titles = window_list_row_titles(
+                                            let row_details = window_list_row_details(
                                                 state,
                                                 running_by_app,
                                                 app_id,
                                                 output_id,
                                             );
+                                            let titles: Vec<String> = row_details
+                                                .iter()
+                                                .map(|(title, _)| title.clone())
+                                                .collect();
+                                            let row_process_ids: Vec<Option<u32>> = row_details
+                                                .iter()
+                                                .map(|(_, process_id)| *process_id)
+                                                .collect();
                                             let title_refs: Vec<&str> =
                                                 titles.iter().map(String::as_str).collect();
                                             let renderer = state.gpu_context.as_mut();
@@ -686,6 +704,7 @@ pub fn handle_click_events(
                                                 app_id,
                                                 crate::app::window_list::PopupRowPointerContext {
                                                     row_titles: &title_refs,
+                                                    row_process_ids: &row_process_ids,
                                                     config: &state.config,
                                                     scale: dock_scale as f32,
                                                     popup_width: *popup_width as f32,
@@ -731,6 +750,7 @@ pub fn handle_click_events(
                                             &tab_rows,
                                             crate::app::window_list::PopupRowPointerContext {
                                                 row_titles: &title_refs,
+                                                row_process_ids: &[],
                                                 config: &state.config,
                                                 scale: dock_scale as f32,
                                                 popup_width: *popup_width as f32,
@@ -1286,30 +1306,57 @@ pub fn handle_click_events(
                                     )
                                 })
                                 .collect();
-                            let window_row_titles: Vec<&str> = windows
-                                .iter()
-                                .map(|id| titles.get(id).map(String::as_str).unwrap_or_default())
-                                .collect();
-                            let row_titles: Vec<&str> = if browser_tabs.is_empty() {
-                                window_row_titles
+                            let row_details = if browser_tabs.is_empty() {
+                                let mut details: Vec<(String, Option<u32>)> = windows
+                                    .iter()
+                                    .filter_map(|id| {
+                                        state.windows.get(&WindowId(id.clone())).map(|window| {
+                                            (
+                                                window.title.clone(),
+                                                window.process_id.map(|process_id| process_id.0),
+                                            )
+                                        })
+                                    })
+                                    .collect();
+                                if details.is_empty() {
+                                    details.push((fallback_window_list_row_title(app_id), None));
+                                }
+                                details
                             } else {
-                                tab_titles.iter().map(String::as_str).collect()
+                                tab_titles
+                                    .iter()
+                                    .map(|title| (title.clone(), None))
+                                    .collect()
                             };
-                            let audio_control_count = if browser_tabs.is_empty() {
-                                crate::app::window_list::audio_stream_count_for_application(
+                            let row_titles: Vec<&str> = row_details
+                                .iter()
+                                .map(|(title, _)| title.as_str())
+                                .collect();
+                            let row_process_ids: Vec<Option<u32>> = row_details
+                                .iter()
+                                .map(|(_, process_id)| *process_id)
+                                .collect();
+                            let audio_control_counts: Vec<usize> = if browser_tabs.is_empty() {
+                                crate::app::window_list::audio_streams_for_windows(
                                     &state.audio_snapshot,
                                     app_id,
+                                    &row_titles,
+                                    &row_process_ids,
                                 )
+                                .iter()
+                                .map(Vec::len)
+                                .collect()
                             } else {
-                                1
+                                vec![1; row_titles.len()]
                             };
-                            let popup_rows = crate::app::window_list::window_list_rows_for_display(
-                                &row_titles,
-                                &state.config,
-                                dock_scale as f32,
-                                audio_control_count,
-                                state.gpu_context.as_mut(),
-                            );
+                            let popup_rows =
+                                crate::app::window_list::window_list_rows_for_display_with_audio_counts(
+                                    &row_titles,
+                                    &state.config,
+                                    dock_scale as f32,
+                                    &audio_control_counts,
+                                    state.gpu_context.as_mut(),
+                                );
                             let rows_logical_height = total_row_height(&popup_rows);
                             let rows_physical_height =
                                 (rows_logical_height as f32 * dock_scale as f32).round() as i32;
@@ -1668,15 +1715,32 @@ fn window_list_row_titles(
     app_id: &str,
     output_id: &ObjectId,
 ) -> Vec<String> {
+    window_list_row_details(state, running_by_app, app_id, output_id)
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect()
+}
+
+fn window_list_row_details(
+    state: &AppState,
+    running_by_app: &HashMap<String, Vec<ObjectId>>,
+    app_id: &str,
+    output_id: &ObjectId,
+) -> Vec<(String, Option<u32>)> {
     let browser_tabs =
         crate::app::window_list::browser_tabs_for_app(state.browser_tabs_bridge.as_ref(), app_id);
     if !browser_tabs.is_empty() {
         return browser_tabs
             .iter()
-            .map(|tab| crate::app::window_list::browser_tab_row_title(&tab.title, tab.active))
+            .map(|tab| {
+                (
+                    crate::app::window_list::browser_tab_row_title(&tab.title, tab.active),
+                    None,
+                )
+            })
             .collect();
     }
-    let mut titles: Vec<String> = running_by_app
+    let mut details: Vec<(String, Option<u32>)> = running_by_app
         .get(app_id)
         .into_iter()
         .flatten()
@@ -1688,25 +1752,32 @@ fn window_list_row_titles(
                     .iter()
                     .any(|output| &output.0 == output_id)
         })
-        .map(|window| window.title.clone())
+        .map(|window| {
+            (
+                window.title.clone(),
+                window.process_id.map(|process_id| process_id.0),
+            )
+        })
         .collect();
-    titles.sort();
-    if titles.is_empty() {
-        titles.push(
-            app_id
-                .split('-')
-                .map(|part| {
-                    let mut chars = part.chars();
-                    match chars.next() {
-                        None => String::new(),
-                        Some(first) => first.to_uppercase().to_string() + chars.as_str(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+    details.sort_by(|(left, _), (right, _)| left.cmp(right));
+    if details.is_empty() {
+        details.push((fallback_window_list_row_title(app_id), None));
     }
-    titles
+    details
+}
+
+fn fallback_window_list_row_title(app_id: &str) -> String {
+    app_id
+        .split('-')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => first.to_uppercase().to_string() + chars.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn send_browser_tab_command(

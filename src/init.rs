@@ -209,7 +209,11 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
 
     let (icon_tx, icon_rx) = std::sync::mpsc::channel();
     let icon_loader = crate::app::icon_load::IconLoader::new(icon_tx.clone());
-    let desktop_file_grid = crate::app::desktop_files::DesktopFileGrid::start();
+    let dock_config = crate::config::DockConfig::load();
+    let desktop_config = crate::desktop_config::DesktopConfig::load_with_legacy_icon_size(
+        dock_config.desktop_grid_icon_size,
+    );
+    let desktop_file_grid = crate::app::desktop_files::DesktopFileGrid::start(&desktop_config);
     let browser_tabs_bridge =
         match crate::services::browser_tabs::BrowserTabsBridge::bind_for_current_user() {
             Ok(bridge) => bridge,
@@ -382,7 +386,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         // FIX (v1.5.5): Frame scheduler enforces 75 FPS animation limit and
         // eliminates unnecessary redraws by tracking content changes.
         frame_scheduler: crate::frame_scheduler::FrameScheduler::new(),
-        config: crate::config::DockConfig::load(),
+        config: dock_config,
         bounce_app_id: None,
         click_app_id: None,
         pending_focus_app_id: None,
@@ -640,51 +644,60 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         );
         running_apps_layer.wl_surface().commit();
 
-        // Create a transparent full-output desktop grid below normal application windows.
-        let (grid_width, grid_height) = crate::app::screen_grid::output_dimensions(output_size);
-        let screen_grid_raw = state.compositor_state.create_surface(&qh);
-        let screen_grid_layer = state.layer_shell.create_layer_surface(
-            &qh,
-            screen_grid_raw,
-            Layer::Bottom,
-            Some("screen_grid"),
-            Some(&output),
-        );
-        screen_grid_layer.set_keyboard_interactivity(
-            smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
-        );
-        screen_grid_layer.set_size(0, 0);
-        screen_grid_layer.set_exclusive_zone(0);
-        screen_grid_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        screen_grid_layer.set_margin(0, 0, 0, 0);
-        crate::app::screen_grid::configure_input_region(
-            screen_grid_layer.wl_surface(),
-            &state.compositor_state,
-            &qh,
-            grid_width,
-            grid_height,
-        );
-        screen_grid_layer.wl_surface().commit();
-        let screen_grid_surface = crate::types::ScreenGridSurface {
-            surface: screen_grid_layer,
-            width: grid_width,
-            height: grid_height,
-            current_buffer: None,
-            cached_phys_width: 0,
-            cached_phys_height: 0,
-            cached_color: None,
-            cached_style: None,
-            cached_revision: 0,
+        // Avoid creating an interactive full-output surface when Desktop is disabled.
+        let screen_grid_surface = if state.desktop_file_grid.enabled {
+            let (grid_width, grid_height) = crate::app::screen_grid::output_dimensions(output_size);
+            let screen_grid_raw = state.compositor_state.create_surface(&qh);
+            let screen_grid_layer = state.layer_shell.create_layer_surface(
+                &qh,
+                screen_grid_raw,
+                Layer::Bottom,
+                Some("screen_grid"),
+                Some(&output),
+            );
+            screen_grid_layer.set_keyboard_interactivity(
+                smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity::None,
+            );
+            screen_grid_layer.set_size(0, 0);
+            screen_grid_layer.set_exclusive_zone(0);
+            screen_grid_layer
+                .set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            screen_grid_layer.set_margin(0, 0, 0, 0);
+            crate::app::screen_grid::configure_input_region(
+                screen_grid_layer.wl_surface(),
+                &state.compositor_state,
+                &qh,
+                grid_width,
+                grid_height,
+            );
+            screen_grid_layer.wl_surface().commit();
+            Some(crate::types::ScreenGridSurface {
+                surface: screen_grid_layer,
+                width: grid_width,
+                height: grid_height,
+                current_buffer: None,
+                cached_phys_width: 0,
+                cached_phys_height: 0,
+                cached_color: None,
+                cached_style: None,
+                cached_revision: 0,
+                cached_wallpaper_source: None,
+                cached_wallpaper_pixels: None,
+                cached_wallpaper_size: (0, 0),
+                wallpaper_cache_valid: false,
+            })
+        } else {
+            None
         };
 
-        // Create the date/time block beside horizontal docks or in the top
+        // Create the date/time block beside horizontal docks or in the bottom
         // corner for vertical docks.
         let dt_gap = state.config.date_time_block_gap_from_dock as i32;
         let dt_anchor = match state.config.anchor {
             crate::config::DockAnchor::Bottom => Anchor::BOTTOM | Anchor::RIGHT,
             crate::config::DockAnchor::Top => Anchor::TOP | Anchor::RIGHT,
-            crate::config::DockAnchor::Left => Anchor::TOP | Anchor::LEFT,
-            crate::config::DockAnchor::Right => Anchor::TOP | Anchor::RIGHT,
+            crate::config::DockAnchor::Left => Anchor::BOTTOM | Anchor::LEFT,
+            crate::config::DockAnchor::Right => Anchor::BOTTOM | Anchor::RIGHT,
         };
         let dt_width = state.config.date_time_block_width;
         let dt_height = state.config.date_time_block_height;
@@ -713,12 +726,36 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
         dt_layer.set_exclusive_zone(0);
         dt_layer.set_anchor(dt_anchor);
 
-        // This surface is visual-only; an empty input region lets clicks pass
-        // through its full rectangle, including the blank area above the text.
+        // Only the account row is interactive. The clock and date remain
+        // click-through so applications beneath them receive input.
+        let user_menu_input_region = if state.config.date_time_block_enabled
+            && state.config.date_time_block_account_enabled
+        {
+            crate::app::user_menu::account_button_bounds_for_anchor(
+                dt_width,
+                dt_height,
+                state.config.date_time_block_time_column_ratio,
+                state.config.date_time_block_account_offset_x,
+                state
+                    .config
+                    .date_time_block_account_position_offset_y_for_anchor(),
+                &state.config.anchor,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
         let dt_input_region = state
             .compositor_state
             .wl_compositor()
             .create_region(&qh, ());
+        if user_menu_input_region.2 > 0 && user_menu_input_region.3 > 0 {
+            dt_input_region.add(
+                user_menu_input_region.0,
+                user_menu_input_region.1,
+                user_menu_input_region.2,
+                user_menu_input_region.3,
+            );
+        }
         dt_layer
             .wl_surface()
             .set_input_region(Some(&dt_input_region));
@@ -763,6 +800,12 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             cached_content: Vec::new(),
             cached_phys_width: 0,
             cached_phys_height: 0,
+            user_menu_input_region,
+            user_menu_open: false,
+            user_menu_pointer_inside: false,
+            user_menu_close_timer: None,
+            user_menu_hovered_row: None,
+            user_menu_popup: None,
         };
 
         state.docks.push(DockInstance {
@@ -790,7 +833,7 @@ pub fn initialize_app() -> Result<AppContext, Box<dyn std::error::Error>> {
             date_time_block_surface: Some(date_time_block_surface),
             dashed_block_surface: Some(dashed_block_surface),
             running_apps_block_surface: Some(running_apps_block_surface),
-            screen_grid_surface: Some(screen_grid_surface),
+            screen_grid_surface,
             configured: false,
             first_gpu_buffer_committed: false,
             status_strip_rendered: false,

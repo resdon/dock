@@ -333,6 +333,19 @@ pub fn active_interface_is_wireless() -> bool {
     })
 }
 
+/// Returns the current default-route interface and whether its link is online.
+///
+/// This lightweight query reads Linux procfs/sysfs only; it does not spawn the
+/// optional latency probe used by the full network widget. Call it from a worker
+/// thread when monitoring connection transitions.
+pub fn current_network_status() -> (Option<String>, bool) {
+    let Some(route) = default_route() else {
+        return (None, false);
+    };
+    let online = interface_link_up(&route.interface);
+    (Some(route.interface), online)
+}
+
 fn is_wireless_interface_at(sys_class_net: &std::path::Path, interface: &str) -> bool {
     sys_class_net.join(interface).join("wireless").is_dir()
 }

@@ -74,6 +74,8 @@ pub fn tick_gpu_animations() {
 pub struct MainDockRenderState<'a> {
     /// Whether a manual override has hidden the dock.
     pub manually_hidden: bool,
+    /// Opacity shared with the dock's side surfaces during auto-hide animation.
+    pub visibility_alpha: f32,
     /// Decoded icon pixels, keyed by application identity.
     pub icon_cache: &'a HashMap<String, (Arc<[u8]>, u32)>,
     /// Badges currently associated with pinned applications.
@@ -111,6 +113,7 @@ pub fn draw_main_dock(
     } = resources;
     let MainDockRenderState {
         manually_hidden,
+        visibility_alpha,
         icon_cache,
         badges,
         is_dragging,
@@ -206,10 +209,10 @@ pub fn draw_main_dock(
     // - Background: full dock rectangle with configurable color/border
     // - Icons: 48px base size, y=6px, 12px left padding, 8px spacing between items
     // - Running dashes: 32px span centered under each icon, y=58px, 2px height
-    // - Hover highlight: colored outline behind icon when hovered
-    // Pre-allocate capacity: 1 background + N*(icon + hover + dashes + badge)
+    // - Hover highlight: dashed colored outline behind the hovered icon
+    // Pre-allocate capacity for the fixed outline segments and per-icon content.
     let mut draw_commands: Vec<wgpu_api::DrawCommand> =
-        Vec::with_capacity(dock_state.pins.len() * 6 + 1);
+        Vec::with_capacity(dock_state.pins.len() * 6 + 33);
 
     // GPU rendering: upload icon textures, build draw commands, and render
     let gpu_rendered = if let Some(gpu_renderer) = gpu_context {
@@ -489,9 +492,9 @@ pub fn draw_main_dock(
             let icon_x = px + (ps - scaled_ps) / 2.0;
             let icon_y = py + (ps - scaled_ps) / 2.0;
 
-            // Hover highlight: colored outline behind the icon.
+            // Hover highlight: dashed colored outline behind the icon.
             if config.hover_highlight && dock_state.hovered_index == Some(i) {
-                let thickness = scale.max(1.0);
+                let thickness = (config.hover_border_thickness.max(1) as f32 * scale).max(1.0);
                 let outline_offset = 2.0 * thickness;
                 let outline_color = wgpu_api::Color {
                     r: hover_color.0 as f32 / 255.0,
@@ -503,35 +506,14 @@ pub fn draw_main_dock(
                 let outline_y = icon_y - outline_offset;
                 let outline_width = scaled_ps + outline_offset * 2.0;
                 let outline_height = scaled_ps + outline_offset * 2.0;
-                for rect in [
-                    wgpu_api::Rect::new(outline_x, outline_y, outline_width, thickness),
-                    wgpu_api::Rect::new(
-                        outline_x,
-                        outline_y + outline_height - thickness,
-                        outline_width,
-                        thickness,
-                    ),
-                    wgpu_api::Rect::new(
-                        outline_x,
-                        outline_y + thickness,
-                        thickness,
-                        outline_height - thickness * 2.0,
-                    ),
-                    wgpu_api::Rect::new(
-                        outline_x + outline_width - thickness,
-                        outline_y + thickness,
-                        thickness,
-                        outline_height - thickness * 2.0,
-                    ),
-                ] {
-                    draw_commands.push(wgpu_api::DrawCommand::Rectangle {
-                        rect,
-                        color: outline_color,
-                        radius: 0.0,
-                        stroke: None,
-                        stroke_width: 0.0,
-                    });
-                }
+                append_dashed_hover_outline(
+                    &mut draw_commands,
+                    wgpu_api::Rect::new(outline_x, outline_y, outline_width, outline_height),
+                    outline_color,
+                    thickness,
+                    (config.dash_segment_length.max(1) as f32 * scale).max(1.0),
+                    config.dash_gap_length as f32 * scale,
+                );
             }
 
             // Draw icon texture if available
@@ -744,6 +726,9 @@ pub fn draw_main_dock(
         }
         if vertical {
             transform_vertical_commands(&mut draw_commands, phys_width as f32);
+        }
+        if !manually_hidden {
+            apply_visibility_opacity(&mut draw_commands, visibility_alpha);
         }
 
         tracing::trace!(
@@ -977,6 +962,68 @@ fn transform_vertical_commands(commands: &mut [wgpu_api::DrawCommand], surface_w
     }
 }
 
+fn apply_visibility_opacity(commands: &mut Vec<wgpu_api::DrawCommand>, opacity: f32) {
+    let opacity = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if opacity < 1.0 {
+        commands.insert(0, wgpu_api::DrawCommand::SetOpacity { opacity });
+    }
+}
+
+fn append_dashed_hover_outline(
+    commands: &mut Vec<wgpu_api::DrawCommand>,
+    rect: wgpu_api::Rect,
+    color: wgpu_api::Color,
+    thickness: f32,
+    dash_length: f32,
+    gap_length: f32,
+) {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+
+    let thickness = thickness
+        .max(1.0)
+        .min(rect.width * 0.5)
+        .min(rect.height * 0.5);
+    let dash_length = dash_length.max(thickness).max(1.0);
+    let step = dash_length + gap_length.max(0.0);
+    let right = rect.x + rect.width;
+    let bottom = rect.y + rect.height;
+    let mut x = rect.x;
+    while x < right {
+        let segment = dash_length.min(right - x);
+        for y in [rect.y, bottom - thickness] {
+            commands.push(wgpu_api::DrawCommand::Rectangle {
+                rect: wgpu_api::Rect::new(x, y, segment, thickness),
+                color,
+                radius: 0.0,
+                stroke: None,
+                stroke_width: 0.0,
+            });
+        }
+        x += step;
+    }
+
+    let mut y = rect.y + thickness;
+    while y < bottom - thickness {
+        let segment = dash_length.min(bottom - thickness - y);
+        for x in [rect.x, right - thickness] {
+            commands.push(wgpu_api::DrawCommand::Rectangle {
+                rect: wgpu_api::Rect::new(x, y, thickness, segment),
+                color,
+                radius: 0.0,
+                stroke: None,
+                stroke_width: 0.0,
+            });
+        }
+        y += step;
+    }
+}
+
 fn running_indicator_virtual_y(
     anchor: &crate::config::DockAnchor,
     dock_height: f32,
@@ -992,9 +1039,79 @@ fn running_indicator_virtual_y(
 
 #[cfg(test)]
 mod tests {
-    use super::running_indicator_virtual_y;
+    use super::{
+        append_dashed_hover_outline, apply_visibility_opacity, running_indicator_virtual_y,
+    };
     use crate::app::dock_layout::vertical_rect;
     use crate::config::DockAnchor;
+    use wgpu_api::DrawCommand;
+
+    #[test]
+    fn auto_hide_opacity_applies_to_the_main_dock_draw_commands() {
+        let mut commands = vec![DrawCommand::Rectangle {
+            rect: wgpu_api::Rect::new(0.0, 0.0, 10.0, 10.0),
+            color: wgpu_api::Color::WHITE,
+            radius: 0.0,
+            stroke: None,
+            stroke_width: 0.0,
+        }];
+
+        apply_visibility_opacity(&mut commands, 0.0);
+
+        assert!(matches!(
+            commands.first(),
+            Some(DrawCommand::SetOpacity { opacity }) if *opacity == 0.0
+        ));
+        assert!(matches!(
+            commands.get(1),
+            Some(DrawCommand::Rectangle { .. })
+        ));
+    }
+
+    #[test]
+    fn fully_visible_dock_does_not_add_an_opacity_command() {
+        let mut commands = Vec::new();
+
+        apply_visibility_opacity(&mut commands, 1.0);
+
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn dock_hover_highlight_is_enabled_by_default() {
+        assert!(crate::config::DockConfig::default().hover_highlight);
+    }
+
+    #[test]
+    fn hovered_entry_outline_is_dashed_on_all_four_sides() {
+        let mut commands = Vec::new();
+        append_dashed_hover_outline(
+            &mut commands,
+            wgpu_api::Rect::new(0.0, 0.0, 20.0, 20.0),
+            wgpu_api::Color::WHITE,
+            2.0,
+            5.0,
+            5.0,
+        );
+
+        assert_eq!(commands.len(), 8);
+        assert!(matches!(
+            &commands[0],
+            DrawCommand::Rectangle { rect, .. } if rect.x == 0.0 && rect.y == 0.0 && rect.width == 5.0
+        ));
+        assert!(matches!(
+            &commands[2],
+            DrawCommand::Rectangle { rect, .. } if rect.x == 10.0 && rect.y == 0.0 && rect.width == 5.0
+        ));
+        assert!(matches!(
+            &commands[4],
+            DrawCommand::Rectangle { rect, .. } if rect.x == 0.0 && rect.y == 2.0 && rect.height == 5.0
+        ));
+        assert!(matches!(
+            &commands[5],
+            DrawCommand::Rectangle { rect, .. } if rect.x == 18.0 && rect.y == 2.0 && rect.height == 5.0
+        ));
+    }
 
     #[test]
     fn left_dock_running_indicator_is_to_the_right_of_icons() {

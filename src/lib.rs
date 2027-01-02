@@ -12,6 +12,7 @@ pub mod app;
 pub mod cache;
 pub mod config;
 pub mod data_files;
+pub mod desktop_config;
 pub mod diagnostics;
 pub mod dock_control;
 pub mod error;

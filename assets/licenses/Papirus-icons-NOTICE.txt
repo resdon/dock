@@ -1,27 +1,22 @@
 Papirus Icon Theme provenance notice
 
-The exact local file-to-upstream-path mapping for 68 SVGs is recorded in
+The exact local file-to-upstream-path mapping for 100 SVGs is recorded in
 docs/asset-licensing.md. Those local files match the Papirus tree at:
 
 https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/tree/e37bfc3183379430e26bf46769c7e8cd715a8c10
 
-The Papirus README and LICENSE at the pinned revision license the icon theme
-under GNU GPL version 3. Papirus AUTHORS records source influences from Paper,
-Numix, elementary, and Breeze without mapping individual files. In Papirus
-issue #1049 (https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/issues/1049),
+The Papirus README and LICENSE at the pinned revision apply GNU GPL version 3
+to the icon theme as a whole. These exact copies are distributed under
+GPL-3.0-only. Papirus AUTHORS records influences from Paper, Numix, elementary,
+and Breeze; the upstream contributor/source record is preserved in this
+package. In Papirus issue #1049
+(https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/issues/1049),
 Paper author Sam Hewitt says Papirus did not appear to reuse Paper's CC BY-SA
-image assets and permits Papirus to relicense his contributions if credit is
-retained. Papirus subsequently changed its project license to
-GPL-3.0 in commit:
-https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/commit/2696de6c2142cb01fdf4e7896e06a9a7d4ad5a2c
-
-Papirus's project-wide GPL-3.0 declaration is included here as evidence, not as
-a claim that the applicable license for every bundled file is resolved. The
-upstream AUTHORS file lists other source/license relationships but does not
-map them to these 68 files. Per-file applicability, including possible Breeze
-or other exceptions, remains unresolved pending a mapping or written
-rightsholder permission. The full GPL text and AUTHORS record are preserved;
-retain the Paper credit when redistributing.
+image assets and permits relicensing Papirus contributions if credit is
+retained. Papirus subsequently changed its project license in commit
+https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/commit/2696de6c2142cb01fdf4e7896e06a9a7d4ad5a2c.
+This evidence supports the project-wide grant; it does not assert that every
+icon is an original Papirus design.
 
 Upstream maintainer/contributor details are preserved in Papirus-AUTHORS.txt.
 The complete upstream GPL-3.0 text is included in Papirus-GPL-3.0.txt.

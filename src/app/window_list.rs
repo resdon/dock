@@ -294,24 +294,47 @@ pub fn draw_window_list_popup(
                         .map(|window| window.title.as_str())
                         .collect()
                 };
+                let row_process_ids: Vec<Option<u32>> = if has_browser_tabs {
+                    vec![None; row_titles.len()]
+                } else if use_matched {
+                    matched_windows
+                        .iter()
+                        .map(|(window, _)| window.process_id.map(|process_id| process_id.0))
+                        .collect()
+                } else if app_windows.len() == 1 {
+                    vec![app_windows[0].process_id.map(|process_id| process_id.0)]
+                } else {
+                    vec![None; row_titles.len()]
+                };
                 let popup_font_family = gpu_context
                     .as_deref_mut()
                     .and_then(super::popup_font::register);
-                let audio_control_count = if has_browser_tabs {
-                    1
+                let row_audio_streams = if has_browser_tabs {
+                    vec![Vec::new(); row_titles.len()]
                 } else {
-                    audio_stream_count_for_application(frame.audio_snapshot, target_app_id)
+                    audio_streams_for_windows(
+                        frame.audio_snapshot,
+                        target_app_id,
+                        &row_titles,
+                        &row_process_ids,
+                    )
                 };
-                let (audio_unmuted_icon, audio_muted_icon) = if audio_control_count > 0 {
+                let audio_control_counts: Vec<usize> = if has_browser_tabs {
+                    vec![1; row_titles.len()]
+                } else {
+                    row_audio_streams.iter().map(Vec::len).collect()
+                };
+                let has_audio_controls = audio_control_counts.iter().any(|count| *count > 0);
+                let (audio_unmuted_icon, audio_muted_icon) = if has_audio_controls {
                     ensure_audio_mute_textures(gpu_context.as_deref_mut())
                 } else {
                     (None, None)
                 };
-                let popup_rows = window_list_rows_for_display(
+                let popup_rows = window_list_rows_for_display_with_audio_counts(
                     &row_titles,
                     frame.config,
                     scale,
-                    audio_control_count,
+                    &audio_control_counts,
                     gpu_context.as_deref_mut(),
                 );
                 let rows_logical_h = total_row_height(&popup_rows);
@@ -591,6 +614,13 @@ pub fn draw_window_list_popup(
                         for byte in title.bytes() {
                             content_hash = content_hash.wrapping_mul(41).wrapping_add(byte as u64);
                         }
+                        content_hash = content_hash.wrapping_mul(41).wrapping_add(
+                            row_process_ids
+                                .get(index)
+                                .copied()
+                                .flatten()
+                                .unwrap_or_default() as u64,
+                        );
                         if let Some(tab) = browser_tabs.get(index) {
                             content_hash = browser_tab_render_hash(content_hash, tab);
                         }
@@ -607,9 +637,13 @@ pub fn draw_window_list_popup(
                             .name
                             .bytes()
                             .chain(stream.application_id.as_deref().unwrap_or_default().bytes())
+                            .chain(stream.window_title.as_deref().unwrap_or_default().bytes())
                         {
                             content_hash = content_hash.wrapping_mul(37).wrapping_add(byte as u64);
                         }
+                        content_hash = content_hash
+                            .wrapping_mul(37)
+                            .wrapping_add(stream.process_id.unwrap_or_default() as u64);
                     }
                     content_hash = content_hash
                         .wrapping_mul(37)
@@ -808,6 +842,7 @@ pub fn draw_window_list_popup(
                         let item_top = rows_area_y + (logical_row_top as f32 * scale).round();
                         let item_bottom = rows_area_y + (logical_row_bottom as f32 * scale).round();
                         let item_h = item_bottom - item_top;
+                        let audio_control_count = audio_control_counts.get(i).copied().unwrap_or(0);
 
                         if pointer_on_row && i == hovered_item as usize {
                             let highlight_color = wgpu_api::Color {
@@ -916,14 +951,8 @@ pub fn draw_window_list_popup(
                         ));
 
                         if !has_browser_tabs {
-                            for (control_index, stream) in frame
-                                .audio_snapshot
-                                .streams
-                                .iter()
-                                .filter(|stream| {
-                                    audio_stream_matches_application(stream, target_app_id)
-                                })
-                                .enumerate()
+                            for (control_index, stream) in
+                                row_audio_streams.get(i).into_iter().flatten().enumerate()
                             {
                                 let controls_below =
                                     audio_control_count.saturating_sub(control_index + 1);
@@ -1940,9 +1969,15 @@ fn app_identity_keys(identity: &str) -> Vec<String> {
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|component| !component.is_empty())
         .collect();
-    (0..components.len())
+    let mut keys: Vec<String> = (0..components.len())
         .map(|index| components[index..].join("").to_ascii_lowercase())
-        .collect()
+        .collect();
+    keys.extend(
+        components
+            .into_iter()
+            .map(|component| component.to_ascii_lowercase()),
+    );
+    keys
 }
 
 fn application_identities_match(left: &str, right: &str) -> bool {
@@ -1954,31 +1989,68 @@ fn application_identities_match(left: &str, right: &str) -> bool {
 }
 
 fn audio_stream_matches_application(stream: &AudioStream, app_id: &str) -> bool {
-    if let Some(application_id) = stream.application_id.as_deref() {
-        application_identities_match(application_id, app_id)
-    } else {
-        application_identities_match(&stream.name, app_id)
-    }
+    stream
+        .application_id
+        .as_deref()
+        .is_some_and(|application_id| application_identities_match(application_id, app_id))
+        || application_identities_match(&stream.name, app_id)
 }
 
-pub(crate) fn audio_stream_count_for_application(snapshot: &AudioSnapshot, app_id: &str) -> usize {
-    snapshot
-        .streams
-        .iter()
-        .filter(|stream| audio_stream_matches_application(stream, app_id))
-        .count()
-}
-
-fn audio_stream_for_application_at<'a>(
+pub(crate) fn audio_streams_for_windows<'a>(
     snapshot: &'a AudioSnapshot,
     app_id: &str,
-    index: usize,
-) -> Option<&'a AudioStream> {
-    snapshot
+    row_titles: &[&str],
+    row_process_ids: &[Option<u32>],
+) -> Vec<Vec<&'a AudioStream>> {
+    let mut streams_by_window = vec![Vec::new(); row_titles.len()];
+    for stream in snapshot
         .streams
         .iter()
         .filter(|stream| audio_stream_matches_application(stream, app_id))
-        .nth(index)
+    {
+        let title_match = stream.window_title.as_deref().and_then(|title| {
+            let mut matching_rows = row_titles
+                .iter()
+                .enumerate()
+                .filter(|(_, row_title)| **row_title == title)
+                .map(|(index, _)| index);
+            let index = matching_rows.next()?;
+            matching_rows.next().is_none().then_some(index)
+        });
+        let process_match = stream.process_id.and_then(|process_id| {
+            let mut matching_rows = row_process_ids
+                .iter()
+                .take(row_titles.len())
+                .enumerate()
+                .filter(|(_, row_process_id)| **row_process_id == Some(process_id))
+                .map(|(index, _)| index);
+            let index = matching_rows.next()?;
+            matching_rows.next().is_none().then_some(index)
+        });
+        let process_fallback = stream.process_id.and_then(|process_id| {
+            row_process_ids
+                .iter()
+                .take(row_titles.len())
+                .enumerate()
+                .filter(|(_, row_process_id)| **row_process_id == Some(process_id))
+                .min_by_key(|(index, _)| streams_by_window[*index].len())
+                .map(|(index, _)| index)
+        });
+        let app_level_fallback = streams_by_window
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, streams)| streams.len())
+            .map(|(index, _)| index);
+        let row_index = title_match
+            .or(process_match)
+            .or(process_fallback)
+            .or(app_level_fallback)
+            .or_else(|| (row_titles.len() == 1).then_some(0));
+        if let Some(row_index) = row_index {
+            streams_by_window[row_index].push(stream);
+        }
+    }
+    streams_by_window
 }
 
 fn audio_mute_icon_path(filename: &str) -> Option<std::path::PathBuf> {
@@ -2042,6 +2114,23 @@ pub(crate) fn window_list_rows_for_display(
     audio_control_count: usize,
     renderer: Option<&mut wgpu_api::Renderer>,
 ) -> Vec<WrappedPopupRow> {
+    let audio_control_counts = vec![audio_control_count; row_titles.len()];
+    window_list_rows_for_display_with_audio_counts(
+        row_titles,
+        config,
+        scale,
+        &audio_control_counts,
+        renderer,
+    )
+}
+
+pub(crate) fn window_list_rows_for_display_with_audio_counts(
+    row_titles: &[&str],
+    config: &DockConfig,
+    scale: f32,
+    audio_control_counts: &[usize],
+    renderer: Option<&mut wgpu_api::Renderer>,
+) -> Vec<WrappedPopupRow> {
     let mut rows = window_list_rows(row_titles, config);
     if let Some(renderer) = renderer {
         let font_family = super::popup_font::register(renderer);
@@ -2062,15 +2151,18 @@ pub(crate) fn window_list_rows_for_display(
             }
         }
     }
-    reserve_audio_control_space(&mut rows, audio_control_count);
+    reserve_audio_control_space_per_row(&mut rows, audio_control_counts);
     rows
 }
 
-fn reserve_audio_control_space(rows: &mut [WrappedPopupRow], control_count: usize) {
-    let extra_height = control_count
-        .saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize)
-        .min(i32::MAX as usize) as i32;
-    for row in rows {
+fn reserve_audio_control_space_per_row(rows: &mut [WrappedPopupRow], control_counts: &[usize]) {
+    for (index, row) in rows.iter_mut().enumerate() {
+        let extra_height = control_counts
+            .get(index)
+            .copied()
+            .unwrap_or_default()
+            .saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize)
+            .min(i32::MAX as usize) as i32;
         row.height = row.height.saturating_add(extra_height);
     }
 }
@@ -2110,6 +2202,7 @@ pub(crate) fn browser_tab_mute_icon_bounds(width: f32, config: &DockConfig) -> (
 
 pub(crate) struct PopupRowPointerContext<'a> {
     pub(crate) row_titles: &'a [&'a str],
+    pub(crate) row_process_ids: &'a [Option<u32>],
     pub(crate) config: &'a DockConfig,
     pub(crate) scale: f32,
     pub(crate) popup_width: f32,
@@ -2125,6 +2218,7 @@ pub(crate) fn audio_stream_slider_for_pointer(
 ) -> Option<u32> {
     let PopupRowPointerContext {
         row_titles,
+        row_process_ids,
         config,
         scale,
         popup_width,
@@ -2132,11 +2226,19 @@ pub(crate) fn audio_stream_slider_for_pointer(
         local_pointer: (local_x, local_y),
         renderer,
     } = context;
-    let control_count = audio_stream_count_for_application(snapshot, app_id);
-    if control_count == 0 {
+    let streams_by_window =
+        audio_streams_for_windows(snapshot, app_id, row_titles, row_process_ids);
+    let audio_control_counts: Vec<usize> = streams_by_window.iter().map(Vec::len).collect();
+    if audio_control_counts.iter().all(|count| *count == 0) {
         return None;
     }
-    let rows = window_list_rows_for_display(row_titles, config, scale, control_count, renderer);
+    let rows = window_list_rows_for_display_with_audio_counts(
+        row_titles,
+        config,
+        scale,
+        &audio_control_counts,
+        renderer,
+    );
     let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
     let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
     let row_top = rows_top
@@ -2145,6 +2247,8 @@ pub(crate) fn audio_stream_slider_for_pointer(
             .take(row_index)
             .map(|row| row.height)
             .sum::<i32>();
+    let row_streams = streams_by_window.get(row_index)?;
+    let control_count = row_streams.len();
     let controls_top = row_top + rows[row_index].height
         - (control_count as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
     let control_offset = local_y.floor() as i32 - controls_top;
@@ -2152,7 +2256,7 @@ pub(crate) fn audio_stream_slider_for_pointer(
         return None;
     }
     let control_index = control_offset as usize / WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize;
-    let stream = audio_stream_for_application_at(snapshot, app_id, control_index)?;
+    let stream = row_streams.get(control_index)?;
     let control_top =
         controls_top + (control_index as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
     let control_center = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
@@ -2174,6 +2278,7 @@ pub(crate) fn audio_stream_mute_for_pointer(
 ) -> Option<(u32, bool)> {
     let PopupRowPointerContext {
         row_titles,
+        row_process_ids,
         config,
         scale,
         popup_width,
@@ -2181,11 +2286,19 @@ pub(crate) fn audio_stream_mute_for_pointer(
         local_pointer: (local_x, local_y),
         renderer,
     } = context;
-    let control_count = audio_stream_count_for_application(snapshot, app_id);
-    if control_count == 0 {
+    let streams_by_window =
+        audio_streams_for_windows(snapshot, app_id, row_titles, row_process_ids);
+    let audio_control_counts: Vec<usize> = streams_by_window.iter().map(Vec::len).collect();
+    if audio_control_counts.iter().all(|count| *count == 0) {
         return None;
     }
-    let rows = window_list_rows_for_display(row_titles, config, scale, control_count, renderer);
+    let rows = window_list_rows_for_display_with_audio_counts(
+        row_titles,
+        config,
+        scale,
+        &audio_control_counts,
+        renderer,
+    );
     let rows_top = popup_height.floor() as i32 - total_row_height(&rows);
     let row_index = row_index_at_y(local_y.floor() as i32 - rows_top, &rows)?;
     let row_top = rows_top
@@ -2194,6 +2307,8 @@ pub(crate) fn audio_stream_mute_for_pointer(
             .take(row_index)
             .map(|row| row.height)
             .sum::<i32>();
+    let row_streams = streams_by_window.get(row_index)?;
+    let control_count = row_streams.len();
     let controls_top = row_top + rows[row_index].height
         - (control_count as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
     let control_offset = local_y.floor() as i32 - controls_top;
@@ -2201,7 +2316,7 @@ pub(crate) fn audio_stream_mute_for_pointer(
         return None;
     }
     let control_index = control_offset as usize / WINDOW_LIST_AUDIO_CONTROL_HEIGHT as usize;
-    let stream = audio_stream_for_application_at(snapshot, app_id, control_index)?;
+    let stream = row_streams.get(control_index)?;
     let control_top =
         controls_top + (control_index as i32).saturating_mul(WINDOW_LIST_AUDIO_CONTROL_HEIGHT);
     let center_y = control_top as f64 + WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64 / 2.0;
@@ -2218,6 +2333,7 @@ pub(crate) fn browser_tab_slider_for_pointer(
 ) -> Option<BrowserTab> {
     let PopupRowPointerContext {
         row_titles,
+        row_process_ids: _,
         config,
         scale,
         popup_width,
@@ -2256,6 +2372,7 @@ pub(crate) fn browser_tab_mute_for_pointer(
 ) -> Option<(BrowserTab, bool)> {
     let PopupRowPointerContext {
         row_titles,
+        row_process_ids: _,
         config,
         scale,
         popup_width,
@@ -2598,16 +2715,16 @@ fn append_browser_tab_audio_control(
 mod tests {
     use super::{
         append_popup_border, append_window_list_audio_control, aspect_fit_rect,
-        audio_mute_icon_bounds, audio_stream_count_for_application,
-        audio_stream_for_application_at, audio_stream_mute_for_pointer,
-        audio_stream_slider_for_pointer, audio_stream_slider_volume, audio_stream_track_bounds,
+        audio_mute_icon_bounds, audio_stream_mute_for_pointer, audio_stream_slider_for_pointer,
+        audio_stream_slider_volume, audio_stream_track_bounds, audio_streams_for_windows,
         browser_tab_row_title, browser_tab_slider_track_bounds, browser_tab_slider_volume,
         frame_height_for_dimensions, frame_target_dimensions, hovered_row_for_popup,
         image_matches_preview_block, preview_close_button_contains, preview_close_button_rect,
         preview_dimensions, preview_frame_rect, preview_texture_is_drawable,
-        reserve_audio_control_space, select_preview_texture, should_log_preview_aspect_mismatch,
-        should_log_window_list_warning, should_upload_preview_frame,
-        should_warn_preview_aspect_mismatch, window_list_rows_for_display,
+        reserve_audio_control_space_per_row, select_preview_texture,
+        should_log_preview_aspect_mismatch, should_log_window_list_warning,
+        should_upload_preview_frame, should_warn_preview_aspect_mismatch,
+        window_list_rows_for_display, window_list_rows_for_display_with_audio_counts,
         window_list_title_text_command, AudioControlStyle, PopupRowPointerContext, WrappedPopupRow,
         WINDOW_LIST_AUDIO_CONTROL_HEIGHT,
     };
@@ -2622,6 +2739,8 @@ mod tests {
                 id: 77,
                 name: "Firefox".to_owned(),
                 application_id: application_id.map(str::to_owned),
+                process_id: None,
+                window_title: None,
                 volume: 0.75,
                 muted: false,
             }],
@@ -2638,6 +2757,7 @@ mod tests {
     ) -> PopupRowPointerContext<'a> {
         PopupRowPointerContext {
             row_titles,
+            row_process_ids: &[],
             config,
             scale: 1.0,
             popup_width,
@@ -2651,20 +2771,281 @@ mod tests {
     fn app_stream_matching_prefers_pipewire_identity_and_uses_name_as_fallback() {
         let snapshot = firefox_audio_snapshot(Some("org.mozilla.firefox"));
         assert_eq!(
-            audio_stream_for_application_at(&snapshot, "firefox.desktop", 0)
-                .map(|stream| stream.id),
+            audio_streams_for_windows(
+                &snapshot,
+                "firefox.desktop",
+                &["Firefox — Documentation"],
+                &[None],
+            )[0]
+            .first()
+            .map(|stream| stream.id),
             Some(77)
         );
-        assert_eq!(
-            audio_stream_for_application_at(&snapshot, "chromium.desktop", 0),
-            None
+        assert!(
+            audio_streams_for_windows(&snapshot, "chromium.desktop", &["Chromium"], &[None],)[0]
+                .is_empty()
         );
 
         let snapshot = firefox_audio_snapshot(None);
         assert_eq!(
-            audio_stream_for_application_at(&snapshot, "firefox.desktop", 0)
-                .map(|stream| stream.id),
+            audio_streams_for_windows(
+                &snapshot,
+                "firefox.desktop",
+                &["Firefox — Documentation"],
+                &[None],
+            )[0]
+            .first()
+            .map(|stream| stream.id),
             Some(77)
+        );
+    }
+
+    #[test]
+    fn audio_streams_are_assigned_only_to_their_matching_window_rows() {
+        let config = DockConfig::default();
+        let titles = ["Firefox — Documentation", "Firefox — Music"];
+        let process_ids = [Some(501), Some(502)];
+        let snapshot = AudioSnapshot {
+            streams: vec![
+                AudioStream {
+                    id: 77,
+                    name: "Firefox docs".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(501),
+                    window_title: Some(titles[0].to_owned()),
+                    volume: 0.4,
+                    muted: false,
+                },
+                AudioStream {
+                    id: 88,
+                    name: "Firefox music".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(502),
+                    window_title: None,
+                    volume: 0.6,
+                    muted: false,
+                },
+                AudioStream {
+                    id: 99,
+                    name: "Firefox unassociated".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: None,
+                    window_title: None,
+                    volume: 0.8,
+                    muted: false,
+                },
+            ],
+            ..AudioSnapshot::default()
+        };
+        let streams_by_window =
+            audio_streams_for_windows(&snapshot, "firefox.desktop", &titles, &process_ids);
+        assert_eq!(
+            streams_by_window
+                .iter()
+                .map(|streams| streams.iter().map(|stream| stream.id).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec![77, 99], vec![88]],
+            "specific matches stay with their window and unassociated app streams remain visible on the first row"
+        );
+
+        let audio_control_counts = streams_by_window.iter().map(Vec::len).collect::<Vec<_>>();
+        let baseline = super::window_list_rows(&titles, &config);
+        let rows = window_list_rows_for_display_with_audio_counts(
+            &titles,
+            &config,
+            1.0,
+            &audio_control_counts,
+            None,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].height,
+            baseline[0].height + audio_control_counts[0] as i32 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT
+        );
+        assert_eq!(
+            rows[1].height,
+            baseline[1].height + audio_control_counts[1] as i32 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT
+        );
+
+        let popup_height = (total_row_height(&rows) + 60) as f32;
+        let (track_left, track_right) =
+            audio_stream_track_bounds(config.popup_width as f32, &config);
+        let slider_x = f64::from((track_left + track_right) / 2.0);
+        let (mute_left, mute_right) = audio_mute_icon_bounds(config.popup_width as f32, &config);
+        let mute_x = f64::from((mute_left + mute_right) / 2.0);
+        let control_height = WINDOW_LIST_AUDIO_CONTROL_HEIGHT as f64;
+        let row_ys = [
+            60.0 + f64::from(rows[0].height) - control_height * 1.5,
+            60.0 + f64::from(rows[0].height) - control_height * 0.5,
+            60.0 + f64::from(rows[0].height + rows[1].height) - control_height * 0.5,
+        ];
+        for (row_y, expected_id) in row_ys.into_iter().zip([77, 99, 88]) {
+            assert_eq!(
+                audio_stream_slider_for_pointer(
+                    &snapshot,
+                    "firefox.desktop",
+                    PopupRowPointerContext {
+                        row_titles: &titles,
+                        row_process_ids: &process_ids,
+                        config: &config,
+                        scale: 1.0,
+                        popup_width: config.popup_width as f32,
+                        popup_height,
+                        local_pointer: (slider_x, row_y),
+                        renderer: None,
+                    },
+                ),
+                Some(expected_id)
+            );
+            assert_eq!(
+                audio_stream_mute_for_pointer(
+                    &snapshot,
+                    "firefox.desktop",
+                    PopupRowPointerContext {
+                        row_titles: &titles,
+                        row_process_ids: &process_ids,
+                        config: &config,
+                        scale: 1.0,
+                        popup_width: config.popup_width as f32,
+                        popup_height,
+                        local_pointer: (mute_x, row_y),
+                        renderer: None,
+                    },
+                ),
+                Some((expected_id, true))
+            );
+        }
+    }
+
+    #[test]
+    fn app_stream_without_window_metadata_remains_visible_with_duplicate_process_ids() {
+        let snapshot = AudioSnapshot {
+            streams: vec![AudioStream {
+                id: 100,
+                name: "Firefox".to_owned(),
+                application_id: Some("firefox".to_owned()),
+                process_id: None,
+                window_title: None,
+                volume: 0.6,
+                muted: false,
+            }],
+            ..AudioSnapshot::default()
+        };
+
+        let streams_by_window = audio_streams_for_windows(
+            &snapshot,
+            "firefox.desktop",
+            &["Firefox — Documentation", "Firefox — Music"],
+            &[Some(501), Some(501)],
+        );
+
+        assert_eq!(streams_by_window[0][0].id, 100);
+        assert!(streams_by_window[1].is_empty());
+    }
+
+    #[test]
+    fn stream_name_matches_application_when_pipewire_application_id_does_not() {
+        let snapshot = AudioSnapshot {
+            streams: vec![AudioStream {
+                id: 100,
+                name: "Firefox Music".to_owned(),
+                application_id: Some("org.freedesktop.PipeWire".to_owned()),
+                process_id: Some(501),
+                window_title: None,
+                volume: 0.6,
+                muted: false,
+            }],
+            ..AudioSnapshot::default()
+        };
+
+        let streams_by_window = audio_streams_for_windows(
+            &snapshot,
+            "firefox.desktop",
+            &["Firefox — Documentation", "Firefox — Music"],
+            &[Some(501), Some(502)],
+        );
+
+        assert_eq!(streams_by_window[0][0].id, 100);
+        assert!(streams_by_window[1].is_empty());
+    }
+
+    #[test]
+    fn ambiguous_streams_for_shared_process_id_are_distributed_across_window_rows() {
+        let snapshot = AudioSnapshot {
+            streams: vec![
+                AudioStream {
+                    id: 100,
+                    name: "Firefox first stream".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(501),
+                    window_title: None,
+                    volume: 0.6,
+                    muted: false,
+                },
+                AudioStream {
+                    id: 101,
+                    name: "Firefox second stream".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(501),
+                    window_title: None,
+                    volume: 0.4,
+                    muted: false,
+                },
+            ],
+            ..AudioSnapshot::default()
+        };
+
+        let streams_by_window = audio_streams_for_windows(
+            &snapshot,
+            "firefox.desktop",
+            &["Firefox — Documentation", "Firefox — Music"],
+            &[Some(501), Some(501)],
+        );
+
+        assert_eq!(streams_by_window[0][0].id, 100);
+        assert_eq!(streams_by_window[1][0].id, 101);
+    }
+
+    #[test]
+    fn app_streams_with_helper_process_ids_remain_visible_for_multiple_windows() {
+        let snapshot = AudioSnapshot {
+            streams: vec![
+                AudioStream {
+                    id: 100,
+                    name: "Firefox first stream".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(900),
+                    window_title: None,
+                    volume: 0.6,
+                    muted: false,
+                },
+                AudioStream {
+                    id: 101,
+                    name: "Firefox second stream".to_owned(),
+                    application_id: Some("firefox".to_owned()),
+                    process_id: Some(900),
+                    window_title: None,
+                    volume: 0.4,
+                    muted: false,
+                },
+            ],
+            ..AudioSnapshot::default()
+        };
+
+        let streams_by_window = audio_streams_for_windows(
+            &snapshot,
+            "firefox.desktop",
+            &["Firefox — Documentation", "Firefox — Music"],
+            &[Some(501), Some(502)],
+        );
+
+        assert_eq!(
+            streams_by_window
+                .iter()
+                .map(|streams| streams.iter().map(|stream| stream.id).collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            vec![vec![100], vec![101]],
+            "app-matched streams from helper processes should remain available and distribute evenly"
         );
     }
 
@@ -2675,7 +3056,7 @@ mod tests {
         let titles = ["Firefox — Documentation"];
         let mut rows = super::window_list_rows(&titles, &config);
         let original_height = rows[0].height;
-        reserve_audio_control_space(&mut rows, 1);
+        reserve_audio_control_space_per_row(&mut rows, &[1]);
         assert_eq!(
             rows[0].height,
             original_height + WINDOW_LIST_AUDIO_CONTROL_HEIGHT
@@ -2751,20 +3132,19 @@ mod tests {
     }
 
     #[test]
-    fn multiple_application_mixers_reserve_one_control_slot_each() {
+    fn audio_control_space_is_reserved_only_on_rows_with_matching_streams() {
         let config = DockConfig::default();
         let titles = ["Firefox", "Firefox — Private"];
         let baseline = super::window_list_rows(&titles, &config);
         let mut rows = baseline.clone();
-        reserve_audio_control_space(&mut rows, 3);
+        reserve_audio_control_space_per_row(&mut rows, &[2, 0]);
 
         assert_eq!(rows.len(), 2);
-        for (row, original) in rows.iter().zip(baseline) {
-            assert_eq!(
-                row.height,
-                original.height + 3 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT
-            );
-        }
+        assert_eq!(
+            rows[0].height,
+            baseline[0].height + 2 * WINDOW_LIST_AUDIO_CONTROL_HEIGHT
+        );
+        assert_eq!(rows[1].height, baseline[1].height);
     }
 
     #[test]
@@ -2777,6 +3157,8 @@ mod tests {
                     id: 77,
                     name: "Firefox notifications".to_owned(),
                     application_id: Some("org.mozilla.firefox".to_owned()),
+                    process_id: None,
+                    window_title: None,
                     volume: 0.5,
                     muted: false,
                 },
@@ -2784,6 +3166,8 @@ mod tests {
                     id: 88,
                     name: "Firefox media".to_owned(),
                     application_id: Some("firefox".to_owned()),
+                    process_id: None,
+                    window_title: None,
                     volume: 0.75,
                     muted: true,
                 },
@@ -2791,7 +3175,7 @@ mod tests {
             ..AudioSnapshot::default()
         };
         assert_eq!(
-            audio_stream_count_for_application(&snapshot, "firefox.desktop"),
+            audio_streams_for_windows(&snapshot, "firefox.desktop", &titles, &[None],)[0].len(),
             2
         );
         let baseline = super::window_list_rows(&titles, &config);
@@ -2925,6 +3309,8 @@ mod tests {
             id: 77,
             name: "Firefox".to_owned(),
             application_id: Some("firefox".to_owned()),
+            process_id: None,
+            window_title: None,
             volume: 1.5,
             muted: false,
         };
@@ -2967,6 +3353,8 @@ mod tests {
             id: 88,
             name: "Firefox media".to_owned(),
             application_id: Some("firefox".to_owned()),
+            process_id: None,
+            window_title: None,
             volume: 0.75,
             muted: false,
         };

@@ -186,9 +186,8 @@ Implement recovery only when it is safe to do so. Not all errors are recoverable
 
 | Error | Recovery Strategy | Safety Condition |
 |-------|------------------|-----------------|
-| PipeWire stream disconnected | Recreate the affected stream | PipeWire daemon is running |
-| PipeWire buffer unavailable | Wait or request another frame | Stream is still connected |
-| PipeWire DMA-BUF unavailable | Fall back to CPU upload | CPU upload path is available |
+| PipeWire stream disconnected | Stop the worker; monitor recaptures if the portal still lists the window | Portal session and PipeWire daemon remain available |
+| Selected preview becomes silent | Selected-stream watchdog requests shutdown/reprobe after sustained activity followed by 15 seconds of silence while popup is open | Stream previously delivered buffers; watchdog cannot detect continuously unusable buffers |
 | Wayland output configuration changed | Requery outputs and resize surfaces | Connection is still valid |
 | Wayland scale factor changed | Resize all surfaces | Connection is still valid |
 | GPU device lost | Recreate GPU resources | Backend and app state permit reinit |

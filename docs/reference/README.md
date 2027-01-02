@@ -39,11 +39,11 @@ This library enables AI coding agents to understand not just how individual libr
 | cosmic-text | transitive via `wgpu-api` | `0.19` |
 | glyphon | transitive via `wgpu-api` | `0.12` (pinned Git revision) |
 | fontdb | transitive via `wgpu-api` | `0.23` (direct there; usvg also uses `0.24`) |
-| tokio | `1.54` (full) | — |
+| tokio | `1.54` (selected runtime/sync/time/macros features) | — |
 | pipewire | `0.10.1` | — |
-| zbus | `6` | — |
+| zbus | `6.12.0` | — |
 | gio | — | `0.21` (Linux-only GIO desktop activation) |
-| sysinfo | `0.40` | — |
+| sysinfo | `0.38.4` | — |
 
 **Note:** `wgpu-api` has an internal direct `wgpu` dependency for its backend, but its public API is independent of wgpu types. The root crate also depends directly on wgpu for application rendering. Do not expose wgpu types from the `wgpu-api` public API.
 
@@ -63,9 +63,19 @@ graph LR
         RWH[raw-window-handle] --> WGPU
     end
 
-    subgraph Video["Video Stack"]
-        PW[pipewire] --> SPA[libspa-sys]
-        PW --> DMABUF
+    subgraph Video["Window Capture and Video"]
+        APP[Dock capture service] --> ZBUS[zbus portal requests]
+        ZBUS --> PORTAL[XDG ScreenCast portal]
+        PORTAL --> LINK[Remote FD and node IDs]
+        LINK --> PW[pipewire stream workers]
+        PW --> SPA[libspa-sys transitive]
+        PW --> CPU[Copied CPU frame/snapshot]
+        CPU --> WGPU[Renderer upload]
+    end
+
+    subgraph Presentation["Wayland Output"]
+        WGPU --> EXPORT[wgpu-dmabuf output export]
+        EXPORT --> WL[Wayland surface]
     end
 
     subgraph Physics["Physics Stack"]
@@ -74,7 +84,7 @@ graph LR
     end
 
     subgraph Async["Async Stack"]
-        TOKIO[tokio] --> PW
+        TOKIO[tokio] --> APP
         TOKIO --> ZBUS[zbus]
     end
 ```

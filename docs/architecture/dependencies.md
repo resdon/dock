@@ -29,11 +29,19 @@ than duplicating every manifest entry.
 
 ### Core — PipeWire (Screen/Window Capture)
 
-| Library | Version | Purpose |
-|---------|---------|---------|
-| **pipewire** | `0.10.1` | PipeWire Rust bindings (stream management, nodes) |
-| **pipewire-sys** | `0.10.1` | Low-level PipeWire FFI |
-| **libspa-sys** | `0.10.1` | SPA (Simple Plugin API) FFI for audio/video processing |
+| Library | Version | Ownership | Purpose |
+|---------|---------|-----------|---------|
+| **pipewire** | `0.10.1` | Direct: root `dock` | Safe Rust API for the capture workers' loops, streams, format negotiation, and mapped buffers |
+| **pipewire-sys** | `0.10.1` | Transitive via `pipewire` | Low-level PipeWire FFI; not directly used by Dock source |
+| **libspa-sys** | `0.10.1` | Transitive via `pipewire` | Low-level SPA FFI behind the high-level PipeWire API |
+
+Window previews use the XDG ScreenCast portal over session D-Bus (`zbus`) to
+obtain session remote FDs and PipeWire node IDs. The portal/backend and PipeWire
+daemon are host runtime services, not Cargo dependencies. Capture callbacks
+copy validated SPA pixels to CPU-owned frames; the current preview path does
+not import PipeWire DMA-BUFs into wgpu. See
+[`docs/architecture/pipewire.md`](pipewire.md) for session, thread, frame, and
+recovery details.
 
 ### Physics Engine
 
@@ -75,7 +83,7 @@ types required by `cosmic-text`.
 
 | Library | Version | Purpose |
 |---------|---------|---------|
-| **tokio** | `1.54` | Async runtime (D-Bus, PipeWire, general async) |
+| **tokio** | `1.54` | Async runtime for D-Bus portal requests, capture monitoring, and general async work; each PipeWire stream itself runs on a dedicated thread |
 | **futures-util** | `0.3` | Future combinators and async utilities |
 | **parking_lot** | `0.12` | Timeout-based Mutex (prevents PipeWire threads from freezing) |
 

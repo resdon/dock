@@ -21,8 +21,14 @@ pub enum StandaloneWidget {
     AudioMixer,
     /// Bluetooth device-management panel.
     Bluetooth,
+    /// Read-only panel listing connected USB devices.
+    ConnectedDevices,
+    /// Persistent history of desktop and Dock-observed notifications.
+    Notifications,
     /// Dock configuration and reconfigure panel.
     Settings,
+    /// Desktop-grid, icon-size and wallpaper panel.
+    DesktopSettings,
 }
 
 impl StandaloneWidget {
@@ -35,7 +41,10 @@ impl StandaloneWidget {
             Self::MountedVolumes => "volume-widget",
             Self::AudioMixer => "audio-widget",
             Self::Bluetooth => "bluetooth-widget",
+            Self::ConnectedDevices => "devices-widget",
+            Self::Notifications => "notification-widget",
             Self::Settings => "settings-widget",
+            Self::DesktopSettings => "desktop-settings-widget",
         }
     }
 
@@ -47,7 +56,10 @@ impl StandaloneWidget {
             Self::MountedVolumes => (420, 360),
             Self::AudioMixer => (380, 384),
             Self::Bluetooth => (380, 360),
+            Self::ConnectedDevices => (380, 360),
+            Self::Notifications => (460, 480),
             Self::Settings => (420, 420),
+            Self::DesktopSettings => (420, 380),
         };
         let settings = crate::widget_config::load_widget_settings(self.executable_name());
         let custom_dimensions = matches!(self, Self::Network);
@@ -83,8 +95,14 @@ pub fn popup_position(
     if widget == StandaloneWidget::Settings {
         return (
             ((output_width - panel_width) / 2).clamp(0, (output_width - panel_width).max(0)),
-            (output_height - panel_height - crate::app::dock_handle::HANDLE_SURFACE_HEIGHT - 8)
+            (output_height - panel_height - crate::app::dock_handle::HANDLE_SURFACE_HEIGHT - 48)
                 .clamp(0, (output_height - panel_height).max(0)),
+        );
+    }
+    if widget == StandaloneWidget::DesktopSettings {
+        return (
+            ((output_width - panel_width) / 2).clamp(0, (output_width - panel_width).max(0)),
+            ((output_height - panel_height) / 2).clamp(0, (output_height - panel_height).max(0)),
         );
     }
     let block_width = config.dashed_block_width as i32;
@@ -208,7 +226,10 @@ impl StandaloneWidgetProcesses {
         } else {
             command.env_remove("DOCK_WIDGET_OUTPUT_NAME");
         }
-        if widget == StandaloneWidget::Settings {
+        if matches!(
+            widget,
+            StandaloneWidget::Settings | StandaloneWidget::DesktopSettings
+        ) {
             if let Some(path) = crate::dock_control::socket_path_for_process(std::process::id()) {
                 command.env("DOCK_CONTROL_SOCKET", path);
             } else {
@@ -322,6 +343,14 @@ mod tests {
         assert_eq!(
             StandaloneWidget::Bluetooth.executable_name(),
             "bluetooth-widget"
+        );
+        assert_eq!(
+            StandaloneWidget::ConnectedDevices.executable_name(),
+            "devices-widget"
+        );
+        assert_eq!(
+            StandaloneWidget::Notifications.executable_name(),
+            "notification-widget"
         );
     }
 
@@ -505,14 +534,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_panel_is_centered_above_the_bottom_handle() {
+    fn settings_panel_is_raised_and_centered_above_the_bottom_handle() {
         let position = popup_position(
             StandaloneWidget::Settings,
             &DockConfig::default(),
             (72, 48),
             (1920, 1080),
         );
-        assert_eq!(position, (750, 632));
+        assert_eq!(position, (750, 592));
     }
 
     #[test]
