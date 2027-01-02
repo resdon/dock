@@ -113,7 +113,7 @@ full checklist and exit criteria are in the architecture roadmap.
 |---|---|
 | `cargo fmt --all -- --check` | Passed. |
 | `cargo fmt --manifest-path wgpu-api/Cargo.toml -- --check` | Passed. |
-| `cargo check --workspace --all-targets --locked` | Passed during review. |
+| `cargo check --workspace --all-targets --all-features --locked` | Passed after the 1.6.5 metadata update. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed. |
 | `cargo clippy -p pipewire-api --all-targets --all-features --locked -- -D warnings` | Passed. |
 | `cargo clippy --manifest-path wgpu-api/Cargo.toml --all-targets --all-features --locked -- -D warnings` | Passed. |
