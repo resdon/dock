@@ -18,17 +18,50 @@ and publishes full-resolution frames while the popup is visible.
 | Component | Responsibility | Owns / does not own |
 |---|---|---|
 | `src/main.rs` | Creates the capture service, connects to the session portal unless capture is disabled, and starts initialization and monitoring tasks. | Holds the application-level service; does not process PipeWire buffers. |
-| `src/services/pipewire_capture.rs` | Portal D-Bus calls, capture sessions, per-node PipeWire workers, format negotiation, frame packing, snapshots, monitoring, and recovery. | Owns worker threads and their PipeWire streams; copies pixels out of borrowed PipeWire buffers. |
+| `src/services/pipewire_capture.rs` | Dock capture orchestration, per-node PipeWire workers, negotiated-format adoption/readiness, stream/window bindings, snapshots, monitoring, and recovery. | Owns worker threads and their PipeWire streams; invokes internal portal and frame-copy helpers. |
+| `pipewire-api/src/lib.rs`, `pipewire-api/src/negotiation.rs`, `pipewire-api/src/stream.rs` | Defines renderer-neutral frame copying, raw-video SPA format-offer serialization/parsing, stream config/state/error contracts, and a nonblocking one-slot latest-frame store. | Copies borrowed mapped bytes into owned data and serializes/parses the offer; it currently owns no PipeWire worker or connection, and the stream contracts are not wired to live capture. |
+| `src/services/capture/frame.rs` | Adapts SPA packed-format/crop metadata to `pipewire-api` and trims uniform black borders to preserve current preview behavior. | Receives borrowed bytes only for the duration of the callback; returns owned frame bytes and dimensions. |
+| `src/services/capture/matching.rs` | Pure title normalization and ordered candidate matching, including portal-hash removal, app-ID filtering, exclusions, and stable-window binding checks. | Receives a read-only candidate snapshot; owns no locks, streams, or PipeWire state. |
+| `src/services/capture/preview_policy.rs` | Pure decisions for selected full-resolution frame processing and inactive snapshot refresh cadence. | Owns no streams or buffers; worker lifecycle and recovery remain in the capture service. |
+| `src/services/capture/portal.rs` | Creates/selects/starts ScreenCast requests, opens the portal PipeWire remote, and validates portal stream dimensions. | Owns portal protocol call details and response decoding; returns owned FDs/plain metadata and does not own capture workers. |
+| `src/services/capture/session.rs` | Restore-token persistence, bounded portal-session close operation, and de-duplication of sessions no longer used by active streams. | Receives owned session paths; it does not create sessions or own capture policy. |
 | `src/app/window_list.rs` | Selects the hovered row, requests frame data, lays out the preview, and invalidates rendering when the selected stream changes. | Consumes copied frame data; does not own portal sessions or PipeWire buffers. |
 | Renderer / window-list draw path | Uploads a CPU-owned frame or snapshot to the application renderer's texture path. | Owns GPU resources; does not own a portal session or borrowed PipeWire buffer. |
-| `wgpu-api/src/video.rs` | Reusable video stream/frame abstractions and texture-facing API. | Does not implement this application's XDG portal session orchestration. |
+| `wgpu-api/src/video.rs` | Reusable video stream/frame abstractions, normalized frame validation, and importer interface scaffolding. | Does not implement this application's XDG portal session orchestration or a live PipeWire DMA-BUF importer. |
 | `src/render/dmabuf_export.rs` | Exports Dock-rendered buffers for Wayland presentation. | This is wgpu-to-Wayland export, not PipeWire-to-wgpu capture import. |
 
-The root application uses the `pipewire` crate directly. `pipewire-sys` and
+The six `src/services/capture/` modules are Dock-internal policy and portal
+helpers. `pipewire-api/` is now a root-workspace crate containing a
+renderer-neutral owned-frame contract, validated mapped-buffer copy, raw-video
+SPA format-offer serialization/parsing, typed stream configuration and
+state/error vocabulary, and a nonblocking bounded latest-frame slot. The stream contracts
+are not wired to the active workers; the crate does not yet own PipeWire
+initialization, streams, or worker threads. The root application still uses
+the `pipewire` crate directly for worker operations. `pipewire-sys` and
 `libspa-sys` are lower-level transitive bindings, not direct dependencies of
 Dock source; the capture service uses the safe `pipewire`/SPA Rust APIs.
 `wgpu-api` is a separate Cargo graph and does not own the application's portal
 session lifecycle.
+
+### Staged crate boundary (partially implemented)
+
+`pipewire-api/` is a root-workspace member, and its owned-frame copy and
+raw-video format offer and parser are used by Dock's worker code. The larger
+transport extraction is not complete: Dock still owns PipeWire runtime
+initialization, remote connections, stream workers, negotiation callbacks,
+and low-level stream-state handling. The next migration work must move those
+responsibilities while keeping XDG Desktop Portal integration and Dock-specific capture policy in
+`src/services/capture/`. The crate must not depend on `zbus`, Wayland, Dock
+window/application types, or `wgpu-api`. Portal sessions and permissions remain
+Dock-owned; the coordinator will transfer an owned remote-FD handle and node ID
+to the transport and coordinate session closure after streams stop.
+
+The boundary remains CPU-copy and returns owned, renderer-neutral frame data.
+Dock adapts that frame to its preview state and renderer-facing types, so the
+crate does not acquire a renderer dependency. Preserve the current service
+façade and preview behavior during staged delegation. See the
+[migration milestones](pipewire-vulkan-wgpu-milestones.md) for shutdown,
+backpressure, validation, and performance gates.
 
 The repository-root `pipewire-shared-frame.patch` is a tracked historical patch
 for changing frame payloads from `Vec<u8>` to `Arc<[u8]>`. The current service
@@ -186,10 +219,16 @@ popup path uses a short polling timeout instead. Contended locks may cause an
 individual frame to be skipped; they must not block drawing indefinitely.
 
 The renderer receives CPU-owned pixels and owns any uploaded wgpu textures. The
-current application capture path is CPU-copy plus GPU upload. `wgpu-api`'s
-`FrameBufferSource::DmaBuf`/`FrameBuffer::dma_buf` API is a stub for future
-PipeWire-to-GPU import; it is not evidence that this path currently imports
-DMA-BUF frames.
+current application capture path is CPU-copy plus GPU upload. `wgpu-api` has
+legacy `FrameBufferSource::DmaBuf`/`FrameBuffer::dma_buf` placeholders and
+additive normalized descriptor/lease/importer scaffolding; none is connected to
+the capture service or imports PipeWire DMA-BUF frames.
+
+The normalized descriptor, plane-layout, ownership, and future lease rules are
+specified in the [video frame contract](../contracts/video-frame.md), with the
+import/fallback boundary recorded in [ADR-010](../decisions/010-video-frame-import-boundary.md).
+These are migration requirements, not runtime behavior: the current callback
+continues to copy packed RGB rows and return the borrowed PipeWire buffer.
 
 ## Key Design Decisions
 
@@ -267,7 +306,9 @@ The separate `wgpu-api/src/video.rs` API describes two possible paths:
 
 The generic `FrameBufferSource::DmaBuf` variant and `FrameBuffer::dma_buf`
 constructor describe a possible source and its metadata only; constructing the
-value does not import a DMA-BUF. The root capture service does not use it.
+value does not import a DMA-BUF. The normalized `UnifiedVideoFrame` path validates
+metadata and owned memory but has no capture adapter or concrete lease broker.
+The root capture service does not use either scaffold.
 
 ### 7. DMA-BUF import notes for future work
 
@@ -328,12 +369,16 @@ For camera feeds from v4l2 exported as DMA-BUFs:
 
 #### 7.6. Current implementation status
 
-The Dock currently uses **Path B (CPU upload)** for window previews. The generic
-DMA-BUF data model consists of:
+The Dock currently uses **Path B (CPU upload)** for window previews. Existing
+scaffolding consists of:
 
 - `FrameBufferSource::DmaBuf` enum variant
 - `FrameBuffer::dma_buf()` descriptor constructor (no GPU import is performed)
 - `FrameBuffer.dma_buf_fd` and `dma_buf_modifier` fields
+- `UnifiedFrameDescriptor`, `UnifiedFrameMemory`, and `DmaBufFdHandle` with
+  metadata/bounds validation
+- `FrameLease` and `ExternalFrameImporter` interfaces, without concrete runtime
+  implementations
 
 The `src/render/dmabuf_export.rs` module implements DMA-BUF **export** for wgpu → Wayland surfaces (dock rendering), which is a different direction than the DMA-BUF **import** needed for PipeWire → wgpu (video capture).
 
@@ -373,6 +418,7 @@ failure-isolation checklist.
 | `StreamFrameData` | `src/services/pipewire_capture.rs` | Per-node CPU frame/snapshot, generation, format, and worker lifecycle data. |
 | `CaptureState` | `src/services/pipewire_capture.rs` | Current node IDs, portal titles, and stream count for monitoring. |
 | `VideoManager`, `VideoStream`, `FrameBuffer`, `FrameBufferSource` | `wgpu-api/src/video.rs` | Reusable video API types; not the portal/session owner for the application window list. |
+| `UnifiedVideoFrame`, `UnifiedFrameDescriptor`, `PlaneLayout` | `wgpu-api/src/video.rs` | M1 metadata and structural-validation scaffolding; not yet constructed by the live capture path. |
 
 ## Video Formats
 

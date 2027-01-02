@@ -28,7 +28,7 @@ dock/
 │   │   ├── lib.rs            ← Crate root; all public re-exports
 │   │   ├── renderer/         ← GPU renderer entry point
 │   │   ├── physics/          ← Physics engine (springs, rigid bodies, fields)
-│   │   ├── video/            ← PipeWire video integration
+│   │   ├── video.rs          ← Generic frame/stream state and import scaffolding (no PipeWire transport)
 │   │   ├── wayland/          ← Wayland client abstraction
 │   │   ├── scene/            ← Scene graph
 │   │   ├── interaction/      ← Input event processing
@@ -36,6 +36,7 @@ dock/
 │   │   ├── layout/           ← Layout and arrangement
 │   │   └── ...               ← Geometry, color, text, animation, etc.
 │   └── AGENTS.md             ← wgpu-api-specific rules
+├── pipewire-api/             ← Renderer-neutral capture-frame boundary (transport extraction in progress)
 ├── src/                      ← Application layer
 │   ├── app/                  ← Dock widgets, system bar, popups
 │   ├── render/               ← Application-level rendering
@@ -43,7 +44,7 @@ dock/
 │   ├── events/               ← Event handling
 │   ├── listeners/            ← Wayland/DBus listeners
 │   ├── interaction/          ← High-level interaction logic
-│   ├── services/             ← Background services (PipeWire, monitoring)
+│   ├── services/             ← Background services (portal/PipeWire capture, monitoring)
 │   ├── resolvers/            ← Icon, application, process resolution
 │   └── ...
 ```
@@ -54,7 +55,8 @@ dock/
 |-----------|----------|----------------|
 | **Renderer** | `wgpu-api/src/renderer/` | GPU device, surfaces, textures, frame rendering |
 | **Physics** | `wgpu-api/src/physics/` | Spring/field/rigid-body simulation for UI animation |
-| **Video** | `wgpu-api/src/video/` | PipeWire stream management, frame acquisition, GPU upload |
+| **Video capture** | `src/services/pipewire_capture.rs`, `src/services/capture/`, `pipewire-api/` | Portal/PipeWire stream ownership, checked owned-frame copy contract, window binding, and preview policy; transport workers remain in Dock |
+| **Video API** | `wgpu-api/src/video.rs` | Caller-fed frame/stream bookkeeping and normalized import scaffolding; no PipeWire transport or GPU allocation |
 | **Wayland** | `wgpu-api/src/wayland/` | Window creation, popups, input event abstraction |
 | **Scene Graph** | `wgpu-api/src/scene/` | Hierarchical node tree for rendering |
 | **Interaction** | `wgpu-api/src/interaction/` | Input normalization and event routing |
@@ -91,7 +93,7 @@ These rules **must not be violated** under any circumstances:
 ### 4. Video Buffer Lifetime
 - PipeWire buffers must be returned/released promptly.
 - Never retain a borrowed buffer beyond its valid lifetime.
-- Only the active stream's frames are uploaded to GPU each frame.
+- Only the selected preview receives full-resolution frame processing; inactive windows use bounded snapshots.
 - Stream lifetime ≠ frame lifetime.
 
 ### 5. Wayland Compositor Boundary

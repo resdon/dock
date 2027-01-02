@@ -1,6 +1,6 @@
 # System Map
 
-**Central index of every subsystem in `wgpu-api`.**
+**Central index of the Dock application and `wgpu-api` subsystems.**
 
 This file tells an AI agent where to look before it starts changing anything. Every subsystem lists its responsibilities, public interfaces, owned resources, dependencies, invariants, implementation files, and tests.
 
@@ -281,46 +281,48 @@ tracking, see [Application Launch Manager](launch-manager.md).
 
 ## 7. Video / PipeWire
 
-**Responsibilities:** Manages PipeWire streams for screen/window capture; acquires frames, converts formats, uploads to GPU textures; only active stream's latest frame is rendered.
+**Responsibilities:** Dock's capture service obtains screen/window streams through the XDG Desktop Portal, owns PipeWire workers, validates/copies mapped frames into CPU-owned storage, and applies window binding/preview policy. `wgpu-api` also exposes generic video stream/frame types and normalized import scaffolding, but this application capture service does not currently feed frames through a live `wgpu-api` PipeWire adapter.
 
 **Public Interface:**
-- `VideoManager`, `VideoStream`, `StreamId`, `StreamState`
-- `VideoFrame`, `FrameHandle`, `VideoFormat`
-- `VideoTexture`, `VideoNode`, `VideoFitMode`
-- `FrameBuffer`, `FrameBufferSource` (`DmaBuf` | `CpuUpload`)
+- Dock capture service: `PipewireCaptureService` and its application-facing frame/stream queries.
+- `pipewire-api`: renderer-neutral frame copy, raw-video offer/parser (`NegotiatedRawVideoFormat`), and `StreamConfig`, `StreamState`, `StreamError`, and `LatestFrameStore` contracts; lifecycle/store contracts are not wired to live workers yet.
+- `wgpu-api`: `VideoManager`, `VideoStream`, `StreamId`, `StreamState`, `VideoFrame`, `FrameHandle`, and `VideoFormat`.
+- `wgpu-api`: `VideoTexture`, `VideoNode`, `VideoFitMode`, `FrameBuffer`, and `FrameBufferSource` (`DmaBuf` | `CpuUpload`).
+- `wgpu-api`: `UnifiedVideoFrame`, `UnifiedFrameDescriptor`, `UnifiedFrameMemory`, `PlaneLayout`, `FrameLease`, and `ExternalFrameImporter` (scaffolding only; no live capture adapter).
 - Format conversion: `convert_bgfx_to_rgba`, `convert_bgra_to_rgba`, `convert_rgb_to_rgba`
 - Memory estimation: `estimate_video_vram`, `estimate_video_memory`
 - DMA-BUF: `FrameBuffer::dma_buf()` (stub), `dma_buf_fd`, `dma_buf_modifier`
 
 **Owned Resources:**
-- PipeWire stream connections
-- Video texture cache (GPU textures per active stream)
-- Frame buffers (copied pixel data for CPU path; fd references for DMA-BUF path)
+- Dock capture service: portal sessions, PipeWire worker streams, and copied CPU frame/snapshot storage.
+- `pipewire-api`: copied `Arc<[u8]>` frame payloads and one latest snapshot per store; consumers may retain old `Arc` snapshots, and no PipeWire streams or worker threads are owned yet.
+- `wgpu-api::VideoManager`: generic stream state, latest-frame metadata/data, and logical texture-cache entries; not the active Dock PipeWire transport.
+- Normalized frame scaffolding: owned DMA-BUF FD handles where a caller constructs them; no active PipeWire importer.
 
 **Dependencies:**
-- `renderer/` (texture upload via renderer API)
-- `scene/` (video nodes in scene graph)
-- External: `pipewire`, `pipewire-sys`, `libspa-sys`
+- Dock capture: `pipewire` and `zbus` (direct), with `pipewire-sys`/`libspa-sys` transitive.
+- `pipewire-api`: workspace crate depending only on the PipeWire Rust API; owns neutral frame metadata, checked copy logic, SPA format-offer serialization/parsing, and transport lifecycle/frame-store contracts, but no live transport.
+- `wgpu-api`: `renderer/` for renderer-owned uploads and `scene/` for video nodes; it does not depend on PipeWire transport.
 
 **Invariants:**
 - PipeWire buffers must be released promptly; never retain beyond valid lifetime.
-- Only the active stream's frames are uploaded to GPU each frame.
+- Only the selected preview's full-resolution frames are retained/published; inactive streams use bounded snapshots.
 - Stream lifetime ≠ frame lifetime.
 - PipeWire must not own renderer resources.
-- Latest-frame policy: only the most recent frame is processed.
-- DMA-BUF capability must be negotiated before frames flow (Path A).
-- DMA-BUF fallback to CPU upload (Path B) if negotiation fails.
+- The active application path copies mapped CPU bytes and uploads them through the renderer; no PipeWire DMA-BUF import is active.
+- DMA-BUF negotiation, import, and completion-aware release are future requirements, not current runtime guarantees.
 
 **DMA-BUF Status:**
 - Current: Path B (CPU upload) for all frames.
-- Path A (DMA-BUF zero-copy) is stubbed via `FrameBufferSource::DmaBuf`.
+- Path A (DMA-BUF zero-copy) is not implemented. Legacy `FrameBufferSource::DmaBuf` and normalized importer/lease types are scaffolding only.
 - `src/render/dmabuf_export.rs` implements DMA-BUF **export** (wgpu → Wayland), not **import** (PipeWire → wgpu).
 - Reference: [PipeWire DMA-BUF Sharing](https://docs.pipewire.org/devel/page_dma_buf.html)
 
-**Implementation:** `wgpu-api/src/video.rs`, `wgpu-api/src/video/AGENTS.md`, `src/render/dmabuf_export.rs`
-**Tests:** Run with PipeWire stream active
+**Implementation:** `src/services/pipewire_capture.rs`, `src/services/capture/frame.rs`, `src/services/capture/preview_policy.rs`, `pipewire-api/src/lib.rs`, `pipewire-api/src/negotiation.rs`, `pipewire-api/src/stream.rs`, `wgpu-api/src/video.rs`, `wgpu-api/src/video/AGENTS.md`, `src/render/dmabuf_export.rs`
+**Tests:** Capture policy/frame unit tests and `pipewire-api` mapped-copy, format-offer/parser, stream-state, and latest-frame-store tests; live source validation requires a portal and PipeWire session.
 **Architecture doc:** `docs/architecture/pipewire.md`
-**ADR:** `docs/decisions/004-video-buffer-lifetime.md`
+**Contract:** `docs/contracts/video-frame.md`
+**ADRs:** `docs/decisions/004-video-buffer-lifetime.md`, `docs/decisions/010-video-frame-import-boundary.md`
 **Reference:** `docs/reference/pipewire.md` (pipewire, pipewire-sys, libspa-sys)
 
 ---
@@ -1052,7 +1054,7 @@ graph LR
 
 ## Testing and Quality Control
 
-**Mandatory Protocol:** [TESTING_PROTOCOL.md](docs/testing/TESTING_PROTOCOL.md) — 22-phase AI agent testing & verification protocol (read before any code changes).
+**Mandatory Protocol:** [TESTING_PROTOCOL.md](../testing/TESTING_PROTOCOL.md) — 22-phase AI agent testing & verification protocol (read before any code changes).
 
 **8-Layer Pipeline:** `docs/testing/` directory contains the complete quality control infrastructure.
 

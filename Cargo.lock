@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "1.6.4"
+version = "1.6.5"
 dependencies = [
  "anyhow",
  "base64",
@@ -635,6 +635,7 @@ dependencies = [
  "os_pipe",
  "parking_lot",
  "pipewire",
+ "pipewire-api",
  "resvg",
  "serde",
  "serde_json",
@@ -2176,6 +2177,13 @@ dependencies = [
  "libspa-sys",
  "pipewire-sys",
  "rustix",
+]
+
+[[package]]
+name = "pipewire-api"
+version = "0.1.0"
+dependencies = [
+ "pipewire",
 ]
 
 [[package]]

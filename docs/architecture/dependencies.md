@@ -31,7 +31,8 @@ than duplicating every manifest entry.
 
 | Library | Version | Ownership | Purpose |
 |---------|---------|-----------|---------|
-| **pipewire** | `0.10.1` | Direct: root `dock` | Safe Rust API for the capture workers' loops, streams, format negotiation, and mapped buffers |
+| **pipewire-api** | `0.1.0` | Direct path dependency: root `dock`; workspace member | Renderer-neutral frame copy, raw-video SPA offer/parser, stream config/state/error contracts, and nonblocking bounded latest-frame slot; no runtime PipeWire worker yet |
+| **pipewire** | `0.10.1` | Direct: root `dock` and `pipewire-api` | Safe Rust API for Dock's capture workers and the API crate's raw-video format-offer serialization |
 | **pipewire-sys** | `0.10.1` | Transitive via `pipewire` | Low-level PipeWire FFI; not directly used by Dock source |
 | **libspa-sys** | `0.10.1` | Transitive via `pipewire` | Low-level SPA FFI behind the high-level PipeWire API |
 
@@ -42,6 +43,18 @@ copy validated SPA pixels to CPU-owned frames; the current preview path does
 not import PipeWire DMA-BUFs into wgpu. See
 [`docs/architecture/pipewire.md`](pipewire.md) for session, thread, frame, and
 recovery details.
+
+The capture refactor is staged. `pipewire-api` is a root-workspace member with
+an owned frame contract, validated mapped-buffer copy, raw-video SPA format
+offer/parser, typed stream config/state/error vocabulary, and a one-slot
+latest-frame store. These contracts are not connected to the live workers yet; the direct
+`pipewire` dependency remains in root `dock` as well as being used by
+`pipewire-api`, while all worker ownership remains in Dock until stream
+ownership and shutdown are migrated.
+The crate must remain free of portal D-Bus, Wayland, Dock window types, and
+`wgpu-api`. `wgpu-api` remains excluded from the root workspace with its
+independent lockfile; the root `Cargo.lock` covers `pipewire-api` and the
+separate `wgpu-api` lockfile remains independent.
 
 ### Physics Engine
 

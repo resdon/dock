@@ -66,7 +66,7 @@ Preserve existing subsystem boundaries. The project has strict separation betwee
 
 1. **Renderer** — GPU device, surfaces, textures, frame rendering
 2. **Physics** — Pure Rust simulation (no wgpu/Wayland/PipeWire deps)
-3. **Video** — PipeWire stream management, frame acquisition
+3. **Video capture** — Dock portal/PipeWire service owns streams and copies mapped frames; `wgpu-api` video types are generic caller-fed bookkeeping/import scaffolding
 4. **Wayland** — Window creation, popups, input abstraction
 5. **Scene Graph** — Hierarchical node tree for rendering
 6. **Interaction** — Input normalization and event routing

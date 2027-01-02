@@ -25,7 +25,7 @@ Manages the wgpu device, queue, pipelines, and caches. It is the **single entry 
 4. **Consume interpolated transforms.** Do not run physics simulation.
 5. **Texture uploads must not happen unnecessarily.** Reuse existing textures when possible.
 6. **Support multiple render targets.** Multiple surfaces can be rendered independently.
-7. **Do not own PipeWire stream lifetimes.** VideoManager owns streams; renderer only consumes textures.
+7. **Do not own capture transport lifetimes.** Dock's capture service owns PipeWire streams; `wgpu-api::VideoManager` tracks caller-fed stream state, and the renderer/backend owns actual GPU textures.
 
 ## Coordinate Spaces
 

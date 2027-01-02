@@ -162,12 +162,17 @@ pub use shaping::{
 // Font database types
 pub use fontdb::{FontDatabase, FontEntry, FontProperties, FontResolver, FontStretch};
 
-// Video and PipeWire integration types
+// Generic video/frame management and normalized import types
 pub use video::{
     convert_bgfx_to_rgba, convert_bgra_to_rgba, convert_rgb_to_rgba, estimate_video_memory,
-    estimate_video_vram, FrameBuffer, FrameBufferSource, FrameHandle, StreamId, StreamState,
-    StreamStats, VideoFitMode, VideoFormat, VideoFrame, VideoManager, VideoManagerStats, VideoNode,
-    VideoStream, VideoTexture,
+    estimate_video_vram, BufferToken, CaptureSourceId, CaptureSourceKind, ColorMatrix,
+    ColorPrimaries, ColorRange, DmaBufFdHandle, ExternalFrameImporter, FrameBuffer,
+    FrameBufferSource, FrameClockDomain, FrameHandle, FrameLease, FrameTimestamp,
+    FrameValidationError, GpuCompletion, ImportError, ImportPath, ImportSupport, ImportedFrame,
+    ImportedTextureHandle, LeaseError, PlaneLayout, PlaneLayoutError, StreamId, StreamState,
+    StreamStats, TransferFunction, UnifiedFrameDescriptor, UnifiedFrameMemory, UnifiedPixelFormat,
+    UnifiedVideoFrame, VideoFitMode, VideoFormat, VideoFrame, VideoManager, VideoManagerStats,
+    VideoNode, VideoOrientation, VideoRect, VideoSize, VideoStream, VideoTexture,
 };
 
 // Viewport and coordinate system types

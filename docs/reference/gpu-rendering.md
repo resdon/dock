@@ -68,7 +68,9 @@ wgpu directly.
 - **wgpu-dmabuf**: Exports wgpu textures as DMA-BUFs for Wayland surface presentation. Depends on wgpu `30.0.1`.
 - **PipeWire**: Window-preview buffers are copied to CPU-owned pixels and then
   uploaded through the renderer. PipeWire-to-wgpu DMA-BUF import is not
-  implemented.
+  implemented. Any future import path must remain renderer-owned and follow the
+  [video frame contract](../contracts/video-frame.md) and
+  [ADR-010](../decisions/010-video-frame-import-boundary.md).
 - **Scene Graph**: Scene nodes reference wgpu textures by handle, not by wgpu type.
 
 ---

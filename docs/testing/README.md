@@ -16,7 +16,7 @@ This directory contains Dock testing procedures, tooling, and validation status.
 | Rendered screen positions | OCR measurement of actual on-screen text bounds and corner gaps | `screen-layout-diagnostic.md` |
 | Fuzzing | Optional fuzz targets and stress procedures | `fuzzing.md` |
 | Independent audit | Human/agent review checklist | `AI_AUDIT.md` |
-| CI pipeline | Automated checks on pushes/PRs to `1.6.4` | `../../.github/workflows/ci.yml` |
+| CI pipeline | Automated checks on pushes/PRs to `1.6.5` | `../../.github/workflows/ci.yml` |
 
 ## Testing Protocol
 
@@ -108,7 +108,7 @@ See [AI_AUDIT.md](AI_AUDIT.md) for the independent code audit template covering:
 ## CI Pipeline
 
 The single GitHub Actions workflow (`../../.github/workflows/ci.yml`) runs on pushes
-and pull requests to `1.6.4`, and contains these independent jobs:
+and pull requests to `1.6.5`, and contains these independent jobs:
 
 1. **Rust Static Analysis** — root formatting, check, strict Clippy, workspace
    tests, browser extension tests, dependency baseline, and release binaries.

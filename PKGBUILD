@@ -1,6 +1,6 @@
 # Maintainer: resdon
 pkgname=dock
-pkgver=1.6.4
+pkgver=1.6.5
 pkgrel=1
 pkgdesc="A hardware-accelerated Wayland dock application"
 arch=('x86_64')

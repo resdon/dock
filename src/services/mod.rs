@@ -12,6 +12,7 @@
 //! - [`system_monitor`] — off-thread process and host resource snapshots for the standalone monitor.
 
 pub mod browser_tabs;
+pub(crate) mod capture;
 pub mod connected_devices;
 pub mod cpu_profiler;
 pub mod lifecycle;

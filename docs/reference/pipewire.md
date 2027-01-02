@@ -26,10 +26,20 @@ pulled in by that crate. Exact resolved versions are recorded in the root
 
 `src/services/pipewire_capture.rs` is the live application capture service. It
 uses the `pipewire` crate for PipeWire main loops, contexts, streams, SPA format
-parsing, mapped buffer access, and stream callbacks. It uses `zbus` for portal
-requests. The stream callback copies validated pixels to CPU-owned storage;
-application renderer code later uploads a selected frame or preview snapshot.
-It does not pass a borrowed `pw_buffer` to wgpu.
+parsing, mapped buffer access, and stream callbacks; it uses `zbus` for portal
+requests. `pipewire-api/` is a root-workspace member and currently supplies
+renderer-neutral owned-frame types and checked mapped-buffer copying; it does
+not own runtime PipeWire connections or workers yet. The callback adapter in
+`src/services/capture/frame.rs` maps negotiated SPA metadata to that API,
+applies the existing black-border trim, and publishes CPU-owned storage. Pure
+selected-stream and snapshot-refresh decisions live in
+`src/services/capture/preview_policy.rs`; silent-stream timing policy lives in
+`src/services/capture/stream_health.rs`. Application renderer code later
+uploads a selected frame or preview snapshot; no borrowed `pw_buffer` reaches
+wgpu.
+The [video frame contract](../contracts/video-frame.md) defines the normalized
+metadata and ownership rules for future import paths; [ADR-010](../decisions/010-video-frame-import-boundary.md)
+keeps DMA-BUF optional and requires the CPU/SHM fallback.
 
 One worker thread owns each captured PipeWire stream and its PipeWire loop.
 Portal requests and the monitor are asynchronous Tokio work; the Wayland and
@@ -72,22 +82,26 @@ the SPA range permits up to 7680×4320. The requested framerate has a 75 fps
 upper bound. Negotiated `VideoInfoRaw`, not the preference, is authoritative for
 frame dimensions and pixel format.
 
-The callback must validate each SPA chunk's offset, size, stride, and the
-optional `SPA_META_VideoCrop` rectangle before copying rows. Invalid chunk
-geometry is dropped; invalid crop metadata is ignored. Packed rows are copied
-to CPU-owned bytes, after which the PipeWire buffer is released as the callback
-returns. This behavior applies even if the buffer's storage is shared memory;
+The callback adapts each SPA chunk's offset, size, stride, and optional
+`SPA_META_VideoCrop` rectangle through `src/services/capture/frame.rs` into
+`pipewire-api::copy_mapped_frame`. Invalid chunk geometry is dropped; invalid
+crop metadata is ignored. The API returns packed CPU-owned bytes, after which
+the PipeWire buffer is released as the callback returns. This behavior applies
+even if the buffer's storage is shared memory;
 the current Dock application path does not import PipeWire DMA-BUFs directly
 into a GPU texture.
+See the [frame contract](../contracts/video-frame.md) for the future
+capability-driven fallback and completion-aware lease rules.
 
 ### Current DMA-BUF status
 
 PipeWire's DMA-BUF flow requires both parties to negotiate data type, DRM
 format/modifier compatibility, and safe synchronization/lifetime. Most
 DMA-BUFs must not be assumed CPU-mappable. The PipeWire-to-wgpu capture import
-path is not implemented: `wgpu-api/src/video.rs` contains placeholder
-`FrameBufferSource::DmaBuf` and `FrameBuffer::dma_buf` API, while the application
-uses CPU copies and renderer uploads. Conversely, `src/render/dmabuf_export.rs`
+path is not implemented: `wgpu-api/src/video.rs` contains legacy DMA-BUF
+placeholders plus normalized frame/lease/importer scaffolding, while the
+application uses CPU copies and renderer uploads. No live capture adapter or
+PipeWire DMA-BUF import is present. Conversely, `src/render/dmabuf_export.rs`
 is for wgpu-to-Wayland presentation; it is not capture import. Before changing
 either path, follow [PipeWire's DMA-BUF documentation](https://docs.pipewire.org/devel/page_dma_buf.html)
 and the GPU backend's ownership/synchronization rules.

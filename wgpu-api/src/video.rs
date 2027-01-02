@@ -1,49 +1,46 @@
-//! PipeWire video integration subsystem.
+//! Generic video frame and stream-state APIs for renderer-facing integrations.
 //!
-//! This module provides a `VideoManager` that abstracts PipeWire stream
-//! management, frame acquisition, and GPU texture uploads. It is designed
-//! for the dock's use case: ~20 independent video streams where only one
-//! is rendered at a time.
+//! This module does not connect to PipeWire, acquire transport buffers, or
+//! allocate/upload wgpu resources. Callers provide owned [`VideoFrame`] values;
+//! [`VideoManager`] keeps generic stream state and logical texture IDs for a
+//! renderer integration. The renderer/backend remains the owner of actual GPU
+//! textures. Dock's current PipeWire capture path is implemented separately in
+//! the application crate and does not use this manager as its transport.
 //!
-//! ## Architecture
+//! ## Conceptual boundary
 //!
 //! ```text
-//!  PipeWire
-//!  20 independent streams
+//!  Caller / capture adapter
+//!  owned VideoFrame values
 //!
-//!  VideoManager
-//!  ┌──────────┐ ┌──────────┐ ┌──────────┐
-//!  │ Stream 01│ │ Stream 02│ │ Stream 03│ ...
-//!  └────┬─────┘ └────┬─────┘ └────┬─────┘
-//!       │             │            │
-//!       ▼             ▼            ▼
-//!  Video texture cache (GPU textures, latest frame only)
+//!       ▼
+//!  VideoManager (stream/frame state and logical TextureId bookkeeping)
 //!       │
 //!       ▼
-//!  wgpu renderer (renders selected video texture)
+//!  Renderer/backend (actual GPU resource creation and upload)
 //! ```
 //!
 //! ## Key Design Decisions
 //!
-//! 1. **Stream lifetime ≠ Frame lifetime**: A stream can exist for hours
-//!    without being rendered. Only the active stream's frames are uploaded
-//!    to GPU each frame.
+//! 1. **Stream lifetime ≠ Frame lifetime**: A stream-state entry can outlive
+//!    any individual caller-fed frame. The manager retains only the latest
+//!    frame per stream; the caller decides when to upload it.
 //!
 //! 2. **Latest-frame policy**: When frames arrive faster than they are
 //!    rendered, only the newest frame is kept. Obsolete frames are
 //!    immediately discarded to avoid latency buildup.
 //!
-//! 3. **Texture reuse**: When a stream's dimensions and format haven't
-//!    changed, the existing GPU texture is reused — no destroy/recreate
-//!    cycle on stream switch.
+//! 3. **Texture-ID reuse**: When a stream's dimensions and format haven't
+//!    changed, the same logical texture ID is returned. The renderer/backend
+//!    owns and manages the corresponding GPU resource.
 //!
-//! 4. **Path B first (CPU upload)**: The active application path uses CPU
-//!    buffer → wgpu texture upload. DMA-BUF transport types are scaffolding;
-//!    they own duplicated file descriptors but do not import PipeWire buffers.
+//! 4. **Explicit frame ownership**: DMA-BUF types are scaffolding: the legacy
+//!    constructor duplicates an FD, while normalized handles own supplied FDs;
+//!    neither imports PipeWire buffers or submits them to a GPU.
 //!
-//! 5. **Buffer ownership**: PipeWire buffers are returned/released
-//!    correctly. Never retain a borrowed buffer beyond its valid lifetime
-//!    unless explicitly acquired or copied safely.
+//! 5. **No borrowed transport buffers**: Frames accepted by this API own their
+//!    CPU data or file descriptors; transport-specific borrowed buffers must
+//!    be copied or safely leased by the caller before crossing this boundary.
 
 use std::collections::HashMap;
 use std::io;
@@ -104,10 +101,11 @@ impl FrameHandle {
 // Video format
 // ---------------------------------------------------------------------------
 
-/// Video pixel format from PipeWire streams.
+/// Packed or planar video pixel format, including PipeWire-compatible values.
 ///
-/// Maps to `pw::spa::param::video::VideoFormat`. The renderer converts
-/// these to GPU-compatible formats during upload.
+/// This enum does not depend on PipeWire types. The renderer integration may
+/// convert supported packed formats to GPU-compatible data during upload;
+/// planar formats require explicit layout and conversion handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoFormat {
     /// BGRx (24-bit BGR + 1 padding), common PipeWire format.
@@ -160,14 +158,19 @@ impl VideoFormat {
     }
 
     /// Estimate the buffer size for a frame of the given dimensions.
+    ///
+    /// Returns `usize::MAX` if the byte count cannot be represented.
     pub fn estimate_buffer_size(&self, width: u32, height: u32) -> usize {
-        let base = width as usize * height as usize;
-        match self {
-            Self::BGRx | Self::Bgra | Self::Rgba | Self::Nv16 | Self::Yuy2 => base * 4,
-            Self::Rgb => base * 3,
-            Self::Nv12 | Self::I420 => base * 3 / 2, // 1.5 bytes per pixel
-            Self::Unknown(_) => base * 4,
-        }
+        let Some(pixels) = (width as usize).checked_mul(height as usize) else {
+            return usize::MAX;
+        };
+        let size = match self {
+            Self::BGRx | Self::Bgra | Self::Rgba | Self::Nv16 | Self::Yuy2 => pixels.checked_mul(4),
+            Self::Rgb => pixels.checked_mul(3),
+            Self::Nv12 | Self::I420 => pixels.checked_add(pixels / 2),
+            Self::Unknown(_) => pixels.checked_mul(4),
+        };
+        size.unwrap_or(usize::MAX)
     }
 
     /// Convert to the recommended GPU texture format for upload.
@@ -241,9 +244,9 @@ impl StreamState {
 
 /// A single video frame from a PipeWire stream.
 ///
-/// This is the raw frame data before GPU upload. The frame buffer is owned
-/// by this struct — when it is dropped, the underlying buffer is released
-/// back to PipeWire (or freed if it was a copy).
+/// This is CPU-owned pixel data before GPU upload. Dropping the frame frees
+/// its copied allocation; the PipeWire buffer must already have been returned
+/// by the capture callback after the copy.
 #[derive(Clone)]
 pub struct VideoFrame {
     /// Raw pixel data.
@@ -292,6 +295,9 @@ impl VideoFrame {
 
     /// Check if the frame data matches the expected size for the format.
     pub fn is_valid(&self) -> bool {
+        if self.width == 0 || self.height == 0 {
+            return false;
+        }
         let expected = self.format.estimate_buffer_size(self.width, self.height);
         self.data.len() >= expected
     }
@@ -299,10 +305,15 @@ impl VideoFrame {
     /// Convert the frame data to RGBA bytes.
     ///
     /// This performs the necessary byte reordering and format conversion
-    /// for GPU upload. For RGBA-compatible formats, this may return a
-    /// reference to the original data without copying.
+    /// for GPU upload and returns owned RGBA bytes. Formats without a supported
+    /// CPU conversion, invalid dimensions, and unrepresentable output sizes
+    /// return `None`.
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
-        let rgba_size = (self.width * self.height * 4) as usize;
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let pixel_count = (self.width as usize).checked_mul(self.height as usize)?;
+        let rgba_size = pixel_count.checked_mul(4)?;
 
         match self.format {
             VideoFormat::Rgba => {
@@ -341,7 +352,7 @@ impl VideoFrame {
                 Some(out)
             }
             VideoFormat::Rgb => {
-                let rgb_size = (self.width * self.height * 3) as usize;
+                let rgb_size = pixel_count.checked_mul(3)?;
                 if self.data.len() < rgb_size {
                     return None;
                 }
@@ -470,11 +481,12 @@ impl FrameBuffer {
 // Video stream
 // ---------------------------------------------------------------------------
 
-/// A video stream from PipeWire.
+/// Generic caller-fed video stream state.
 ///
-/// Represents one captured window's video feed. A stream can exist for hours
-/// without being rendered — only the active stream's frames are uploaded to
-/// the GPU each frame.
+/// This type does not open or own a PipeWire connection. A stream entry can
+/// represent a captured-window feed supplied by an integration and can outlive
+/// any individual frame; the caller decides when to upload the active frame
+/// through its renderer.
 pub struct VideoStream {
     /// Unique stream identifier.
     pub id: StreamId,
@@ -536,7 +548,7 @@ impl VideoStream {
         self
     }
 
-    /// Update the stream's format and size from PipeWire negotiation.
+    /// Update the stream's format and size from its source's negotiated format.
     pub fn set_format(&mut self, width: u32, height: u32, format: VideoFormat) {
         self.size = Size::new(width as f32, height as f32);
         self.format = format;
@@ -648,14 +660,13 @@ pub struct StreamStats {
 // Video texture
 // ---------------------------------------------------------------------------
 
-/// A GPU texture containing a video frame.
+/// Renderer-facing metadata for a video texture.
 ///
-/// This is the renderer-facing interface for video. The renderer uploads
-/// the latest frame to a GPU texture and returns this handle, which can
-/// then be used for rendering.
+/// The texture ID is logical; a renderer integration creates and owns the
+/// actual GPU resource.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoTexture {
-    /// The GPU texture ID.
+    /// The logical renderer texture ID.
     pub texture: TextureId,
     /// Frame dimensions.
     pub size: Size,
@@ -695,12 +706,12 @@ impl VideoTexture {
 // Video texture cache entry
 // ---------------------------------------------------------------------------
 
-/// A cached GPU texture for a video stream.
+/// A renderer texture identifier cached for a video stream.
 ///
-/// The cache reuses textures when dimensions and format haven't changed,
-/// avoiding the expensive destroy/recreate cycle on stream switch.
+/// This API caches the logical `TextureId`; actual GPU texture ownership and
+/// reuse remain the renderer/backend's responsibility.
 struct VideoTextureCacheEntry {
-    /// The GPU texture ID.
+    /// The logical renderer texture ID.
     texture: TextureId,
     /// Width in pixels.
     width: u32,
@@ -723,29 +734,28 @@ impl VideoTextureCacheEntry {
 // Video manager
 // ---------------------------------------------------------------------------
 
-/// Manages video streams and provides frames to the renderer.
+/// Manages caller-fed video stream state and provides the latest frames to a
+/// renderer integration.
 ///
-/// This is the central coordinator for PipeWire video integration. It:
-/// - Manages ~20 independent streams
-/// - Tracks which stream is active (selected for rendering)
-/// - Implements latest-frame policy to avoid latency buildup
-/// - Caches GPU textures for efficient reuse
-/// - Provides frame acquisition without exposing PipeWire internals
+/// It does not open PipeWire connections, acquire capture buffers, or create
+/// GPU resources. It tracks stream metadata and the latest owned frame, applies
+/// a latest-frame policy, and caches logical texture IDs for renderer callers.
 ///
 /// ## Design
 ///
-/// The VideoManager distinguishes stream lifetime from frame lifetime:
-/// a stream can exist for hours without being rendered. Only the active
-/// stream's frames are uploaded to GPU each frame.
+/// The manager distinguishes stream-state lifetime from frame lifetime: a
+/// stream entry can exist without a current frame, and later frames replace
+/// earlier unconsumed frames. The caller decides when to upload the active
+/// frame through the renderer.
 ///
-/// When switching streams, textures are reused when dimensions and format
-/// permit — no destroy/recreate cycle.
+/// When switching streams, the same logical texture ID is reused when
+/// dimensions and format permit; actual GPU allocation is outside this type.
 pub struct VideoManager {
     /// All registered streams.
     streams: HashMap<StreamId, VideoStream>,
     /// Currently active (selected) stream.
     active_stream: Option<StreamId>,
-    /// GPU texture cache for efficient reuse.
+    /// Logical texture-ID cache for renderer integrations.
     texture_cache: HashMap<StreamId, VideoTextureCacheEntry>,
     /// Next stream ID to assign.
     next_stream_id: u64,
@@ -755,7 +765,7 @@ pub struct VideoManager {
     stale_timeout: Duration,
     /// Maximum number of cached textures.
     max_texture_cache: usize,
-    /// Total frames uploaded to GPU.
+    /// Number of caller-reported uploads via `mark_texture_uploaded`.
     total_uploads: u64,
     /// Total textures reused from cache.
     total_reuses: u64,
@@ -772,7 +782,7 @@ impl VideoManager {
             next_texture_id: 1,
             stale_timeout: Duration::from_secs(5),
             max_texture_cache: 32,
-            total_uploads: 1,
+            total_uploads: 0,
             total_reuses: 0,
         }
     }
@@ -796,8 +806,7 @@ impl VideoManager {
     /// Add a new video stream.
     ///
     /// This creates a new stream entry in the Connecting state. The caller
-    /// should subsequently call `set_format()` once PipeWire format negotiation
-    /// completes.
+    /// should subsequently call `set_format()` once the source format is known.
     pub fn add_stream(&mut self) -> StreamId {
         let id = StreamId::new(self.next_stream_id);
         self.next_stream_id += 1;
@@ -868,8 +877,8 @@ impl VideoManager {
 
     /// Activate a stream for rendering.
     ///
-    /// Only the active stream's frames are uploaded to GPU each frame.
-    /// This is the primary way to switch which video is being rendered.
+    /// This selects which stream the caller-facing frame and texture helpers
+    /// treat as active. It does not itself submit an upload or render a frame.
     pub fn activate(&mut self, id: StreamId) {
         if self.streams.contains_key(&id) {
             self.active_stream = Some(id);
@@ -933,10 +942,11 @@ impl VideoManager {
     // Texture management
     // -----------------------------------------------------------------------
 
-    /// Get or create a cached texture for a stream.
+    /// Get or create a cached renderer texture ID for a stream.
     ///
-    /// Reuses existing textures when dimensions and format haven't changed.
-    /// Returns the texture ID and whether it was reused from cache.
+    /// Reuses the logical ID when dimensions and format haven't changed.
+    /// Returns the ID and whether it was reused from this manager's cache; it
+    /// does not allocate or destroy a GPU texture.
     pub fn get_or_create_texture(&mut self, stream_id: StreamId) -> Option<(TextureId, bool)> {
         // Copy stream info to avoid holding immutable borrow
         let (width, height, format) = {
@@ -961,6 +971,10 @@ impl VideoManager {
         let texture_id = TextureId::new(self.next_texture_id);
         self.next_texture_id += 1;
 
+        if self.max_texture_cache == 0 {
+            return Some((texture_id, false));
+        }
+
         // Evict oldest cache entry if at capacity
         if self.texture_cache.len() >= self.max_texture_cache {
             self.evict_oldest_texture();
@@ -980,7 +994,10 @@ impl VideoManager {
         Some((texture_id, false))
     }
 
-    /// Mark a texture as uploaded (update last_upload timestamp).
+    /// Record that the caller uploaded a texture (update its cache timestamp).
+    ///
+    /// This updates bookkeeping only; the actual upload must be performed via
+    /// the renderer API by the caller.
     pub fn mark_texture_uploaded(&mut self, stream_id: StreamId) {
         if let Some(entry) = self.texture_cache.get_mut(&stream_id) {
             entry.last_upload = Instant::now();
@@ -1003,7 +1020,7 @@ impl VideoManager {
         if let Some(oldest_id) = self
             .texture_cache
             .iter()
-            .min_by_key(|(_, entry)| entry.last_upload.elapsed().as_nanos())
+            .max_by_key(|(_, entry)| entry.last_upload.elapsed().as_nanos())
             .map(|(id, _)| *id)
         {
             self.texture_cache.remove(&oldest_id);
@@ -1014,10 +1031,10 @@ impl VideoManager {
     // Video texture creation
     // -----------------------------------------------------------------------
 
-    /// Create a VideoTexture handle for the active stream's latest frame.
+    /// Create renderer-facing metadata for the active stream's latest frame.
     ///
-    /// This is the main entry point for rendering: it returns a texture
-    /// handle that the renderer can use to draw the video frame.
+    /// This returns a cached logical texture ID and frame metadata; it does not
+    /// upload the frame or create a GPU resource.
     pub fn get_video_texture(&mut self) -> Option<VideoTexture> {
         let stream_id = self.active_stream?;
         let frame = self
@@ -1029,7 +1046,6 @@ impl VideoManager {
         let timestamp = frame.timestamp;
 
         let (texture_id, _reused) = self.get_or_create_texture(stream_id)?;
-        self.mark_texture_uploaded(stream_id);
 
         Some(VideoTexture::new(
             texture_id,
@@ -1039,7 +1055,10 @@ impl VideoManager {
         ))
     }
 
-    /// Create a VideoTexture handle for a specific stream.
+    /// Create renderer-facing metadata for a specific stream's latest frame.
+    ///
+    /// This returns a cached logical texture ID and frame metadata; it does not
+    /// upload the frame or create a GPU resource.
     pub fn get_video_texture_for(&mut self, stream_id: StreamId) -> Option<VideoTexture> {
         let frame = self
             .streams
@@ -1050,7 +1069,6 @@ impl VideoManager {
         let timestamp = frame.timestamp;
 
         let (texture_id, _reused) = self.get_or_create_texture(stream_id)?;
-        self.mark_texture_uploaded(stream_id);
 
         Some(VideoTexture::new(
             texture_id,
@@ -1088,7 +1106,7 @@ impl VideoManager {
         }
     }
 
-    /// Update a stream's format from PipeWire negotiation.
+    /// Update a stream's format from its source's negotiated format.
     pub fn set_stream_format(
         &mut self,
         stream_id: StreamId,
@@ -1168,7 +1186,7 @@ pub struct VideoManagerStats {
     pub total_frames_received: u64,
     /// Total frames dropped (obsolete) across all streams.
     pub total_frames_dropped: u64,
-    /// Total GPU texture uploads.
+    /// Number of uploads reported by callers through `mark_texture_uploaded`.
     pub total_uploads: u64,
     /// Total texture cache hits (reuses).
     pub total_reuses: u64,
@@ -1180,8 +1198,8 @@ pub struct VideoManagerStats {
 
 /// Video content for a scene node.
 ///
-/// Renders a live video stream within the scene graph. The video texture
-/// is updated each frame from the VideoManager.
+/// Describes how a renderer integration should place a stream's video content
+/// in the scene graph. This value does not acquire frames or update textures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoNode {
     /// The stream to render.
@@ -1350,14 +1368,25 @@ pub fn convert_rgb_to_rgba(data: &[u8]) -> Vec<u8> {
 /// Estimate the VRAM usage for video textures.
 ///
 /// Assumes RGBA8 format (4 bytes per pixel).
+/// Returns `usize::MAX` if the estimate cannot be represented.
 pub fn estimate_video_vram(stream_count: usize, width: u32, height: u32) -> usize {
-    stream_count * width as usize * height as usize * 4
+    estimate_rgba_storage(stream_count, width, height)
 }
 
 /// Estimate the memory usage for video frame buffers.
+///
+/// Returns `usize::MAX` if the estimate cannot be represented.
 pub fn estimate_video_memory(stream_count: usize, width: u32, height: u32) -> usize {
     // Each stream holds one frame buffer
-    stream_count * width as usize * height as usize * 4
+    estimate_rgba_storage(stream_count, width, height)
+}
+
+fn estimate_rgba_storage(stream_count: usize, width: u32, height: u32) -> usize {
+    stream_count
+        .checked_mul(width as usize)
+        .and_then(|bytes| bytes.checked_mul(height as usize))
+        .and_then(|bytes| bytes.checked_mul(4))
+        .unwrap_or(usize::MAX)
 }
 
 // ---------------------------------------------------------------------------
@@ -1452,6 +1481,23 @@ mod tests {
         assert_eq!(frame.height, 480);
         assert_eq!(frame.format, VideoFormat::Rgba);
         assert!(frame.is_valid());
+    }
+
+    #[test]
+    fn zero_sized_video_frame_is_invalid_and_cannot_convert() {
+        let frame = VideoFrame::new(Vec::new(), 0, 1, VideoFormat::Rgba, 1000, 1);
+
+        assert!(!frame.is_valid());
+        assert!(frame.to_rgba().is_none());
+    }
+
+    #[test]
+    fn rgba_conversion_rejects_dimensions_that_overflow_output_size() {
+        let frame = VideoFrame::new(vec![0; 4], u32::MAX, u32::MAX, VideoFormat::Rgba, 1000, 1);
+
+        assert_eq!(frame.buffer_size(), usize::MAX);
+        assert!(!frame.is_valid());
+        assert!(frame.to_rgba().is_none());
     }
 
     #[test]
@@ -1720,12 +1766,21 @@ mod tests {
         let frame = VideoFrame::new(data, 640, 480, VideoFormat::Rgba, 1000, 1);
         vm.feed_frame(id, frame);
 
-        // First call creates a new texture
+        // First call creates a logical texture ID.
         let vt1 = vm.get_video_texture().unwrap();
+        assert_eq!(vm.stats().total_uploads, 0);
 
-        // Second call should reuse the same texture
+        // Second call reuses the same logical ID without claiming an upload.
         let vt2 = vm.get_video_texture().unwrap();
         assert_eq!(vt1.texture, vt2.texture);
+        assert_eq!(vm.stats().total_uploads, 0);
+
+        let vt3 = vm.get_video_texture_for(id).unwrap();
+        assert_eq!(vt2.texture, vt3.texture);
+        assert_eq!(vm.stats().total_uploads, 0);
+
+        vm.mark_texture_uploaded(id);
+        assert_eq!(vm.stats().total_uploads, 1);
     }
 
     #[test]
@@ -1737,6 +1792,11 @@ mod tests {
         let stats = vm.stats();
         assert_eq!(stats.total_streams, 1);
         assert_eq!(stats.active_streams, 1);
+        assert_eq!(stats.total_uploads, 0);
+
+        assert!(vm.get_or_create_texture(id).is_some());
+        vm.mark_texture_uploaded(id);
+        assert_eq!(vm.stats().total_uploads, 1);
     }
 
     #[test]
@@ -1886,23 +1946,57 @@ mod tests {
     }
 
     #[test]
+    fn memory_estimates_saturate_when_the_result_cannot_be_represented() {
+        assert_eq!(
+            estimate_video_vram(usize::MAX, u32::MAX, u32::MAX),
+            usize::MAX
+        );
+        assert_eq!(
+            estimate_video_memory(usize::MAX, u32::MAX, u32::MAX),
+            usize::MAX
+        );
+        assert_eq!(
+            VideoFormat::Rgba.estimate_buffer_size(u32::MAX, u32::MAX),
+            usize::MAX
+        );
+    }
+
+    #[test]
     fn test_video_manager_texture_cache_eviction() {
         let mut vm = VideoManager::new();
         vm.max_texture_cache = 2;
 
-        // Add 3 streams with frames
-        for i in 0..3 {
-            let id = vm.add_stream();
+        let oldest = vm.add_stream();
+        let newer = vm.add_stream();
+        let newest = vm.add_stream();
+        for id in [oldest, newer, newest] {
             vm.set_stream_format(id, 640, 480, VideoFormat::Rgba);
-            let data = vec![i as u8; 640 * 480 * 4];
-            let frame = VideoFrame::new(data, 640, 480, VideoFormat::Rgba, 1000, i as u64);
-            vm.feed_frame(id, frame);
-            vm.activate(id);
-            vm.get_video_texture();
         }
+        vm.get_or_create_texture(oldest);
+        vm.get_or_create_texture(newer);
 
-        let stats = vm.stats();
-        assert!(stats.texture_cache_size <= 2);
+        let now = Instant::now();
+        vm.texture_cache.get_mut(&oldest).unwrap().last_upload = now - Duration::from_secs(2);
+        vm.texture_cache.get_mut(&newer).unwrap().last_upload = now - Duration::from_secs(1);
+        vm.get_or_create_texture(newest);
+
+        assert!(!vm.texture_cache.contains_key(&oldest));
+        assert!(vm.texture_cache.contains_key(&newer));
+        assert!(vm.texture_cache.contains_key(&newest));
+        assert_eq!(vm.stats().texture_cache_size, 2);
+    }
+
+    #[test]
+    fn zero_sized_video_texture_cache_does_not_retain_entries() {
+        let mut vm = VideoManager::new().with_max_texture_cache(0);
+        let id = vm.add_stream();
+        vm.set_stream_format(id, 640, 480, VideoFormat::Rgba);
+
+        let first = vm.get_or_create_texture(id).unwrap().0;
+        let second = vm.get_or_create_texture(id).unwrap().0;
+
+        assert_ne!(first, second);
+        assert_eq!(vm.stats().texture_cache_size, 0);
     }
 
     #[test]
@@ -1969,9 +2063,13 @@ pub struct CaptureSourceId(pub u64);
 /// Logical capture source kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureSourceKind {
+    /// Full-screen or monitor capture.
     Screen,
+    /// A single application window.
     Window,
+    /// A camera source.
     Camera,
+    /// Another explicitly selected PipeWire node.
     PipeWireNode,
 }
 
@@ -1982,66 +2080,231 @@ pub enum CaptureSourceKind {
 /// and to GPU/upload/conversion paths is explicit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnifiedPixelFormat {
+    /// 8-bit blue, green, red, and alpha channels.
     Bgra8,
+    /// 8-bit blue, green, red, and unused padding channel.
     Bgrx8,
+    /// 8-bit red, green, blue, and alpha channels.
     Rgba8,
+    /// 8-bit red, green, blue, and unused padding channel.
     Rgbx8,
+    /// 8-bit 4:2:0 semi-planar YUV.
     Nv12,
+    /// 8-bit 4:2:0 semi-planar YUV with reversed chroma order.
     Nv21,
+    /// 8-bit 4:2:0 planar YUV.
     I420,
+    /// 8-bit 4:2:0 planar YUV with reversed chroma planes.
     Yv12,
+    /// 10-bit 4:2:0 semi-planar YUV in 16-bit words.
     P010,
+    /// Packed 8-bit 4:2:2 YUV, Y0-U0-Y1-V0 order.
     Yuy2,
+    /// Packed 8-bit 4:2:2 YUV, U0-Y0-V0-Y1 order.
     Uyvy,
+    /// 16-bit floating-point RGBA channels.
     Rgba16Float,
+    /// A format value not recognized by this API.
     Unknown(u32),
 }
 
 /// Video dimensions in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VideoSize {
+    /// Width in source pixels.
     pub width: u32,
+    /// Height in source pixels.
     pub height: u32,
+}
+
+/// A crop rectangle in source-frame pixels.
+///
+/// The rectangle uses a top-left origin and includes pixels in the half-open
+/// ranges `x..x + width` and `y..y + height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VideoRect {
+    /// Left edge in source pixels.
+    pub x: u32,
+    /// Top edge in source pixels.
+    pub y: u32,
+    /// Visible width in source pixels.
+    pub width: u32,
+    /// Visible height in source pixels.
+    pub height: u32,
+}
+
+/// Orientation or reflection applied when presenting a captured frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoOrientation {
+    /// No rotation or reflection.
+    Normal,
+    /// Rotate clockwise by 90 degrees.
+    Rotate90,
+    /// Rotate by 180 degrees.
+    Rotate180,
+    /// Rotate clockwise by 270 degrees.
+    Rotate270,
+    /// Reflect across the vertical axis.
+    FlipHorizontal,
+    /// Reflect across the horizontal axis.
+    FlipVertical,
+    /// Reflect across the top-left to bottom-right diagonal.
+    Transpose,
+    /// Reflect across the top-right to bottom-left diagonal.
+    AntiTranspose,
 }
 
 /// Per-plane layout metadata for planar/semi-planar or multi-plane DMA-BUF frames.
 ///
 /// # Units
-/// - `offset` and `size` are bytes.
-/// - `stride` is bytes per row for the plane.
+/// - `offset`, `stride`, `size`, and `row_bytes` are bytes.
+/// - `rows` is the number of visible rows in the plane.
+///
+/// `size` is the accessible allocation span beginning at `offset`; it must
+/// cover the last visible row, but need not include padding after that row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaneLayout {
+    /// Byte offset of this plane in its backing memory object.
     pub offset: u64,
+    /// Byte distance between the starts of adjacent rows.
     pub stride: u32,
+    /// Accessible byte length of this plane from `offset`.
     pub size: u64,
-    /// Index into the frame's DMA-BUF FD table (for multi-fd/multi-plane buffers).
+    /// Number of visible bytes in each row.
+    pub row_bytes: u32,
+    /// Number of visible rows in this plane.
+    pub rows: u32,
+    /// Index into the DMA-BUF FD table; shared-memory frames use index zero.
     pub fd_index: u8,
+}
+
+/// Why a plane's byte geometry is invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaneLayoutError {
+    /// The visible row width or row count is zero.
+    EmptyVisiblePlane,
+    /// The byte stride cannot contain one visible row.
+    StrideTooSmall,
+    /// The declared allocation span cannot contain all visible rows.
+    SizeTooSmall,
+    /// Computing the plane's byte range overflowed.
+    RangeOverflow,
+}
+
+/// Why a normalized frame failed structural or storage validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrameValidationError {
+    /// A frame must have non-zero source dimensions.
+    ZeroDimensions,
+    /// A frame descriptor must contain at least one plane.
+    NoPlanes,
+    /// A plane's layout is not safe to access.
+    InvalidPlaneLayout {
+        /// Plane position in the descriptor.
+        plane_index: usize,
+        /// Specific invalid layout condition.
+        reason: PlaneLayoutError,
+    },
+    /// The optional crop is empty, overflows, or extends past the source frame.
+    CropOutOfBounds,
+    /// Shared-memory storage does not contain the declared plane byte range.
+    SharedMemoryOutOfBounds {
+        /// Plane position in the descriptor.
+        plane_index: usize,
+    },
+    /// Shared-memory storage supports only the single backing object at index zero.
+    SharedMemoryPlaneIndex {
+        /// Plane position in the descriptor.
+        plane_index: usize,
+        /// Unsupported backing-object index.
+        fd_index: u8,
+    },
+    /// A DMA-BUF plane references an FD index absent from the frame's FD table.
+    DmaBufPlaneIndexOutOfBounds {
+        /// Plane position in the descriptor.
+        plane_index: usize,
+        /// Referenced backing-object index.
+        fd_index: u8,
+    },
+    /// A DMA-BUF frame has no owned file descriptors.
+    EmptyDmaBufFdTable,
+}
+
+impl PlaneLayout {
+    fn validate(&self) -> Result<(), PlaneLayoutError> {
+        if self.row_bytes == 0 || self.rows == 0 {
+            return Err(PlaneLayoutError::EmptyVisiblePlane);
+        }
+        if self.stride < self.row_bytes {
+            return Err(PlaneLayoutError::StrideTooSmall);
+        }
+
+        let preceding_rows = u64::from(self.rows - 1);
+        let visible_span = u64::from(self.stride)
+            .checked_mul(preceding_rows)
+            .and_then(|bytes| bytes.checked_add(u64::from(self.row_bytes)))
+            .ok_or(PlaneLayoutError::RangeOverflow)?;
+        if visible_span > self.size {
+            return Err(PlaneLayoutError::SizeTooSmall);
+        }
+        self.offset
+            .checked_add(self.size)
+            .ok_or(PlaneLayoutError::RangeOverflow)?;
+        Ok(())
+    }
 }
 
 /// Color matrix metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorMatrix {
+    /// Rec. 601 luma/chroma coefficients.
     Bt601,
+    /// Rec. 709 luma/chroma coefficients.
     Bt709,
+    /// Rec. 2020 luma/chroma coefficients.
     Bt2020,
+    /// The matrix is not known.
     Unknown,
 }
 
 /// Color range metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorRange {
+    /// Full-range component values.
     Full,
+    /// Limited/video-range component values.
     Limited,
+    /// The range is not known.
     Unknown,
 }
 
 /// Transfer function metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransferFunction {
+    /// sRGB transfer function.
     Srgb,
+    /// BT.1886 transfer function.
     Bt1886,
+    /// Perceptual Quantizer transfer function.
     Pq,
+    /// Hybrid Log-Gamma transfer function.
     Hlg,
+    /// The transfer function is not known.
+    Unknown,
+}
+
+/// Color primaries metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorPrimaries {
+    /// Rec. 601 primaries.
+    Bt601,
+    /// Rec. 709 primaries.
+    Bt709,
+    /// Rec. 2020 primaries.
+    Bt2020,
+    /// Display P3 primaries.
+    DisplayP3,
+    /// Primaries are not known.
     Unknown,
 }
 
@@ -2052,56 +2315,87 @@ pub enum TransferFunction {
 /// invalidate cached GPU resources.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnifiedFrameDescriptor {
+    /// Full source dimensions in pixels.
     pub size: VideoSize,
+    /// Explicit pixel layout; unknown values are never inferred.
     pub format: UnifiedPixelFormat,
+    /// Per-plane byte geometry used to validate storage access.
     pub planes: Vec<PlaneLayout>,
+    /// DRM format modifier, when negotiated for DMA-BUF memory.
     pub modifier: Option<u64>,
+    /// Optional visible crop in source-frame pixels.
+    pub crop: Option<VideoRect>,
+    /// Rotation/reflection metadata for presentation.
+    pub orientation: VideoOrientation,
+    /// YUV matrix metadata, when available.
     pub matrix: ColorMatrix,
+    /// YUV range metadata, when available.
     pub range: ColorRange,
+    /// Transfer function metadata, when available.
     pub transfer: TransferFunction,
+    /// Color primaries metadata, when available.
+    pub primaries: ColorPrimaries,
+    /// Increments when source format or layout is renegotiated.
     pub generation: u64,
 }
 
-/// DMA-BUF plane handle with an owned file descriptor.
-///
-/// # Ownership / safety
-/// - This value owns its FD; dropping it closes that descriptor.
-/// - Renderer/import code must not assume mmap-ability.
-/// - Borrowed PipeWire descriptors must be duplicated while their buffer lease is valid.
-#[derive(Debug)]
-pub struct DmaBufPlaneHandle {
-    /// Owned file descriptor for this plane.
-    pub fd: OwnedFd,
-    /// Plane byte layout, including stride and offset.
-    pub layout: PlaneLayout,
-}
-
-impl Clone for DmaBufPlaneHandle {
-    fn clone(&self) -> Self {
-        Self {
-            fd: self
-                .fd
-                .as_fd()
-                .try_clone_to_owned()
-                .expect("Failed to clone DMA-BUF plane FD"),
-            layout: self.layout,
+impl UnifiedFrameDescriptor {
+    /// Validates dimensions, crop bounds, and the declared plane geometry.
+    pub fn validate(&self) -> Result<(), FrameValidationError> {
+        if self.size.width == 0 || self.size.height == 0 {
+            return Err(FrameValidationError::ZeroDimensions);
         }
+        if self.planes.is_empty() {
+            return Err(FrameValidationError::NoPlanes);
+        }
+        if let Some(crop) = self.crop {
+            let Some(right) = crop.x.checked_add(crop.width) else {
+                return Err(FrameValidationError::CropOutOfBounds);
+            };
+            let Some(bottom) = crop.y.checked_add(crop.height) else {
+                return Err(FrameValidationError::CropOutOfBounds);
+            };
+            if crop.width == 0
+                || crop.height == 0
+                || right > self.size.width
+                || bottom > self.size.height
+            {
+                return Err(FrameValidationError::CropOutOfBounds);
+            }
+        }
+
+        for (plane_index, plane) in self.planes.iter().enumerate() {
+            plane
+                .validate()
+                .map_err(|reason| FrameValidationError::InvalidPlaneLayout {
+                    plane_index,
+                    reason,
+                })?;
+        }
+        Ok(())
     }
 }
 
+/// DMA-BUF file-descriptor handle owned by a normalized frame.
+///
+/// # Ownership / safety
+/// - This value owns its FD; dropping it closes that descriptor.
+/// - Multiple plane layouts may refer to this FD through `PlaneLayout::fd_index`.
+/// - Renderer/import code must not assume mmap-ability.
+/// - Borrowed PipeWire descriptors must be duplicated while their buffer lease is valid.
+#[derive(Debug)]
+pub struct DmaBufFdHandle {
+    /// Owned DMA-BUF file descriptor.
+    pub fd: OwnedFd,
+}
+
 /// Unified frame memory transport.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum UnifiedFrameMemory {
-    /// DMA-BUF backed frame (single or multi-plane).
-    DmaBuf {
-        planes: Vec<DmaBufPlaneHandle>,
-        modifier: Option<u64>,
-    },
+    /// DMA-BUF-backed frame and its owned descriptor table.
+    DmaBuf { fds: Vec<DmaBufFdHandle> },
     /// CPU-readable shared memory frame payload (already copied/safe to read).
-    SharedMemory {
-        data: Vec<u8>,
-        planes: Vec<PlaneLayout>,
-    },
+    SharedMemory { data: Vec<u8> },
 }
 
 /// Normalized acquired frame (descriptor + memory transport snapshot).
@@ -2109,20 +2403,100 @@ pub enum UnifiedFrameMemory {
 /// # Ownership
 /// - This is a scaffolding value type; production paths should pair it with an
 ///   explicit [`FrameLease`] to control source buffer return/release.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct UnifiedVideoFrame {
+    /// Stable identity of the logical capture source.
     pub source: CaptureSourceId,
+    /// Kind of logical source represented by `source`.
+    pub source_kind: CaptureSourceKind,
+    /// Format, geometry, and color metadata for this frame.
     pub descriptor: UnifiedFrameDescriptor,
+    /// Owned memory backing this frame.
     pub memory: UnifiedFrameMemory,
-    pub timestamp_ns: u64,
+    /// Capture timestamp and its clock domain.
+    pub timestamp: FrameTimestamp,
+    /// Monotonic sequence number within the source generation.
     pub sequence: u64,
+}
+
+impl UnifiedVideoFrame {
+    /// Validates structural plane geometry and all CPU-accessible memory bounds.
+    ///
+    /// DMA-BUF descriptor lengths cannot be established from an FD alone; this
+    /// method validates descriptor geometry and that every plane references an
+    /// owned FD. It does not check whether plane geometry matches the declared
+    /// pixel format; importers must validate format semantics and backend-specific
+    /// DMA-BUF allocation constraints before reading or importing memory.
+    pub fn validate(&self) -> Result<(), FrameValidationError> {
+        self.descriptor.validate()?;
+        match &self.memory {
+            UnifiedFrameMemory::SharedMemory { data } => {
+                for (plane_index, plane) in self.descriptor.planes.iter().enumerate() {
+                    if plane.fd_index != 0 {
+                        return Err(FrameValidationError::SharedMemoryPlaneIndex {
+                            plane_index,
+                            fd_index: plane.fd_index,
+                        });
+                    }
+                    let Some(end) = plane.offset.checked_add(plane.size) else {
+                        return Err(FrameValidationError::SharedMemoryOutOfBounds { plane_index });
+                    };
+                    let Ok(end) = usize::try_from(end) else {
+                        return Err(FrameValidationError::SharedMemoryOutOfBounds { plane_index });
+                    };
+                    if end > data.len() {
+                        return Err(FrameValidationError::SharedMemoryOutOfBounds { plane_index });
+                    }
+                }
+            }
+            UnifiedFrameMemory::DmaBuf { fds } => {
+                if fds.is_empty() {
+                    return Err(FrameValidationError::EmptyDmaBufFdTable);
+                }
+                for (plane_index, plane) in self.descriptor.planes.iter().enumerate() {
+                    if usize::from(plane.fd_index) >= fds.len() {
+                        return Err(FrameValidationError::DmaBufPlaneIndexOutOfBounds {
+                            plane_index,
+                            fd_index: plane.fd_index,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Clock domain for a video-frame timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameClockDomain {
+    /// Monotonic system clock, not adjusted by wall-clock changes.
+    Monotonic,
+    /// Wall-clock time.
+    Realtime,
+    /// PipeWire clock identified by its protocol clock ID.
+    PipeWire(u32),
+    /// The producer did not identify its timestamp clock.
+    Unknown,
+}
+
+/// Timestamp captured with a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameTimestamp {
+    /// Timestamp value in nanoseconds within `clock_domain`.
+    pub nanoseconds: u64,
+    /// Clock used to produce `nanoseconds`.
+    pub clock_domain: FrameClockDomain,
 }
 
 /// Token identifying a leased capture buffer/frame instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BufferToken {
+    /// Logical source that owns the producer buffer.
     pub source: CaptureSourceId,
+    /// Buffer identifier scoped to the source.
     pub buffer_id: u64,
+    /// Source-layout generation in which this buffer was acquired.
     pub generation: u64,
 }
 
@@ -2133,16 +2507,22 @@ pub struct BufferToken {
 /// once (e.g. SHM copied into owned staging memory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GpuCompletion {
+    /// No GPU work references the source memory (for example, after a CPU copy).
     Immediate,
+    /// Completion is associated with a renderer-managed submission identifier.
     Submission(u64),
+    /// Completion is associated with a renderer-managed timeline value.
     Timeline { semaphore_id: u64, value: u64 },
 }
 
 /// Error returned by frame lease operations (scaffolding).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseError {
+    /// The buffer lease was already released or scheduled for release.
     AlreadyReleased,
+    /// The capture owner could not accept the release request.
     ReleaseDispatchFailed,
+    /// The requested release transition is not valid for the current lease state.
     InvalidState,
 }
 
@@ -2151,35 +2531,54 @@ pub enum LeaseError {
 /// Implementations must ensure the underlying PipeWire/SPA buffer is released on
 /// the correct owning thread/context and not before GPU consumption for DMA-BUF.
 pub trait FrameLease: Send + Sync {
+    /// Returns the opaque capture-owner token represented by this lease.
     fn token(&self) -> BufferToken;
+
+    /// Requests release after the renderer has completed reading the frame.
+    ///
+    /// Implementations must dispatch producer-buffer release to the capture
+    /// owner's thread/context and reject invalid or duplicate transitions.
     fn release_after(&self, completion: GpuCompletion) -> Result<(), LeaseError>;
 }
 
 /// Selected/available import path for a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImportPath {
+    /// Import a single-plane DMA-BUF directly.
     DirectDmaBuf,
+    /// Import a multi-plane DMA-BUF through a Vulkan-capable backend.
     VulkanMultiPlane,
+    /// Copy or convert through a renderer-owned GPU resource.
     GpuCopy,
+    /// Upload CPU-owned shared-memory pixels.
     SharedMemoryUpload,
 }
 
 /// Import capability/support classification for a descriptor+memory pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImportSupport {
+    /// The frame can be consumed without conversion.
     Supported,
+    /// The frame is supported after an explicit conversion.
     SupportedWithConversion,
+    /// The importer cannot safely consume this frame.
     Unsupported,
 }
 
 /// Error returned by external frame import/conversion operations (scaffolding).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
+    /// The importer does not implement this pixel format.
     UnsupportedFormat,
+    /// The DMA-BUF modifier is not supported by this importer.
     UnsupportedModifier,
+    /// Frame plane metadata is malformed or inconsistent.
     InvalidLayout,
+    /// The renderer's GPU device is unavailable or lost.
     DeviceUnavailable,
+    /// The external memory import failed.
     ImportFailed,
+    /// Pixel conversion failed.
     ConversionFailed,
 }
 
@@ -2192,9 +2591,13 @@ pub struct ImportedTextureHandle(pub u64);
 /// Result of importing/normalizing a captured frame for rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImportedFrame {
+    /// Logical source that produced the frame.
     pub source: CaptureSourceId,
+    /// Opaque renderer-owned texture handle.
     pub texture: ImportedTextureHandle,
+    /// Path selected by the importer.
     pub path: ImportPath,
+    /// Source generation used to create the imported texture.
     pub generation: u64,
 }
 
@@ -2203,20 +2606,268 @@ pub struct ImportedFrame {
 /// Implementations are responsible for capability checks, import/conversion,
 /// caching/reuse integration, and safe fallback selection as applicable.
 pub trait ExternalFrameImporter {
+    /// Reports whether this importer can consume the descriptor and memory.
     fn supports(
         &self,
         descriptor: &UnifiedFrameDescriptor,
         memory: &UnifiedFrameMemory,
     ) -> ImportSupport;
 
+    /// Imports or converts a frame into a renderer-owned texture.
     fn import(&mut self, frame: &UnifiedVideoFrame) -> Result<ImportedFrame, ImportError>;
 
+    /// Retires a renderer-owned imported texture handle.
     fn retire(&mut self, handle: ImportedTextureHandle) -> Result<(), ImportError>;
 }
 
 #[cfg(test)]
 mod unified_scaffold_tests {
     use super::*;
+
+    fn shared_frame(data: Vec<u8>) -> UnifiedVideoFrame {
+        UnifiedVideoFrame {
+            source: CaptureSourceId(1),
+            source_kind: CaptureSourceKind::Window,
+            descriptor: UnifiedFrameDescriptor {
+                size: VideoSize {
+                    width: 2,
+                    height: 2,
+                },
+                format: UnifiedPixelFormat::Bgra8,
+                planes: vec![PlaneLayout {
+                    offset: 0,
+                    stride: 8,
+                    size: 16,
+                    row_bytes: 8,
+                    rows: 2,
+                    fd_index: 0,
+                }],
+                modifier: None,
+                crop: None,
+                orientation: VideoOrientation::Normal,
+                matrix: ColorMatrix::Unknown,
+                range: ColorRange::Unknown,
+                transfer: TransferFunction::Unknown,
+                primaries: ColorPrimaries::Unknown,
+                generation: 1,
+            },
+            memory: UnifiedFrameMemory::SharedMemory { data },
+            timestamp: FrameTimestamp {
+                nanoseconds: 123,
+                clock_domain: FrameClockDomain::Monotonic,
+            },
+            sequence: 1,
+        }
+    }
+
+    #[test]
+    fn normalized_shared_frame_accepts_valid_plane_geometry() {
+        let frame = shared_frame(vec![0; 16]);
+
+        assert_eq!(frame.validate(), Ok(()));
+    }
+
+    #[test]
+    fn normalized_shared_frame_rejects_truncated_plane_storage() {
+        let frame = shared_frame(vec![0; 15]);
+
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::SharedMemoryOutOfBounds { plane_index: 0 })
+        ));
+    }
+
+    #[test]
+    fn normalized_frame_rejects_zero_dimensions_and_missing_planes() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.size.width = 0;
+        assert_eq!(frame.validate(), Err(FrameValidationError::ZeroDimensions));
+
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes.clear();
+        assert_eq!(frame.validate(), Err(FrameValidationError::NoPlanes));
+    }
+
+    #[test]
+    fn normalized_frame_rejects_empty_plane_and_short_plane_span() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].row_bytes = 0;
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::InvalidPlaneLayout {
+                plane_index: 0,
+                reason: PlaneLayoutError::EmptyVisiblePlane,
+            })
+        ));
+
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].rows = 0;
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::InvalidPlaneLayout {
+                plane_index: 0,
+                reason: PlaneLayoutError::EmptyVisiblePlane,
+            })
+        ));
+
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].size = 15;
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::InvalidPlaneLayout {
+                plane_index: 0,
+                reason: PlaneLayoutError::SizeTooSmall,
+            })
+        ));
+    }
+
+    #[test]
+    fn normalized_frame_accepts_crop_ending_at_source_edge() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.crop = Some(VideoRect {
+            x: 1,
+            y: 1,
+            width: 1,
+            height: 1,
+        });
+
+        assert_eq!(frame.validate(), Ok(()));
+    }
+
+    #[test]
+    fn normalized_shared_frame_accepts_padding_after_each_row_except_last() {
+        let mut frame = shared_frame(vec![0; 20]);
+        frame.descriptor.planes[0] = PlaneLayout {
+            offset: 0,
+            stride: 12,
+            size: 20,
+            row_bytes: 8,
+            rows: 2,
+            fd_index: 0,
+        };
+
+        assert_eq!(frame.validate(), Ok(()));
+    }
+
+    #[test]
+    fn normalized_shared_frame_checks_nonzero_plane_offset_against_storage() {
+        let mut frame = shared_frame(vec![0; 24]);
+        frame.descriptor.planes[0].offset = 8;
+
+        assert_eq!(frame.validate(), Ok(()));
+
+        let mut truncated = shared_frame(vec![0; 23]);
+        truncated.descriptor.planes[0].offset = 8;
+        assert_eq!(
+            truncated.validate(),
+            Err(FrameValidationError::SharedMemoryOutOfBounds { plane_index: 0 })
+        );
+    }
+
+    #[test]
+    fn normalized_shared_frame_rejects_stride_shorter_than_visible_row() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].stride = 7;
+
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::InvalidPlaneLayout {
+                plane_index: 0,
+                reason: PlaneLayoutError::StrideTooSmall,
+            })
+        ));
+    }
+
+    #[test]
+    fn normalized_frame_rejects_crop_outside_source_dimensions() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.crop = Some(VideoRect {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 2,
+        });
+
+        assert_eq!(frame.validate(), Err(FrameValidationError::CropOutOfBounds));
+    }
+
+    #[test]
+    fn normalized_frame_rejects_empty_and_overflowing_crop() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.crop = Some(VideoRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 1,
+        });
+        assert_eq!(frame.validate(), Err(FrameValidationError::CropOutOfBounds));
+
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.crop = Some(VideoRect {
+            x: u32::MAX,
+            y: 0,
+            width: 1,
+            height: 1,
+        });
+        assert_eq!(frame.validate(), Err(FrameValidationError::CropOutOfBounds));
+    }
+
+    #[test]
+    fn normalized_frame_rejects_shared_memory_plane_index() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].fd_index = 1;
+
+        assert_eq!(
+            frame.validate(),
+            Err(FrameValidationError::SharedMemoryPlaneIndex {
+                plane_index: 0,
+                fd_index: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn normalized_frame_rejects_overflowing_plane_range() {
+        let mut frame = shared_frame(vec![0; 16]);
+        frame.descriptor.planes[0].offset = u64::MAX;
+
+        assert!(matches!(
+            frame.validate(),
+            Err(FrameValidationError::InvalidPlaneLayout {
+                plane_index: 0,
+                reason: PlaneLayoutError::RangeOverflow,
+            })
+        ));
+    }
+
+    #[test]
+    fn normalized_dma_buf_frame_rejects_missing_fd_index() {
+        let mut frame = shared_frame(Vec::new());
+        frame.descriptor.planes[0].fd_index = 1;
+        let fd = std::fs::File::open("/dev/null").unwrap().into();
+        frame.memory = UnifiedFrameMemory::DmaBuf {
+            fds: vec![DmaBufFdHandle { fd }],
+        };
+
+        assert_eq!(
+            frame.validate(),
+            Err(FrameValidationError::DmaBufPlaneIndexOutOfBounds {
+                plane_index: 0,
+                fd_index: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn normalized_dma_buf_frame_rejects_empty_fd_table() {
+        let mut frame = shared_frame(Vec::new());
+        frame.memory = UnifiedFrameMemory::DmaBuf { fds: Vec::new() };
+
+        assert_eq!(
+            frame.validate(),
+            Err(FrameValidationError::EmptyDmaBufFdTable)
+        );
+    }
 
     #[test]
     fn unified_descriptor_tracks_generation_and_planes() {
@@ -2231,19 +2882,26 @@ mod unified_scaffold_tests {
                     offset: 0,
                     stride: 1920,
                     size: 1920 * 1080,
+                    row_bytes: 1920,
+                    rows: 1080,
                     fd_index: 0,
                 },
                 PlaneLayout {
                     offset: 1920 * 1080,
                     stride: 1920,
                     size: 1920 * 540,
+                    row_bytes: 1920,
+                    rows: 540,
                     fd_index: 0,
                 },
             ],
             modifier: Some(0),
+            crop: None,
+            orientation: VideoOrientation::Normal,
             matrix: ColorMatrix::Bt709,
             range: ColorRange::Limited,
             transfer: TransferFunction::Srgb,
+            primaries: ColorPrimaries::Bt709,
             generation: 3,
         };
 

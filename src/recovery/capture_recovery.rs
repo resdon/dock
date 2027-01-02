@@ -12,7 +12,8 @@
 //! # Invariants
 //! - PipeWire buffers must be released promptly.
 //! - Stream lifetime ≠ frame lifetime.
-//! - Only the active stream's frames are uploaded to GPU each frame.
+//! - The selected preview receives full-resolution processing; inactive windows
+//!   retain bounded preview snapshots.
 
 use crate::recovery::RecoveryResult;
 use std::sync::atomic::{AtomicUsize, Ordering};

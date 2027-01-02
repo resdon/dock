@@ -1,13 +1,13 @@
 [package]
 name = "dock"
-version = "1.6.4"
+version = "1.6.5"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
 default-run = "dock"
 
 [workspace]
-members = ["launch-core"]
+members = ["launch-core", "pipewire-api"]
 exclude = ["wgpu-api"]
 resolver = "2"
 
@@ -70,6 +70,7 @@ path = "src/bin/dock_browser_bridge.rs"
 [dependencies]
 wgpu-api = { path = "wgpu-api" }
 launch-core = { path = "launch-core" }
+pipewire-api = { path = "pipewire-api" }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 smithay-client-toolkit = { version = "0.20.0" }

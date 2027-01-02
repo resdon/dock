@@ -1,0 +1,9 @@
+[package]
+name = "pipewire-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+
+[dependencies]
+pipewire = "0.10.1"

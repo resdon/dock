@@ -1,6 +1,6 @@
 # Dock
 
-[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.6.4)](https://github.com/resdon/dock/actions/workflows/ci.yml)
+[![Rust CI](https://github.com/resdon/dock/actions/workflows/ci.yml/badge.svg?branch=1.6.5)](https://github.com/resdon/dock/actions/workflows/ci.yml)
 
 A GPU-accelerated Wayland dock and application launcher written in Rust.
 

@@ -16,25 +16,34 @@ PipeWire provides video frames through borrowed buffers with strict lifetime rul
 
 **Stream lifetime ≠ Frame lifetime.** A stream can exist for hours without being rendered. Only the active stream's frames are uploaded to GPU each frame.
 
+> **Current implementation note (2027-01-02):** Dock's live portal/PipeWire
+> streams are owned by `src/services/pipewire_capture.rs`; the pure frame-copy
+> and preview-policy helpers live under `src/services/capture/`. The
+> `wgpu-api::VideoManager` is generic caller-fed bookkeeping, not the live
+> PipeWire transport or actual GPU texture owner. The active Dock path copies
+> mapped frames to CPU-owned storage and uploads selected frames through the
+> renderer.
+
 ### Rules
 
 1. **PipeWire buffers must be returned/released promptly.** Never retain a borrowed buffer beyond its valid lifetime.
 2. **Latest-frame policy.** When frames arrive faster than they are rendered, only the newest frame is kept. Obsolete frames are immediately discarded.
-3. **Texture reuse.** When a stream's dimensions and format haven't changed, the existing GPU texture is reused — no destroy/recreate cycle.
-4. **CPU upload first.** Initial implementation uses CPU buffer → wgpu texture upload. DMA-BUF GPU sharing (Path A) can be added later without API changes.
-5. **Renderer does not own stream lifetimes.** VideoManager owns streams; renderer only consumes textures.
+3. **Texture reuse.** When a stream's dimensions and format have not changed, a renderer integration may reuse its GPU texture. `wgpu-api::VideoManager` only reuses the logical texture ID; the renderer/backend owns the actual GPU resource.
+4. **CPU-copy first.** Dock's current application path copies mapped PipeWire pixels into CPU-owned storage and uploads selected frames through the renderer. DMA-BUF GPU sharing remains future work and is not implemented by `wgpu-api::VideoManager`.
+5. **Capture owns transport streams.** Dock's capture service owns portal/PipeWire stream lifetimes; renderer integrations consume owned frame data and do not own capture transport.
 
 ### Buffer Flow
 
 ```
-PipeWire → acquire buffer → copy to FrameBuffer → release buffer
-                                        ↓
-                              upload to GPU texture
-                                        ↓
-                              render frame
+Dock capture service → acquire mapped PipeWire buffer
+                    → validate and copy to owned CPU frame
+                    → release PipeWire buffer
+                    → renderer-owned upload and presentation
 ```
 
-The critical point: the PipeWire buffer is **released immediately** after copying. The FrameBuffer owns the pixel data independently.
+The critical point: the PipeWire buffer is **released immediately** after
+copying. The returned owned frame bytes remain valid independently of the
+PipeWire buffer; the renderer/backend owns the uploaded GPU resource.
 
 ## Consequences
 

@@ -233,15 +233,16 @@ pub enum PhysicsError {
 // Video/PipeWire Error
 // ---------------------------------------------------------------------------
 
-/// Errors related to video capture and PipeWire integration.
+/// Error categories for video/frame workflows and legacy PipeWire-facing APIs.
+///
+/// `wgpu-api` currently has no PipeWire transport implementation; these
+/// variants do not imply that `VideoManager` creates PipeWire contexts or owns
+/// PipeWire stream buffers. Integrations may map their transport failures to
+/// this compatibility error type when appropriate.
 ///
 /// # Ownership
-/// Created by the video subsystem when stream management, frame acquisition,
-/// or buffer handling fails.
-///
-/// # Invariants
-/// PipeWire buffers must be released promptly. Errors related to buffer
-/// lifetime violations are critical.
+/// Error values own their diagnostic data. The caller remains responsible for
+/// promptly releasing any transport buffer before returning an error.
 #[derive(Debug, Error)]
 pub enum VideoError {
     #[error("PipeWire context creation failed: {0}")]

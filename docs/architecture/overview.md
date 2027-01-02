@@ -4,7 +4,7 @@
 
 Dock is a **desktop application** that runs on Linux under Wayland. It has two main components:
 
-1. **`wgpu-api`** — A GPU rendering library with physics, video, and Wayland integration
+1. **`wgpu-api`** — A GPU rendering library with physics, renderer-facing video abstractions, and Wayland integration
 2. **`src/`** — The application layer that uses wgpu-api to build the dock
 
 The application layer also exposes renderer-independent generic window and
@@ -78,7 +78,7 @@ widget is selected.
 │       ▼              ▼              ▼                 ▼         │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌────────────────┐ │
 │  │   GPU    │  │  Layout  │  │  Video   │  │   Wayland      │ │
-│  │ Backend  │  │  (dock)  │  │(PipeWire)│  │  (windows)     │ │
+│  │ Backend  │  │  (dock)  │  │(generic) │  │  (windows)     │ │
 │  └──────────┘  └──────────┘  └──────────┘  └────────────────┘ │
 └─────────────────────────────────────────────────────────────────┘
                                 │
@@ -105,13 +105,22 @@ widget is selected.
 6. **Rendering**: Renderer traverses the scene graph, batches draw calls, submits to GPU
 7. **Presentation**: GPU frame is presented to the Wayland surface
 
-### Video Frame Cycle
+### Active PipeWire Preview Cycle
 
-1. **PipeWire**: Delivers new frame buffers from capture streams
-2. **VideoManager**: Acquires the latest frame, converts format if needed
-3. **GPU Upload**: Frame data is uploaded to a wgpu texture
-4. **Rendering**: Video texture is rendered as part of the scene graph
-5. **Buffer Release**: PipeWire buffer is returned for reuse
+1. **Portal and PipeWire**: The application capture service starts a stream and
+   receives a borrowed buffer on its owning PipeWire loop.
+2. **Validated copy**: `src/services/capture/frame.rs` validates packed row
+   geometry/crop metadata and copies pixels into owned CPU storage; the borrowed
+   PipeWire buffer is returned from the callback.
+3. **Preview policy**: `src/services/capture/preview_policy.rs` and the capture
+   service decide whether the selected stream receives full-resolution
+   processing or an inactive snapshot refresh.
+4. **GPU upload and rendering**: The application renderer uploads selected
+   copied pixels through renderer-owned resources and presents the preview.
+
+`wgpu-api/src/video.rs` exposes separate generic stream/frame state and
+normalized import scaffolding; the active Dock capture service does not use it
+as a PipeWire transport or frame adapter.
 
 ## Subsystem Dependencies
 

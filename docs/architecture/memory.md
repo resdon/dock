@@ -66,10 +66,11 @@ render targets exported for the caller's DMA-BUF pool.
 - **Import (PipeWire preview path)**: Not implemented. `src/services/pipewire_capture.rs`
   copies validated mapped PipeWire pixels into CPU-owned `Arc<[u8]>` data and
   the application renderer uploads selected frames/snapshots. The
-  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` declarations in
-  `wgpu-api/src/video.rs` are placeholders, not an active import pipeline;
-  their file descriptors are duplicated into `OwnedFd` wrappers and close through
-  Rust drop semantics.
+  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` declarations and the
+  normalized frame/importer types in `wgpu-api/src/video.rs` are scaffolding,
+  not an active import pipeline. The legacy descriptor owns a duplicated
+  `OwnedFd`; the normalized FD handles also close through Rust drop semantics,
+  but neither path retains a PipeWire buffer or imports a GPU resource.
 - Importing PipeWire DMA-BUFs would require negotiated formats/modifiers,
   explicit FD/resource ownership, and synchronization until GPU reads complete;
   it must not be added by treating a DMA-BUF as ordinary `mmap()`-able memory.

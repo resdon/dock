@@ -77,6 +77,23 @@
 //! - `zbus` — D-Bus communication with XDG Desktop Portal
 //! - `futures-util` — async stream handling
 
+use crate::services::capture::frame::{
+    copy_tightly_packed_frame, PipewireChunkInfo, PipewireVideoInfo,
+};
+use crate::services::capture::matching::{
+    find_stream_by_title as match_stream_by_title, strip_portal_hash, StreamTitleCandidate,
+};
+use crate::services::capture::portal::preferred_capture_size;
+use crate::services::capture::preview_policy::{
+    should_process_or_refresh_preview, should_process_pipewire_frame,
+    PREVIEW_SNAPSHOT_REFRESH_INTERVAL,
+};
+use crate::services::capture::session::{
+    close_portal_session, load_restore_token, portal_sessions_to_close, save_restore_token,
+};
+use crate::services::capture::stream_health::{
+    PipewireStreamActivity, PIPEWIRE_HEALTH_CHECK_INTERVAL,
+};
 use crate::services::lifecycle::{ServiceHealth, ServiceState};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -86,11 +103,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use futures_util::StreamExt;
-use zbus::zvariant::{OwnedVariant, Variant};
-use zbus::{Fd, OwnedObjectPath, Proxy};
+use zbus::{OwnedObjectPath, Proxy};
 
 use pipewire as pw;
+use pipewire_api::{parse_raw_video_format, raw_video_format_offer, FrameSize};
 use pw::properties::properties;
 use pw::spa::pod::Pod;
 
@@ -105,64 +121,6 @@ pub type NegotiatedVideoFormat = Option<(u32, u32, pw::spa::param::video::VideoF
 
 type CapturedWindowStream = (OwnedFd, u32, String, Option<(u32, u32)>, OwnedObjectPath);
 type CaptureWindowResults = (Vec<CapturedWindowStream>, Option<String>);
-
-const NO_PIPEWIRE_BUFFER_TIME: u64 = u64::MAX;
-const PIPEWIRE_ACTIVITY_PROOF_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
-const PIPEWIRE_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const PIPEWIRE_HEALTH_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
-
-struct PipewireStreamActivity {
-    started_at: Instant,
-    first_buffer_at_ms: AtomicU64,
-    last_buffer_at_ms: AtomicU64,
-}
-
-impl PipewireStreamActivity {
-    fn new() -> Self {
-        Self {
-            started_at: Instant::now(),
-            first_buffer_at_ms: AtomicU64::new(NO_PIPEWIRE_BUFFER_TIME),
-            last_buffer_at_ms: AtomicU64::new(NO_PIPEWIRE_BUFFER_TIME),
-        }
-    }
-
-    fn record_buffer(&self) {
-        self.record_buffer_at(self.started_at.elapsed());
-    }
-
-    fn record_buffer_at(&self, elapsed: std::time::Duration) {
-        let elapsed_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
-        let _ = self.first_buffer_at_ms.compare_exchange(
-            NO_PIPEWIRE_BUFFER_TIME,
-            elapsed_ms,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        self.last_buffer_at_ms.store(elapsed_ms, Ordering::Release);
-    }
-
-    fn is_stalled(&self) -> bool {
-        let now = self.started_at.elapsed();
-        let first = self.first_buffer_at_ms.load(Ordering::Acquire);
-        let last = self.last_buffer_at_ms.load(Ordering::Acquire);
-        should_recover_silent_pipewire_stream(
-            (first != NO_PIPEWIRE_BUFFER_TIME).then(|| std::time::Duration::from_millis(first)),
-            (last != NO_PIPEWIRE_BUFFER_TIME).then(|| std::time::Duration::from_millis(last)),
-            now,
-        )
-    }
-
-    #[cfg(test)]
-    fn is_stalled_at(&self, now: std::time::Duration) -> bool {
-        let first = self.first_buffer_at_ms.load(Ordering::Acquire);
-        let last = self.last_buffer_at_ms.load(Ordering::Acquire);
-        should_recover_silent_pipewire_stream(
-            (first != NO_PIPEWIRE_BUFFER_TIME).then(|| std::time::Duration::from_millis(first)),
-            (last != NO_PIPEWIRE_BUFFER_TIME).then(|| std::time::Duration::from_millis(last)),
-            now,
-        )
-    }
-}
 
 /// Frame data from a single PipeWire capture stream.
 ///
@@ -383,14 +341,6 @@ impl FrameReadyNotifier {
     }
 }
 
-fn should_process_pipewire_frame(
-    popup_open: bool,
-    selected_node_id: u64,
-    stream_node_id: u32,
-) -> bool {
-    popup_open && selected_node_id == u64::from(stream_node_id)
-}
-
 fn should_recover_stream_state(new_state: &pw::stream::StreamState, was_ready: bool) -> bool {
     matches!(new_state, pw::stream::StreamState::Error(_))
         || (was_ready && matches!(new_state, pw::stream::StreamState::Unconnected))
@@ -398,16 +348,6 @@ fn should_recover_stream_state(new_state: &pw::stream::StreamState, was_ready: b
 
 fn portal_probe_succeeded<E>(result: &Result<bool, E>) -> bool {
     matches!(result, Ok(true))
-}
-
-fn should_recover_silent_pipewire_stream(
-    first_buffer_at: Option<std::time::Duration>,
-    last_buffer_at: Option<std::time::Duration>,
-    now: std::time::Duration,
-) -> bool {
-    matches!((first_buffer_at, last_buffer_at), (Some(first), Some(last))
-        if last.saturating_sub(first) >= PIPEWIRE_ACTIVITY_PROOF_WINDOW
-            && now.saturating_sub(last) >= PIPEWIRE_STALL_TIMEOUT)
 }
 
 fn request_stalled_selected_stream_shutdown(
@@ -458,16 +398,6 @@ fn stream_worker_finished(stream: &StreamFrameData) -> bool {
         .thread_handle
         .try_lock()
         .is_some_and(|handle| handle.as_ref().is_some_and(|worker| worker.is_finished()))
-}
-
-const PREVIEW_SNAPSHOT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn should_process_or_refresh_preview(
-    is_selected: bool,
-    has_preview_snapshot: bool,
-    refresh_due: bool,
-) -> bool {
-    is_selected || !has_preview_snapshot || refresh_due
 }
 
 fn publish_preview_snapshot(
@@ -1675,102 +1605,12 @@ impl PipewireCaptureService {
         Some(frames[idx].node_id)
     }
 
-    /// Normalize a window title for comparison across sources.
-    ///
-    /// Wayland foreign_toplevel and the XDG Desktop Portal may report the same
-    /// window title with different character encodings:
-    /// - Wayland may escape quotes as `\"` while the portal sends raw `"`
-    /// - Wayland may represent zero-width spaces as `\u{200b}` (Debug format)
-    ///   while the portal sends the actual Unicode character
-    ///
-    /// This function normalizes both so they compare equal.
     fn normalize_title(title: &str) -> String {
-        let mut result = String::with_capacity(title.len());
-        let chars: Vec<char> = title.chars().collect();
-        let len = chars.len();
-        let mut i = 0;
-        while i < len {
-            if chars[i] == '\\' && i + 1 < len {
-                let next = chars[i + 1];
-                match next {
-                    '"' => {
-                        result.push('"');
-                        i += 2;
-                    }
-                    'n' => {
-                        result.push('\n');
-                        i += 2;
-                    }
-                    't' => {
-                        result.push('\t');
-                        i += 2;
-                    }
-                    '\\' => {
-                        result.push('\\');
-                        i += 2;
-                    }
-                    'u' if i + 6 < len && chars[i + 2] == '{' => {
-                        // Try to parse \u{XXXX} escape sequence
-                        let end = (i + 3..=i + 6).find(|&j| chars[j] == '}');
-                        if let Some(brace_end) = end {
-                            let hex_str: String = chars[i + 3..brace_end].iter().collect();
-                            if let Ok(code) = u32::from_str_radix(&hex_str, 16) {
-                                if let Some(ch) = char::from_u32(code) {
-                                    result.push(ch);
-                                    i = brace_end + 1;
-                                    continue;
-                                }
-                            }
-                        }
-                        // Not a valid escape, keep as-is
-                        result.push(chars[i]);
-                        i += 1;
-                    }
-                    _ => {
-                        // Not a recognized escape, keep as-is
-                        result.push(chars[i]);
-                        i += 1;
-                    }
-                }
-            } else {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-        result
+        crate::services::capture::matching::normalize_title(title)
     }
 
-    /// Strip the XDG Desktop Portal hash suffix from a PipeWire stream title.
-    ///
-    /// The portal appends a unique 32-character hex ID in parentheses to distinguish
-    /// windows with identical titles, e.g. "dock (8f06968d...)". Title matching
-    /// strips this suffix so "dock" matches "dock (hash)".
-    ///
-    /// Returns the original title if no hash suffix is found.
-    ///
-    /// **FIX**: Returns an owned `String` with trailing whitespace trimmed, so that
-    /// "dock – ``` " (with trailing space) matches the Wayland title "dock – ```"
-    /// exactly. The previous `&str` return type couldn't trim without allocating.
-    ///
-    /// Also normalizes escaped quotes and Unicode escapes so portal titles match
-    /// Wayland titles that may use different character encodings.
     fn strip_portal_hash(title: &str) -> String {
-        // Find the last " (" that starts a hex-only parenthesized suffix
-        if let Some(pos) = title.rfind(" (") {
-            let suffix = &title[pos + 2..];
-            if suffix.ends_with(')') {
-                let inner = &suffix[..suffix.len() - 1];
-                // Check if it looks like a hex hash (32 hex chars = SHA-1 token from portal)
-                if inner.len() == 32 && inner.chars().all(|c| c.is_ascii_hexdigit()) {
-                    // Trim trailing whitespace and normalize so "dock – ``` " matches "dock – ```"
-                    let stripped = title[..pos].trim_end().to_string();
-                    let normalized = Self::normalize_title(&stripped);
-                    return normalized;
-                }
-            }
-        }
-
-        Self::normalize_title(title)
+        crate::services::capture::matching::strip_portal_hash(title)
     }
 
     /// Find the PipeWire stream index that matches a Wayland window title.
@@ -1807,198 +1647,24 @@ impl PipewireCaptureService {
         window_id: Option<u32>,
         app_id: &Option<String>,
     ) -> Option<usize> {
-        if title.is_empty() {
-            return None;
-        }
-        // Use timeout — if the monitor holds stream_frames, skip
         let frames = self
             .stream_frames
             .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))?;
-        // Normalize the Wayland title so escaped quotes and Unicode match portal titles
-        let normalized_title = Self::normalize_title(title);
-        let title_lower = normalized_title.to_lowercase();
-
-        // Helper: skip streams bound to other windows.
-        // A stream with window_id=Some is bound to a specific window.
-        // Title-based matching should not steal it unless it's bound to
-        // the SAME window we're querying for.
-        //
-        // If the stream's window_id is stale (no longer in the window_ids
-        // map), the stream is still alive and producing frames — the window
-        // just closed and reopened with a new ID. Allow title matching to
-        // use such streams so thumbnails reappear for reopened windows.
-        let should_skip_bound = |stream: &StreamFrameData, window_id: Option<u32>| -> bool {
-            let stream_wid = stream
-                .window_id
-                .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-                .and_then(|g| *g);
-            if let Some(sw) = stream_wid {
-                if let Some(query_wid) = window_id {
-                    // Only skip if bound to a DIFFERENT window
-                    sw != query_wid
-                } else {
-                    // No window_id provided — skip all bound streams
-                    true
-                }
-            } else {
-                // No window_id on this stream — available for title matching
-                false
-            }
-        };
-        // Helper: skip streams from a different app. Title matching should never
-        // assign a stream from one app to a window from another app, even if the
-        // titles happen to match. This prevents cross-app frame mixing.
-        let should_skip_different_app = |stream: &StreamFrameData| -> bool {
-            match (app_id, &stream.app_id) {
-                (Some(query_app), Some(stream_app)) => query_app != stream_app,
-                (Some(_), None) => false, // Stream has no app_id — allow match
-                (None, Some(_)) => false, // Query has no app_id — allow match
-                (None, None) => false,
-            }
-        };
-
-        // Try exact match first (compare against the title-without-hash)
-        for (i, stream) in frames.iter().enumerate() {
-            if exclude.contains(&i) {
-                continue;
-            }
-            if should_skip_bound(stream, window_id) {
-                continue;
-            }
-            if should_skip_different_app(stream) {
-                continue;
-            }
-            let pw_title = Self::strip_portal_hash(&stream.title);
-            if pw_title == normalized_title {
-                return Some(i);
-            }
-        }
-        // Try case-insensitive partial match (skip empty titles).
-        // For short single-word titles (<=4 chars), skip partial match to avoid false positives
-        // like "dock" matching "[1/2] resdon@archlinux:~/m.2/Rust/dock" where "dock" appears
-        // as a substring in a file path rather than as the actual window title.
-        let title_words: Vec<&str> = title_lower.split_whitespace().collect();
-        let is_short_single_word = title_words.len() <= 1 && title.len() <= 4;
-        if !is_short_single_word {
-            for (i, stream) in frames.iter().enumerate() {
-                if exclude.contains(&i) {
-                    continue;
-                }
-                if should_skip_bound(stream, window_id) {
-                    continue;
-                }
-                if should_skip_different_app(stream) {
-                    continue;
-                }
-                if stream.title.is_empty() {
-                    continue;
-                }
-                let pw_title = Self::strip_portal_hash(&stream.title);
-                let pw_lower = pw_title.to_lowercase();
-                let contains = pw_lower.contains(&title_lower) || title_lower.contains(&pw_lower);
-                if contains {
-                    return Some(i);
-                }
-            }
-        }
-        // Try startswith match: check if the stream title starts with the window title.
-        // This is safe even for short single-word titles because a prefix match is much
-        // stronger than a substring match — "dock" starting "dock – ```" is a legitimate
-        // match, whereas "dock" inside "/path/to/dock" would not startwith "dock".
-        // Runs for all titles, including short single-word titles that skipped partial match.
-        for (i, stream) in frames.iter().enumerate() {
-            if exclude.contains(&i) {
-                continue;
-            }
-            if should_skip_bound(stream, window_id) {
-                continue;
-            }
-            if should_skip_different_app(stream) {
-                continue;
-            }
-            if stream.title.is_empty() {
-                continue;
-            }
-            let pw_title = Self::strip_portal_hash(&stream.title);
-            let pw_lower = pw_title.to_lowercase();
-            if pw_lower.starts_with(&title_lower) {
-                return Some(i);
-            }
-        }
-        // Try prefix matching: compare first N words to handle truncated titles.
-        // Only use prefix matching when the title has at least 3 words (short titles like
-        // "Untitled" would falsely match anything).
-        if title_words.len() >= 3 {
-            let prefix_count = title_words.len().min(3);
-            for (i, stream) in frames.iter().enumerate() {
-                if exclude.contains(&i) {
-                    continue;
-                }
-                if should_skip_bound(stream, window_id) {
-                    continue;
-                }
-                if should_skip_different_app(stream) {
-                    continue;
-                }
-                if stream.title.is_empty() {
-                    continue;
-                }
-                let pw_title = Self::strip_portal_hash(&stream.title);
-                let pw_lower = pw_title.to_lowercase();
-                let pw_words: Vec<&str> = pw_lower.split_whitespace().collect();
-                if pw_words.is_empty() {
-                    continue;
-                }
-                let pw_prefix_count = pw_words.len().min(prefix_count);
-                if pw_prefix_count >= 2 {
-                    let mut matches = 0;
-                    for j in 0..pw_prefix_count {
-                        if title_words[j] == pw_words[j] {
-                            matches += 1;
-                        }
-                    }
-                    if matches >= 2 {
-                        return Some(i);
-                    }
-                }
-            }
-        }
-        // Try matching by checking if any word from the title appears in the PipeWire title.
-        // Only use words longer than 4 chars to avoid false matches on common short words
-        // like "the", "tab", "new", etc.
-        let title_words: Vec<&str> = title_lower
-            .split_whitespace()
-            .filter(|w| w.len() > 4)
+        let candidates: Vec<_> = frames
+            .iter()
+            .enumerate()
+            .map(|(index, stream)| StreamTitleCandidate {
+                index,
+                title: &stream.title,
+                window_id: stream
+                    .window_id
+                    .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
+                    .and_then(|bound_window_id| *bound_window_id),
+                app_id: stream.app_id.as_deref(),
+            })
             .collect();
-        if !title_words.is_empty() {
-            for (i, stream) in frames.iter().enumerate() {
-                if exclude.contains(&i) {
-                    continue;
-                }
-                if should_skip_bound(stream, window_id) {
-                    continue;
-                }
-                if should_skip_different_app(stream) {
-                    continue;
-                }
-                if stream.title.is_empty() {
-                    continue;
-                }
-                let pw_title = Self::strip_portal_hash(&stream.title);
-                let pw_lower = pw_title.to_lowercase();
-                for word in &title_words {
-                    if pw_lower.contains(word) {
-                        return Some(i);
-                    }
-                }
-            }
-        }
-        // No last resort fallback: if no title match was found, return None.
-        // Previously, we would match any unbound stream when there was exactly
-        // one available. This caused cross-app frame mixing — e.g., pcmanfm
-        // would get Edge's stream just because it was the only unbound one.
-        // It is better to show no frame than the wrong frame.
-        None
+
+        match_stream_by_title(title, &candidates, exclude, window_id, app_id.as_deref())
     }
 }
 
@@ -2110,7 +1776,7 @@ pub async fn init_capture_service(
                 .window_ids
                 .try_lock_for(std::time::Duration::from_millis(50))
                 .and_then(|map| {
-                    let clean_title = PipewireCaptureService::strip_portal_hash(&title);
+                    let clean_title = strip_portal_hash(&title);
                     map.get(&clean_title).cloned()
                 });
             let matched_ids = ids.as_ref().and_then(|v| {
@@ -2125,12 +1791,11 @@ pub async fn init_capture_service(
                     // Count how many streams with this title (hash-stripped) appear
                     // before this index in the chooser file. That count tells us which
                     // unbound ID to pick from the sorted window_ids vec.
-                    let clean_title_for_count = PipewireCaptureService::strip_portal_hash(&title);
+                    let clean_title_for_count = strip_portal_hash(&title);
                     let mut same_title_count_before = 0;
                     for ci in 0..idx {
                         if let Some(chooser_title) = chooser_titles.get(ci) {
-                            let chooser_clean =
-                                PipewireCaptureService::strip_portal_hash(chooser_title);
+                            let chooser_clean = strip_portal_hash(chooser_title);
                             if chooser_clean == clean_title_for_count {
                                 same_title_count_before += 1;
                             }
@@ -2236,48 +1901,6 @@ pub async fn init_capture_service(
     Ok(())
 }
 
-/// Generate a unique handle token for D-Bus portal requests.
-///
-/// Each portal method call requires a unique handle token to correlate
-/// requests with response signals. Uses a monotonically increasing counter.
-fn next_token() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("dock_{}", n)
-}
-
-/// Path where the XDG Desktop Portal restore token is stored.
-///
-/// The token allows the portal to remember screen capture permission across
-/// restarts, bypassing the confirmation dialog. Note: the wlr portal uses
-/// `persist_mode=2` internally, so this file may not be used in practice.
-const RESTORE_TOKEN_PATH: &str = ".config/dock/pipewire_restore_token";
-
-/// Load the saved restore token from `~/.config/dock/pipewire_restore_token`.
-///
-/// Returns `None` if the file doesn't exist or can't be read.
-fn load_restore_token() -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
-    let path = format!("{}/{}", home, RESTORE_TOKEN_PATH);
-    std::fs::read_to_string(&path).ok()
-}
-
-/// Save the restore token to `~/.config/dock/pipewire_restore_token`.
-///
-/// Creates the directory if it doesn't exist. Silently ignores errors.
-fn save_restore_token(token: &str) {
-    let home = match std::env::var("HOME") {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-    let dir = format!("{}/.config/dock", home);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let _ = std::fs::write(format!("{}/pipewire_restore_token", dir), token);
-}
-
 /// Create a new XDG Desktop Portal session via D-Bus.
 ///
 /// A session is the first step in the ScreenCast portal flow. It returns an
@@ -2289,136 +1912,7 @@ async fn create_session(
     connection: &zbus::Connection,
     desktop: &Proxy<'_>,
 ) -> Result<OwnedObjectPath, Box<dyn std::error::Error + Send + Sync>> {
-    let handle_token = next_token();
-    let session_handle_token = next_token();
-
-    let unique = connection
-        .unique_name()
-        .unwrap()
-        .as_str()
-        .trim_start_matches(':');
-    let bus_name = unique.replace('.', "_");
-    let request_path = format!(
-        "/org/freedesktop/portal/desktop/request/{}/{}",
-        bus_name, handle_token
-    );
-
-    let request = Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        request_path.as_str(),
-        "org.freedesktop.portal.Request",
-    )
-    .await?;
-
-    let mut signal = request.receive_signal("Response").await?;
-
-    let options: HashMap<String, Variant<'_>> = HashMap::from([
-        (
-            "handle_token".to_string(),
-            Variant::Str(handle_token.as_str().into()),
-        ),
-        (
-            "session_handle_token".to_string(),
-            Variant::Str(session_handle_token.as_str().into()),
-        ),
-        (
-            "desktop_file".to_string(),
-            Variant::Str("list-widget.desktop".into()),
-        ),
-    ]);
-
-    desktop.call_method("CreateSession", &(options,)).await?;
-
-    let sig_opt = tokio::time::timeout(std::time::Duration::from_secs(10), signal.next())
-        .await
-        .map_err(|_| "CreateSession timed out waiting for Response signal")?;
-    let sig = sig_opt.ok_or("Signal stream ended")?;
-
-    let (response, session_path): (u32, OwnedObjectPath) = match sig.body().deserialize() {
-        Ok(result) => result,
-        Err(_) => {
-            let (resp, props) = match sig
-                .body()
-                .deserialize::<(u32, HashMap<String, OwnedVariant>)>()
-            {
-                Ok(result) => result,
-                Err(e) => {
-                    tracing::warn!("Failed to deserialize portal response: {}", e);
-                    return Err("Failed to parse portal CreateSession response".into());
-                }
-            };
-            if let Some(val) = props.get("session_handle") {
-                if let Variant::Str(s) = &**val {
-                    if let Ok(path) = OwnedObjectPath::try_from(s.as_str()) {
-                        if resp != 0 {
-                            return Err(format!("Session creation failed: {}", resp).into());
-                        }
-                        return Ok(path);
-                    } else {
-                        tracing::warn!("Invalid session path in portal response");
-                    }
-                }
-            }
-            if let Some(val) = props.get("session") {
-                if let Variant::ObjectPath(path) = &**val {
-                    if resp != 0 {
-                        return Err(format!("Session creation failed: {}", resp).into());
-                    }
-                    return Ok(OwnedObjectPath::from(path.clone()));
-                }
-            }
-            return Err("No session path in portal response dict".into());
-        }
-    };
-    if response != 0 {
-        return Err(format!("Session creation failed: {}", response).into());
-    }
-    Ok(session_path)
-}
-
-async fn close_portal_session(connection: &zbus::Connection, session: &OwnedObjectPath) {
-    let proxy = match Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        session.as_str(),
-        "org.freedesktop.portal.Session",
-    )
-    .await
-    {
-        Ok(proxy) => proxy,
-        Err(error) => {
-            tracing::debug!(session = %session, %error, "Failed to create portal session close proxy");
-            return;
-        }
-    };
-
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        proxy.call_method("Close", &()),
-    )
-    .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => {
-            tracing::debug!(session = %session, %error, "Failed to close portal session");
-        }
-        Err(_) => {
-            tracing::warn!(session = %session, "Timed out closing portal session");
-        }
-    }
-}
-
-fn portal_sessions_to_close(
-    removed_sessions: impl IntoIterator<Item = OwnedObjectPath>,
-    active_sessions: impl IntoIterator<Item = OwnedObjectPath>,
-) -> Vec<OwnedObjectPath> {
-    let active_sessions: HashSet<_> = active_sessions.into_iter().collect();
-    let mut seen = HashSet::new();
-    removed_sessions
-        .into_iter()
-        .filter(|session| !active_sessions.contains(session) && seen.insert(session.clone()))
-        .collect()
+    crate::services::capture::portal::create_session(connection, desktop).await
 }
 
 /// Call `SelectSources` on the XDG Desktop Portal to select capture sources.
@@ -2439,71 +1933,8 @@ async fn select_sources(
     session: &OwnedObjectPath,
     restore_token: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let handle_token = next_token();
-
-    let unique = connection
-        .unique_name()
-        .ok_or("No unique D-Bus name")?
-        .as_str()
-        .trim_start_matches(':');
-    let bus_name = unique.replace('.', "_");
-    let request_path = format!(
-        "/org/freedesktop/portal/desktop/request/{}/{}",
-        bus_name, handle_token
-    );
-
-    let request = Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        request_path.as_str(),
-        "org.freedesktop.portal.Request",
-    )
-    .await?;
-
-    let mut signal = request.receive_signal("Response").await?;
-
-    // Build options — restore_token must be on SelectSources, not Start,
-    // to bypass the portal confirmation dialog.
-    let mut options: HashMap<String, Variant<'_>> = HashMap::from([
-        (
-            "handle_token".to_string(),
-            Variant::Str(handle_token.as_str().into()),
-        ),
-        ("types".to_string(), Variant::U32(3)), // monitor (1) + window (2)
-        ("multiple".to_string(), Variant::Bool(true)),
-        ("cursor_mode".to_string(), Variant::U32(1)),
-        ("persist_mode".to_string(), Variant::U32(2)),
-    ]);
-    if let Some(token) = restore_token {
-        options.insert("restore_token".to_string(), Variant::Str(token.into()));
-    }
-
-    desktop
-        .call_method("SelectSources", &(session, options))
-        .await?;
-
-    // Wait for the response signal with a timeout to prevent the portal from
-    // hanging indefinitely (e.g., when certain windows like pcmanfm-qt cause
-    // the wlr portal to stall).
-    let sig_opt = tokio::time::timeout(std::time::Duration::from_secs(10), signal.next())
+    crate::services::capture::portal::select_sources(connection, desktop, session, restore_token)
         .await
-        .map_err(|_| "SelectSources timed out waiting for Response signal")?;
-    let sig = sig_opt.ok_or("SelectSources signal stream ended")?;
-    let response: u32 = if let Ok((r,)) = sig.body().deserialize::<(u32,)>() {
-        r
-    } else if let Ok((r, _props)) = sig
-        .body()
-        .deserialize::<(u32, HashMap<String, OwnedVariant>)>()
-    {
-        r
-    } else {
-        tracing::warn!("Failed to deserialize SelectSources response");
-        return Err("Failed to parse SelectSources response".into());
-    };
-    if response != 0 {
-        return Err(format!("SelectSources canceled (response={})", response).into());
-    }
-    Ok(())
 }
 
 /// Call `Start` on the XDG Desktop Portal to begin screen capture.
@@ -2527,142 +1958,7 @@ async fn start_capture(
     ),
     Box<dyn std::error::Error + Send + Sync>,
 > {
-    let handle_token = next_token();
-
-    let unique = connection
-        .unique_name()
-        .ok_or("No unique D-Bus name")?
-        .as_str()
-        .trim_start_matches(':');
-    let bus_name = unique.replace('.', "_");
-    let request_path = format!(
-        "/org/freedesktop/portal/desktop/request/{}/{}",
-        bus_name, handle_token
-    );
-
-    let request = Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        request_path.as_str(),
-        "org.freedesktop.portal.Request",
-    )
-    .await?;
-
-    let mut signal = request.receive_signal("Response").await?;
-
-    let options: HashMap<String, Variant<'_>> = HashMap::from([(
-        "handle_token".to_string(),
-        Variant::Str(handle_token.as_str().into()),
-    )]);
-
-    desktop
-        .call_method("Start", &(session, handle_token.as_str(), options))
-        .await?;
-
-    // Wait for the Start response signal with a timeout to prevent the portal
-    // from hanging indefinitely (e.g., when certain windows like pcmanfm-qt
-    // cause the wlr portal to stall).
-    let sig_opt = tokio::time::timeout(std::time::Duration::from_secs(10), signal.next())
-        .await
-        .map_err(|_| "Start timed out waiting for Response signal")?;
-    let sig = sig_opt.ok_or("Start signal stream ended")?;
-    let (response, props): (u32, HashMap<String, OwnedVariant>) = sig.body().deserialize()?;
-
-    if response != 0 {
-        return Err(format!("Start failed: {}", response).into());
-    }
-
-    let mut streams = Vec::new();
-    let mut restore_token = None;
-
-    for (key, val) in &props {
-        if key == "streams" {
-            if let Variant::Array(arr) = &**val {
-                for item in arr.inner() {
-                    if let Variant::Structure(tup) = item {
-                        let mut node_id = 0u32;
-                        let mut stream_props = HashMap::new();
-                        let mut stream_size = None;
-                        for (i, field) in tup.fields().iter().enumerate() {
-                            match field {
-                                Variant::U32(id) if i == 0 => {
-                                    node_id = *id;
-                                }
-                                Variant::Dict(dict) if i == 1 => {
-                                    for (k, v) in dict.iter() {
-                                        if let Variant::Str(key_str) = k {
-                                            if key_str == "size" {
-                                                stream_size = parse_portal_stream_size(v);
-                                            }
-                                            stream_props
-                                                .insert(key_str.to_string(), format!("{}", v));
-                                        }
-                                    }
-                                }
-                                Variant::Array(dict_arr) if i == 1 => {
-                                    for entry in dict_arr.inner() {
-                                        if let Variant::Structure(entry_tup) = entry {
-                                            let mut entry_key = String::new();
-                                            let mut entry_val = String::new();
-                                            for (j, f) in entry_tup.fields().iter().enumerate() {
-                                                match f {
-                                                    Variant::Str(s) if j == 0 => {
-                                                        entry_key = s.to_string();
-                                                    }
-                                                    _ if j == 1 => {
-                                                        if entry_key == "size" {
-                                                            stream_size =
-                                                                parse_portal_stream_size(f);
-                                                        }
-                                                        entry_val = format!("{}", f);
-                                                    }
-                                                    _ => {}
-                                                }
-                                            }
-                                            if !entry_key.is_empty() {
-                                                stream_props.insert(entry_key, entry_val);
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        streams.push((node_id, stream_props, stream_size));
-                    }
-                }
-            }
-        } else if key == "restore_token" {
-            if let Variant::Str(s) = &**val {
-                restore_token = Some(s.to_string());
-            }
-        }
-    }
-
-    Ok((streams, restore_token))
-}
-
-fn parse_portal_stream_size(value: &Variant<'_>) -> Option<(u32, u32)> {
-    let Variant::Structure(size) = value else {
-        return None;
-    };
-    let fields = size.fields();
-    let width = match fields.first()? {
-        Variant::I32(value) => u32::try_from(*value).ok()?,
-        Variant::U32(value) => *value,
-        _ => return None,
-    };
-    let height = match fields.get(1)? {
-        Variant::I32(value) => u32::try_from(*value).ok()?,
-        Variant::U32(value) => *value,
-        _ => return None,
-    };
-    (width > 0 && height > 0).then_some((width, height))
-}
-
-fn preferred_capture_size(size: Option<(u32, u32)>) -> (u32, u32) {
-    size.filter(|(width, height)| (1..=7680).contains(width) && (1..=4320).contains(height))
-        .unwrap_or((1920, 1080))
+    crate::services::capture::portal::start_capture(connection, desktop, session).await
 }
 
 /// Open a PipeWire remote connection via the XDG Desktop Portal.
@@ -2675,30 +1971,7 @@ async fn open_pipewire_remote(
     desktop: &Proxy<'_>,
     session: &OwnedObjectPath,
 ) -> Result<OwnedFd, Box<dyn std::error::Error + Send + Sync>> {
-    let handle_token = next_token();
-
-    let options: HashMap<String, Variant<'_>> = HashMap::from([(
-        "handle_token".to_string(),
-        Variant::Str(handle_token.as_str().into()),
-    )]);
-
-    let msg = desktop
-        .call_method("OpenPipeWireRemote", &(session, options))
-        .await?;
-
-    let body = msg.body();
-    let fd_val: Fd<'_> = body
-        .deserialize()
-        .map_err(|_e| "Failed to deserialize PipeWire FD")?;
-
-    let owned_fd = match fd_val {
-        Fd::Borrowed(borrowed) => borrowed
-            .try_clone_to_owned()
-            .map_err(|_e| "Failed to clone file descriptor")?,
-        Fd::Owned(owned) => owned,
-    };
-
-    Ok(owned_fd)
+    crate::services::capture::portal::open_pipewire_remote(desktop, session).await
 }
 
 /// Probe the portal to discover how many windows are available for capture.
@@ -2880,7 +2153,7 @@ async fn capture_windows_range(
 /// Each thread runs its own `MainLoopRc` and continuously receives video
 /// buffers from the PipeWire node. The thread:
 /// 1. Creates a PipeWire context and connects via the provided FD
-/// 2. Creates a stream with format negotiation (BGRx/BGRA/RGBA/RGB, up to 8K@60fps)
+/// 2. Creates a stream with format negotiation (BGRx/BGRA/RGBA/RGB, up to 8K@75fps)
 /// 3. Registers listeners for state changes, format negotiation, and buffer processing
 /// 4. Enters an infinite loop iterating the main loop with a 13ms timeout (~75fps)
 ///
@@ -3008,41 +2281,29 @@ fn spawn_stream_thread(
                     return;
                 }
 
-                let (media_type, media_subtype) =
-                    match pw::spa::param::format_utils::parse_format(param) {
-                        Ok(v) => v,
-                        Err(_) => return,
-                    };
-
-                if media_type != pw::spa::param::format::MediaType::Video
-                    || media_subtype != pw::spa::param::format::MediaSubtype::Raw
-                {
+                let Some(format) = parse_raw_video_format(param.as_bytes()) else {
                     return;
+                };
+                let format_id = pw::spa::param::video::VideoFormat::from_raw(format.format_id as _);
+                if let Some(mut guard) = format_info_for_param.try_lock() {
+                    guard.replace((format.width, format.height, format_id));
                 }
-
-                let mut format = pw::spa::param::video::VideoInfoRaw::new();
-                if format.parse(param).is_ok() {
-                    if let Some(mut guard) = format_info_for_param.try_lock() {
-                        guard.replace((format.size().width, format.size().height, format.format()));
-                    }
-                    crate::diagnostics::pipewire_debug(format_args!(
-                        "format negotiated stream_index={} node_id={} title={:?} dimensions={}x{} format={:?}",
-                        stream_idx_for_log,
-                        node_id,
-                        title_for_param,
-                        format.size().width,
-                        format.size().height,
-                        format.format()
-                    ));
-                    if let Some(crop_meta_param) =
-                        pw::spa::pod::Pod::from_bytes(&crop_meta_param_bytes)
-                    {
-                        let mut metadata_params = [crop_meta_param];
-                        let _ = stream.update_params(&mut metadata_params);
-                    }
-                    if stream.set_active(true).is_ok() {
-                        ready_flag_for_param.store(true, Ordering::Release);
-                    }
+                crate::diagnostics::pipewire_debug(format_args!(
+                    "format negotiated stream_index={} node_id={} title={:?} dimensions={}x{} format={:?}",
+                    stream_idx_for_log,
+                    node_id,
+                    title_for_param,
+                    format.width,
+                    format.height,
+                    format_id
+                ));
+                if let Some(crop_meta_param) = pw::spa::pod::Pod::from_bytes(&crop_meta_param_bytes)
+                {
+                    let mut metadata_params = [crop_meta_param];
+                    let _ = stream.update_params(&mut metadata_params);
+                }
+                if stream.set_active(true).is_ok() {
+                    ready_flag_for_param.store(true, Ordering::Release);
                 }
             })
             .process(move |stream, _| {
@@ -3352,69 +2613,35 @@ fn spawn_stream_thread(
             .register()
             .unwrap();
 
-        // Build format parameter bytes, preferring the size reported for this
-        // portal stream while allowing PipeWire to negotiate another supported size.
+        // Build a raw-video format offer, preserving the portal's preferred size
+        // while allowing PipeWire to negotiate another supported size.
         let (preferred_width, preferred_height) = preferred_capture_size(preferred_size);
-        let obj = pw::spa::pod::object!(
-            pw::spa::utils::SpaTypes::ObjectParamFormat,
-            pw::spa::param::ParamType::EnumFormat,
-            pw::spa::pod::property!(
-                pw::spa::param::format::FormatProperties::MediaType,
-                Id,
-                pw::spa::param::format::MediaType::Video
-            ),
-            pw::spa::pod::property!(
-                pw::spa::param::format::FormatProperties::MediaSubtype,
-                Id,
-                pw::spa::param::format::MediaSubtype::Raw
-            ),
-            pw::spa::pod::property!(
-                pw::spa::param::format::FormatProperties::VideoFormat,
-                Choice,
-                Enum,
-                Id,
-                pw::spa::param::video::VideoFormat::BGRx,
-                pw::spa::param::video::VideoFormat::BGRA,
-                pw::spa::param::video::VideoFormat::RGBA,
-                pw::spa::param::video::VideoFormat::RGB,
-            ),
-            pw::spa::pod::property!(
-                pw::spa::param::format::FormatProperties::VideoSize,
-                Choice,
-                Range,
-                Rectangle,
-                pw::spa::utils::Rectangle {
-                    width: preferred_width,
-                    height: preferred_height
-                },
-                pw::spa::utils::Rectangle {
-                    width: 1,
-                    height: 1
-                },
-                pw::spa::utils::Rectangle {
-                    width: 7680,
-                    height: 4320
-                }
-            ),
-            pw::spa::pod::property!(
-                pw::spa::param::format::FormatProperties::VideoFramerate,
-                Choice,
-                Range,
-                Fraction,
-                pw::spa::utils::Fraction { num: 75, denom: 1 },
-                pw::spa::utils::Fraction { num: 0, denom: 1 },
-                pw::spa::utils::Fraction { num: 75, denom: 1 }
-            ),
-        );
-        let values: Vec<u8> = pw::spa::pod::serialize::PodSerializer::serialize(
-            std::io::Cursor::new(Vec::new()),
-            &pw::spa::pod::Value::Object(obj),
-        )
-        .unwrap()
-        .0
-        .into_inner();
-
-        let mut stream_params = vec![Pod::from_bytes(&values).unwrap()];
+        let values = match raw_video_format_offer(FrameSize::new(preferred_width, preferred_height))
+        {
+            Ok(values) => values,
+            Err(error) => {
+                tracing::warn!(
+                    target: "dock::services::pipewire_capture",
+                    stream_index = stream_idx_for_log,
+                    node_id,
+                    title = %title_for_log,
+                    %error,
+                    "Failed to serialize PipeWire raw-video format offer"
+                );
+                return;
+            }
+        };
+        let Some(format_offer) = Pod::from_bytes(&values) else {
+            tracing::warn!(
+                target: "dock::services::pipewire_capture",
+                stream_index = stream_idx_for_log,
+                node_id,
+                title = %title_for_log,
+                "Serialized PipeWire raw-video format offer was invalid"
+            );
+            return;
+        };
+        let mut stream_params = vec![format_offer];
         if stream
             .connect(
                 pw::spa::utils::Direction::Input,
@@ -5174,184 +4401,6 @@ fn make_preview_snapshot(
     ))
 }
 
-/// Copy a PipeWire video chunk into tightly packed pixel rows, trimming uniform black borders.
-///
-/// PipeWire's chunk offset and stride can vary between buffers. Downstream GPU
-/// uploads and CPU conversion expect rows to be contiguous, so padded rows are
-/// compacted while already-packed frames retain a single-copy fast path. After
-/// applying valid crop metadata, fully black edge rows and columns are removed.
-struct PipewireChunkInfo {
-    offset: usize,
-    size: usize,
-    stride: i32,
-}
-
-struct PipewireVideoInfo {
-    width: u32,
-    height: u32,
-    format: pw::spa::param::video::VideoFormat,
-    crop: Option<(i32, i32, u32, u32)>,
-}
-
-fn copy_tightly_packed_frame(
-    samples: &[u8],
-    chunk: PipewireChunkInfo,
-    video: PipewireVideoInfo,
-) -> Option<(u32, u32, Arc<[u8]>)> {
-    let PipewireChunkInfo {
-        offset,
-        size,
-        stride,
-    } = chunk;
-    let PipewireVideoInfo {
-        width,
-        height,
-        format,
-        crop,
-    } = video;
-    let _cpu_scope = crate::services::cpu_profiler::scope(
-        crate::services::cpu_profiler::Phase::PipewireFrameCopy,
-    );
-    if samples.is_empty() || size == 0 || size > samples.len() || width == 0 || height == 0 {
-        return None;
-    }
-
-    let bytes_per_pixel = if format == pw::spa::param::video::VideoFormat::RGB {
-        3usize
-    } else {
-        4usize
-    };
-    let row_bytes = (width as usize).checked_mul(bytes_per_pixel)?;
-    let row_stride = if stride == 0 {
-        row_bytes
-    } else {
-        usize::try_from(stride).ok()?
-    };
-    if row_stride < row_bytes {
-        return None;
-    }
-
-    let (crop_x, crop_y, crop_width, crop_height) = crop
-        .and_then(|(x, y, crop_width, crop_height)| {
-            let x = u32::try_from(x).ok()?;
-            let y = u32::try_from(y).ok()?;
-            let right = x.checked_add(crop_width)?;
-            let bottom = y.checked_add(crop_height)?;
-            (crop_width > 0 && crop_height > 0 && right <= width && bottom <= height).then_some((
-                x,
-                y,
-                crop_width,
-                crop_height,
-            ))
-        })
-        .unwrap_or((0, 0, width, height));
-
-    let crop_x_bytes = (crop_x as usize).checked_mul(bytes_per_pixel)?;
-    let crop_row_bytes = (crop_width as usize).checked_mul(bytes_per_pixel)?;
-    let packed_len = crop_row_bytes.checked_mul(crop_height as usize)?;
-    let required_size = row_stride
-        .checked_mul((height as usize).saturating_sub(1))?
-        .checked_add(row_bytes)?;
-    if required_size > size {
-        return None;
-    }
-
-    let offset = offset % samples.len();
-    let packed: Arc<[u8]> = if crop_x == 0
-        && crop_y == 0
-        && crop_width == width
-        && crop_height == height
-        && offset == 0
-        && row_stride == row_bytes
-    {
-        Arc::from(&samples[..packed_len])
-    } else {
-        let mut packed = Vec::with_capacity(packed_len);
-        for row in 0..crop_height as usize {
-            let source_row = (crop_y as usize).checked_add(row)?;
-            let row_offset = source_row.checked_mul(row_stride)?;
-            let row_start =
-                offset.checked_add(row_offset)?.checked_add(crop_x_bytes)? % samples.len();
-            let first_part_len = crop_row_bytes.min(samples.len() - row_start);
-            packed.extend_from_slice(&samples[row_start..row_start + first_part_len]);
-            if first_part_len < crop_row_bytes {
-                packed.extend_from_slice(&samples[..crop_row_bytes - first_part_len]);
-            }
-        }
-
-        Arc::from(packed)
-    };
-
-    let Some((left, top, right, bottom)) =
-        uniform_black_border_bounds(crop_width, crop_height, bytes_per_pixel, &packed)
-    else {
-        return Some((crop_width, crop_height, packed));
-    };
-    let visible_width = right - left;
-    let visible_height = bottom - top;
-    let visible_row_bytes = (visible_width as usize).checked_mul(bytes_per_pixel)?;
-    let visible_len = visible_row_bytes.checked_mul(visible_height as usize)?;
-    let mut visible = Vec::with_capacity(visible_len);
-    for row in top..bottom {
-        let row_start = (row as usize)
-            .checked_mul(crop_width as usize)?
-            .checked_add(left as usize)?
-            .checked_mul(bytes_per_pixel)?;
-        let row_end = row_start.checked_add(visible_row_bytes)?;
-        visible.extend_from_slice(packed.get(row_start..row_end)?);
-    }
-
-    Some((visible_width, visible_height, Arc::from(visible)))
-}
-
-fn uniform_black_border_bounds(
-    width: u32,
-    height: u32,
-    bytes_per_pixel: usize,
-    pixels: &[u8],
-) -> Option<(u32, u32, u32, u32)> {
-    if width == 0 || height == 0 || !matches!(bytes_per_pixel, 3 | 4) {
-        return None;
-    }
-    let required_len = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(bytes_per_pixel)?;
-    if pixels.len() < required_len {
-        return None;
-    }
-
-    let pixel_is_black = |x: u32, y: u32| {
-        let start = (y as usize * width as usize + x as usize) * bytes_per_pixel;
-        pixels[start..start + 3].iter().all(|channel| *channel == 0)
-    };
-    let row_is_black = |y: u32, left: u32, right: u32| (left..right).all(|x| pixel_is_black(x, y));
-    let column_is_black =
-        |x: u32, top: u32, bottom: u32| (top..bottom).all(|y| pixel_is_black(x, y));
-
-    let mut top = 0;
-    let mut bottom = height;
-    while top < bottom && row_is_black(top, 0, width) {
-        top += 1;
-    }
-    while bottom > top && row_is_black(bottom - 1, 0, width) {
-        bottom -= 1;
-    }
-    if top == bottom {
-        return None;
-    }
-
-    let mut left = 0;
-    let mut right = width;
-    while left < right && column_is_black(left, top, bottom) {
-        left += 1;
-    }
-    while right > left && column_is_black(right - 1, top, bottom) {
-        right -= 1;
-    }
-
-    (left > 0 || top > 0 || right < width || bottom < height).then_some((left, top, right, bottom))
-}
-
 fn video_crop_metadata_param_bytes() -> Vec<u8> {
     let mut bytes = Vec::new();
     {
@@ -5535,6 +4584,32 @@ mod tests {
     }
 
     #[test]
+    fn same_title_windows_keep_distinct_stable_stream_bindings() {
+        let service = PipewireCaptureService::new();
+        service
+            .stream_frames
+            .lock()
+            .extend([test_stream_frame_data(1), test_stream_frame_data(2)]);
+        service.update_window_ids(&[("New tab".to_owned(), 101), ("New tab".to_owned(), 102)]);
+
+        assert!(service.has_unbound_windows());
+        service.bind_window_to_stream(101, 0, "New tab");
+        service.bind_window_to_stream(102, 1, "New tab");
+        assert_eq!(service.get_bound_stream(101), Some(0));
+        assert_eq!(service.get_bound_stream(102), Some(1));
+        assert!(!service.has_unbound_windows());
+
+        service.update_window_ids(&[
+            ("Renamed window".to_owned(), 101),
+            ("New tab".to_owned(), 102),
+        ]);
+
+        assert_eq!(service.get_bound_stream(101), Some(0));
+        assert_eq!(service.get_bound_stream(102), Some(1));
+        assert!(!service.has_unbound_windows());
+    }
+
+    #[test]
     fn stream_selection_survives_temporary_stream_list_contention() {
         let service = PipewireCaptureService::new();
         service
@@ -5608,7 +4683,7 @@ mod tests {
         use std::time::Duration;
 
         let mut activity = PipewireStreamActivity::new();
-        activity.started_at = Instant::now() - Duration::from_secs(20);
+        activity.set_started_at(Instant::now() - Duration::from_secs(20));
         activity.record_buffer_at(Duration::ZERO);
         activity.record_buffer_at(Duration::from_secs(5));
 
@@ -5662,18 +4737,6 @@ mod tests {
         *stream.thread_handle.lock() = Some(worker);
 
         assert!(stream_worker_finished(&stream));
-    }
-
-    #[test]
-    fn inactive_preview_snapshots_refresh_when_due() {
-        assert!(should_process_or_refresh_preview(false, false, false));
-        assert!(!should_process_or_refresh_preview(false, true, false));
-        assert!(should_process_or_refresh_preview(false, true, true));
-        assert!(should_process_or_refresh_preview(true, true, false));
-        assert_eq!(
-            PREVIEW_SNAPSHOT_REFRESH_INTERVAL,
-            std::time::Duration::from_secs(1)
-        );
     }
 
     #[test]

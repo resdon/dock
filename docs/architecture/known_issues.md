@@ -88,8 +88,10 @@ The following tests were previously listed as failing but now pass:
 
 ### 1. PipeWire DMA-BUF Import (Path A)
 
-- **Status**: Not implemented. `wgpu-api/src/video.rs` has placeholder
-  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` API only.
+- **Status**: Not implemented. `wgpu-api/src/video.rs` has legacy
+  `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` placeholders and additive
+  normalized frame/importer/lease scaffolding, but no capture adapter or GPU
+  import path.
 - **Current**: `src/services/pipewire_capture.rs` copies validated, mapped SPA
   pixels into CPU-owned frame data; the renderer uploads selected frames and
   snapshots. `src/render/dmabuf_export.rs` is the opposite direction

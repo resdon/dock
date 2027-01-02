@@ -37,6 +37,16 @@ This contract defines the boundaries and responsibilities of the renderer subsys
 - `Scene` — Scene graph for traversal
 - `Viewport` — Coordinate transformation info
 
+### Video Frames
+
+The target video integration passes normalized frame metadata and owned frame
+memory to a renderer-owned upload/import path. The capture service must not
+create wgpu resources or pass borrowed PipeWire/SPA buffers to the renderer.
+The current application path copies supported packed RGB frames to CPU-owned
+storage and uploads selected frames through the renderer; PipeWire DMA-BUF
+import is not implemented. Future import and lease semantics are defined by the
+[video frame contract](video-frame.md) and [ADR-010](../decisions/010-video-frame-import-boundary.md).
+
 ## Invariants
 
 1. **Renderer never calculates physical forces.** Physics is handled by the physics engine.
@@ -44,7 +54,10 @@ This contract defines the boundaries and responsibilities of the renderer subsys
 3. **GPU resources are owned by the renderer.** No other subsystem creates wgpu resources directly.
 4. **Texture uploads must not happen unnecessarily.** Reuse existing textures when possible.
 5. **Rendering must support multiple targets.** Multiple surfaces can be rendered independently.
-6. **Renderer must not own PipeWire stream lifetimes.** VideoManager owns streams.
+6. **Renderer must not own PipeWire stream lifetimes.** Dock's capture service owns transport streams; `wgpu-api::VideoManager` tracks generic caller-fed stream state and does not create PipeWire connections.
+7. **Video import does not bypass renderer ownership.** Capture supplies
+   normalized metadata and owned memory; only the renderer/backend may manage
+   GPU imports, textures, and completion-dependent retirement.
 
 ## Error Handling
 
