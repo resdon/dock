@@ -200,13 +200,8 @@ pub(crate) fn auto_hide_remaining(state: &AppState, now: Instant) -> Option<Dura
         .min()
 }
 
-pub(crate) fn update_account_input_region(
-    block: &mut DateTimeBlockSurface,
-    qh: &wayland_client::QueueHandle<AppState>,
-    compositor_state: &smithay_client_toolkit::compositor::CompositorState,
-    config: &DockConfig,
-) {
-    let bounds = if config.date_time_block_enabled && config.date_time_block_account_enabled {
+fn account_input_region_bounds(config: &DockConfig, dock_visible: bool) -> (i32, i32, i32, i32) {
+    if dock_visible && config.date_time_block_enabled && config.date_time_block_account_enabled {
         account_button_bounds_for_anchor(
             config.date_time_block_width,
             config.date_time_block_height,
@@ -217,7 +212,17 @@ pub(crate) fn update_account_input_region(
         )
     } else {
         (0, 0, 0, 0)
-    };
+    }
+}
+
+pub(crate) fn update_account_input_region(
+    block: &mut DateTimeBlockSurface,
+    qh: &wayland_client::QueueHandle<AppState>,
+    compositor_state: &smithay_client_toolkit::compositor::CompositorState,
+    config: &DockConfig,
+    dock_visible: bool,
+) {
+    let bounds = account_input_region_bounds(config, dock_visible);
     if block.user_menu_input_region == bounds {
         return;
     }
@@ -334,6 +339,34 @@ fn close_menu(block: &mut DateTimeBlockSurface) {
     block.user_menu_hovered_row = None;
 }
 
+fn account_menu_enabled(dock_manually_hidden: bool, dock_fully_hidden: bool) -> bool {
+    !dock_manually_hidden && !dock_fully_hidden
+}
+
+/// Close the account menu when its dock is hidden.
+pub(crate) fn close_if_dock_hidden(state: &mut AppState) -> bool {
+    if account_menu_enabled(
+        state.dock_manually_hidden,
+        state.hide_state.is_fully_hidden(),
+    ) {
+        return false;
+    }
+
+    let mut closed = false;
+    for dock in &mut state.docks {
+        if let Some(block) = dock.date_time_block_surface.as_mut() {
+            if block.user_menu_open {
+                close_menu(block);
+                closed = true;
+            }
+        }
+    }
+    if closed {
+        state.needs_redraw = true;
+    }
+    closed
+}
+
 fn is_account_menu_activation(
     kind: &smithay_client_toolkit::seat::pointer::PointerEventKind,
 ) -> bool {
@@ -354,6 +387,26 @@ pub(crate) fn handle_pointer_event(
     state: &mut AppState,
     event: &smithay_client_toolkit::seat::pointer::PointerEvent,
 ) -> bool {
+    let menu_enabled = account_menu_enabled(
+        state.dock_manually_hidden,
+        state.hide_state.is_fully_hidden(),
+    );
+    if !menu_enabled {
+        close_if_dock_hidden(state);
+        let is_account_surface = state.docks.iter().any(|dock| {
+            dock.date_time_block_surface.as_ref().is_some_and(|block| {
+                block.surface.wl_surface() == &event.surface
+                    || block
+                        .user_menu_popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.surface == event.surface)
+            })
+        });
+        if is_account_surface {
+            return true;
+        }
+    }
+
     let popup_index = state.docks.iter().position(|dock| {
         dock.date_time_block_surface
             .as_ref()
@@ -467,7 +520,7 @@ pub(crate) fn handle_pointer_event(
                 block.user_menu_close_timer = None;
             }
         }
-        if is_account_menu_activation(&event.kind) {
+        if menu_enabled && is_account_menu_activation(&event.kind) {
             if let Some(block) = state.docks[index].date_time_block_surface.as_mut() {
                 // Wayland only delivers events for this surface inside its
                 // configured input region; don't repeat hit-testing with a
@@ -947,9 +1000,10 @@ pub(crate) fn draw_menu_popup(
 mod tests {
     use super::{
         account_button_bounds, account_button_bounds_for_anchor, account_button_contains,
-        action_at, append_dashed_row_border, auto_hide_timeout, command_for, hovered_menu_row,
-        is_account_menu_activation, menu_background_color, menu_corner_radius, menu_row_height,
-        normalize_username, update_leave_timer, DashedBorderStyle, UserMenuAction, MENU_ITEMS,
+        account_input_region_bounds, account_menu_enabled, action_at, append_dashed_row_border,
+        auto_hide_timeout, command_for, hovered_menu_row, is_account_menu_activation,
+        menu_background_color, menu_corner_radius, menu_row_height, normalize_username,
+        update_leave_timer, DashedBorderStyle, UserMenuAction, MENU_ITEMS,
     };
     use std::time::{Duration, Instant};
 
@@ -1192,6 +1246,25 @@ mod tests {
             serial: 1,
             time: 0,
         }));
+    }
+
+    #[test]
+    fn account_menu_is_disabled_when_dock_is_hidden() {
+        assert!(account_menu_enabled(false, false));
+        assert!(!account_menu_enabled(false, true));
+        assert!(!account_menu_enabled(true, false));
+    }
+
+    #[test]
+    fn account_button_input_region_is_empty_when_dock_is_hidden() {
+        let config = crate::config::DockConfig {
+            date_time_block_enabled: true,
+            date_time_block_account_enabled: true,
+            ..crate::config::DockConfig::default()
+        };
+
+        assert_eq!(account_input_region_bounds(&config, false), (0, 0, 0, 0));
+        assert_ne!(account_input_region_bounds(&config, true), (0, 0, 0, 0));
     }
 
     #[test]

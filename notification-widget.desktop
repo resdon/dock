@@ -5,4 +5,5 @@ Exec=notification-widget
 Icon=notification-bell
 Terminal=false
 Type=Application
+NoDisplay=true
 Categories=System;Utility;

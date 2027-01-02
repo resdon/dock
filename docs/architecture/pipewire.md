@@ -105,6 +105,30 @@ be passed back to `SelectSources`; some backends instead persist permission
 internally and return no token. The first request can require user interaction.
 Portal behavior and available capture sources vary by backend/compositor.
 
+### Service shutdown and health
+
+`PipewireCaptureService` exposes a `ServiceHealth` snapshot with `Stopped`,
+`Running`, or `Failed` plus the last terminal initialization error. Completing
+initialization marks it running; an initialization error is logged and records
+`Failed`. A later completed monitor portal phase clears the old error. `Running`
+means the service loop is active, not that every window has a usable stream or
+that frames are advancing. Individual stream errors are recovered by removing
+and recapturing that stream while the service remains available.
+
+The main event loop owns the capture tasks. On orderly exit it requests monitor
+shutdown, aborts and awaits unfinished initial capture, awaits the monitor
+(which can be inside a 15-second portal probe), signals all stream workers, and
+joins them through Tokio's blocking pool rather than on the Wayland thread. It
+then closes each still-retained portal session, with a three-second timeout per
+session, and clears frame state. `Drop` signals remaining stream workers as a
+best-effort fallback; it cannot await joins or perform portal D-Bus cleanup, so
+the explicit async shutdown path is required for orderly application exit.
+
+The lifecycle test uses a channel-backed worker to verify stop signaling, join,
+and `Running → Failed → Running → Stopped` transitions without requiring a live
+PipeWire daemon. It validates cleanup mechanics, not portal recovery or actual
+compositor disconnect behavior.
+
 ## Stream threads, negotiation, and frame ownership
 
 Each returned PipeWire node is handled by a dedicated `std::thread` with its

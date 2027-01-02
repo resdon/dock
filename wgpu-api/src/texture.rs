@@ -172,7 +172,8 @@ impl Default for TextureConfig {
 ///
 /// Represents a texture resource on the GPU. The texture holds metadata
 /// about its size, format, and usage, but the actual GPU resource is
-/// managed internally by the Renderer.
+/// managed internally by the Renderer. Dropping this metadata value does not
+/// destroy the GPU allocation; call `Renderer::remove_texture` to release it.
 #[derive(Debug, Clone)]
 pub struct Texture {
     /// Unique identifier for this texture.

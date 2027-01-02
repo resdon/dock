@@ -39,7 +39,15 @@ Create → Upload → Render → (Repeat) → Destroy
 1. **Create**: Renderer allocates a texture via `device.create_texture()`.
 2. **Upload**: CPU-owned pixels are copied to GPU through the renderer's upload path. PipeWire DMA-BUF import is not implemented.
 3. **Render**: Texture is bound in a render pass and used by shaders.
-4. **Destroy**: Texture is dropped when no longer referenced; wgpu handles async cleanup.
+4. **Destroy**: `Renderer::remove_texture` drops cached bind groups and views,
+   calls `wgpu::Texture::destroy()`, and drops the handle. Backend drop drains
+   any remaining tracked textures. wgpu retains internal allocations as needed
+   for already-submitted work; the CPU-side live count is not a VRAM byte count.
+
+`Renderer::gpu_resource_stats()` reports counts for textures and surfaces
+registered in `GpuBackend`, plus device-loss notifications. It intentionally
+does not count transient surface frames, internal text/glyph resources, or
+render targets exported for the caller's DMA-BUF pool.
 
 ### Key Types
 
@@ -59,7 +67,9 @@ Create → Upload → Render → (Repeat) → Destroy
   copies validated mapped PipeWire pixels into CPU-owned `Arc<[u8]>` data and
   the application renderer uploads selected frames/snapshots. The
   `FrameBufferSource::DmaBuf` / `FrameBuffer::dma_buf` declarations in
-  `wgpu-api/src/video.rs` are placeholders, not an active import pipeline.
+  `wgpu-api/src/video.rs` are placeholders, not an active import pipeline;
+  their file descriptors are duplicated into `OwnedFd` wrappers and close through
+  Rust drop semantics.
 - Importing PipeWire DMA-BUFs would require negotiated formats/modifiers,
   explicit FD/resource ownership, and synchronization until GPU reads complete;
   it must not be added by treating a DMA-BUF as ordinary `mmap()`-able memory.

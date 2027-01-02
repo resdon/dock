@@ -12,12 +12,110 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::command::Command;
 use crate::renderer::{PowerPreference, RendererBackend};
 use crate::shaders;
 use crate::surface::{SurfaceConfig, SurfaceFormat, SurfaceId};
 use crate::texture::{TextureConfig, TextureFormat as TexFormat, TextureId, TextureUsage};
+
+/// Snapshot of renderer-managed GPU resource lifecycle counters.
+///
+/// Counts cover textures and surfaces retained by `GpuBackend`; they exclude
+/// transient surface-frame textures and DMA-BUF render targets returned to the
+/// application for pooling.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuResourceStats {
+    /// Number of managed textures allocated since backend creation.
+    pub texture_allocations: u64,
+    /// Number of managed textures explicitly destroyed since backend creation.
+    pub texture_drops: u64,
+    /// Number of managed textures currently retained by the backend.
+    pub live_textures: u64,
+    /// Number of GPU surfaces registered since backend creation.
+    pub surface_allocations: u64,
+    /// Number of registered GPU surfaces dropped since backend creation.
+    pub surface_drops: u64,
+    /// Number of GPU surfaces currently retained by the backend.
+    pub live_surfaces: u64,
+    /// Number of device-loss callback notifications received.
+    pub device_lost_events: u64,
+    /// Most recent device-loss reason and message, if one was reported.
+    pub last_device_lost: Option<String>,
+}
+
+#[derive(Default)]
+struct GpuResourceTracker {
+    texture_allocations: AtomicU64,
+    texture_drops: AtomicU64,
+    live_textures: AtomicU64,
+    surface_allocations: AtomicU64,
+    surface_drops: AtomicU64,
+    live_surfaces: AtomicU64,
+    device_lost_events: AtomicU64,
+    device_lost: AtomicBool,
+    last_device_lost: Mutex<Option<String>>,
+}
+
+impl GpuResourceTracker {
+    fn texture_allocated(&self) {
+        self.texture_allocations.fetch_add(1, Ordering::Relaxed);
+        self.live_textures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn texture_dropped(&self) {
+        self.texture_drops.fetch_add(1, Ordering::Relaxed);
+        self.live_textures.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn surface_allocated(&self) {
+        self.surface_allocations.fetch_add(1, Ordering::Relaxed);
+        self.live_surfaces.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn surface_dropped(&self) {
+        self.surface_drops.fetch_add(1, Ordering::Relaxed);
+        self.live_surfaces.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn record_device_lost(&self, message: String) {
+        self.device_lost_events.fetch_add(1, Ordering::Relaxed);
+        *self
+            .last_device_lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
+        self.device_lost.store(true, Ordering::Release);
+    }
+
+    fn device_lost_reason(&self) -> Option<String> {
+        if !self.device_lost.load(Ordering::Acquire) {
+            return None;
+        }
+        self.last_device_lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn snapshot(&self) -> GpuResourceStats {
+        GpuResourceStats {
+            texture_allocations: self.texture_allocations.load(Ordering::Relaxed),
+            texture_drops: self.texture_drops.load(Ordering::Relaxed),
+            live_textures: self.live_textures.load(Ordering::Relaxed),
+            surface_allocations: self.surface_allocations.load(Ordering::Relaxed),
+            surface_drops: self.surface_drops.load(Ordering::Relaxed),
+            live_surfaces: self.live_surfaces.load(Ordering::Relaxed),
+            device_lost_events: self.device_lost_events.load(Ordering::Relaxed),
+            last_device_lost: self
+                .last_device_lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        }
+    }
+}
 
 /// Uniform buffer data for the 2D transform shader.
 ///
@@ -214,6 +312,8 @@ pub struct GpuBackend {
     adapter_name: String,
     /// GPU device description.
     device_description: String,
+    /// Lifecycle counters and device-loss state shared with the wgpu callback.
+    resource_tracker: Arc<GpuResourceTracker>,
     /// Registered GPU textures by ID.
     gpu_textures: HashMap<TextureId, wgpu::Texture>,
     /// Texture views for sampling.
@@ -265,6 +365,15 @@ impl GpuBackend {
     pub async fn new(
         backend: RendererBackend,
         power_preference: PowerPreference,
+    ) -> Result<Self, String> {
+        Self::new_with_device_loss_detection(backend, power_preference, true).await
+    }
+
+    /// Initialize the GPU backend and optionally observe device-loss callbacks.
+    pub async fn new_with_device_loss_detection(
+        backend: RendererBackend,
+        power_preference: PowerPreference,
+        detect_device_loss: bool,
     ) -> Result<Self, String> {
         // Determine backend flags
         let backends = match backend {
@@ -329,6 +438,16 @@ impl GpuBackend {
             .await
             .map_err(|e| format!("Failed to create GPU device: {}", e))?;
 
+        let resource_tracker = Arc::new(GpuResourceTracker::default());
+        if detect_device_loss {
+            let callback_tracker = Arc::clone(&resource_tracker);
+            device.set_device_lost_callback(move |reason, message| {
+                let message = format!("{reason:?}: {message}");
+                log::error!("GPU device lost: {message}");
+                callback_tracker.record_device_lost(message);
+            });
+        }
+
         log::info!(
             "GPU backend initialized: {} (power: {:?})",
             adapter_name,
@@ -342,6 +461,7 @@ impl GpuBackend {
             queue,
             adapter_name,
             device_description: "wgpu Device".to_string(),
+            resource_tracker,
             gpu_textures: HashMap::new(),
             gpu_texture_views: HashMap::new(),
             gpu_surfaces: HashMap::new(),
@@ -686,8 +806,14 @@ impl GpuBackend {
     }
 
     /// Register a texture with the GPU backend.
-    pub fn register_texture(&mut self, texture_id: TextureId, config: TextureConfig) {
-        self.texture_bind_groups.remove(&texture_id);
+    ///
+    /// Returns `false` when the device has already been lost.
+    pub fn register_texture(&mut self, texture_id: TextureId, config: TextureConfig) -> bool {
+        if self.device_lost_reason().is_some() {
+            log::warn!("Ignoring texture registration after GPU device loss");
+            return false;
+        }
+        self.remove_texture(texture_id);
         let wgpu_format = Self::to_wgpu_texture_format(config.format);
         let wgpu_usage = Self::to_wgpu_texture_usage(&config.usage);
         let mip_levels = if config.mip_levels > 0 {
@@ -721,8 +847,17 @@ impl GpuBackend {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
+        if self.device_lost_reason().is_some() {
+            drop(view);
+            texture.destroy();
+            drop(texture);
+            return false;
+        }
+
+        self.resource_tracker.texture_allocated();
         self.gpu_textures.insert(texture_id, texture);
         self.gpu_texture_views.insert(texture_id, view);
+        true
     }
 
     /// Mark a texture as uploaded to the GPU.
@@ -738,6 +873,9 @@ impl GpuBackend {
         width: u32,
         height: u32,
     ) {
+        if self.device_lost_reason().is_some() {
+            return;
+        }
         if let Some(texture) = self.gpu_textures.get(&texture_id) {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -763,13 +901,24 @@ impl GpuBackend {
 
     /// Remove a texture from the GPU backend.
     pub fn remove_texture(&mut self, texture_id: TextureId) {
-        self.gpu_textures.remove(&texture_id);
-        self.gpu_texture_views.remove(&texture_id);
-        self.texture_bind_groups.remove(&texture_id);
+        if let Some(bind_group) = self.texture_bind_groups.remove(&texture_id) {
+            drop(bind_group);
+        }
+        if let Some(view) = self.gpu_texture_views.remove(&texture_id) {
+            drop(view);
+        }
+        if let Some(texture) = self.gpu_textures.remove(&texture_id) {
+            texture.destroy();
+            drop(texture);
+            self.resource_tracker.texture_dropped();
+        }
     }
 
     /// Return the cached texture bind group, creating it on first use.
     pub fn texture_bind_group(&mut self, texture_id: TextureId) -> Option<&wgpu::BindGroup> {
+        if self.device_lost_reason().is_some() {
+            return None;
+        }
         if !self.texture_bind_groups.contains_key(&texture_id) {
             let texture_view = self.gpu_texture_views.get(&texture_id)?;
             let uniform_buffer = self.uniform_buffer.as_ref()?;
@@ -816,6 +965,9 @@ impl GpuBackend {
         display: *mut std::ffi::c_void,
         surface: *mut std::ffi::c_void,
     ) -> Result<wgpu::Surface<'static>, String> {
+        if let Some(reason) = self.device_lost_reason() {
+            return Err(format!("GPU device lost: {reason}"));
+        }
         use raw_window_handle::{
             DisplayHandle, RawDisplayHandle, WaylandDisplayHandle, WaylandWindowHandle,
             WindowHandle,
@@ -846,12 +998,20 @@ impl GpuBackend {
     }
 
     /// Register a surface with the GPU backend.
+    ///
+    /// Returns `false` when the device has already been lost. The supplied
+    /// surface is dropped in that case.
     pub fn register_surface_from_handle(
         &mut self,
         surface_id: SurfaceId,
         config: SurfaceConfig,
         surface: wgpu::Surface<'static>,
-    ) {
+    ) -> bool {
+        if self.device_lost_reason().is_some() {
+            log::warn!("Dropping surface registration after GPU device loss");
+            drop(surface);
+            return false;
+        }
         let wgpu_format = Self::to_wgpu_surface_format(config.format);
 
         let wgpu_config = wgpu::SurfaceConfiguration {
@@ -870,19 +1030,34 @@ impl GpuBackend {
         };
 
         surface.configure(&self.device, &wgpu_config);
+        if self.device_lost_reason().is_some() {
+            drop(surface);
+            return false;
+        }
 
-        self.gpu_surfaces.insert(surface_id, surface);
+        if let Some(old_surface) = self.gpu_surfaces.insert(surface_id, surface) {
+            self.resource_tracker.surface_dropped();
+            drop(old_surface);
+        }
+        self.resource_tracker.surface_allocated();
         self.surface_configs.insert(surface_id, wgpu_config);
+        true
     }
 
     /// Remove a surface from the GPU backend.
     pub fn remove_surface(&mut self, surface_id: SurfaceId) {
-        self.gpu_surfaces.remove(&surface_id);
+        if let Some(surface) = self.gpu_surfaces.remove(&surface_id) {
+            self.resource_tracker.surface_dropped();
+            drop(surface);
+        }
         self.surface_configs.remove(&surface_id);
     }
 
     /// Resize a surface.
     pub fn resize_surface(&mut self, surface_id: SurfaceId, width: u32, height: u32) {
+        if self.device_lost_reason().is_some() {
+            return;
+        }
         if let Some(config) = self.surface_configs.get_mut(&surface_id) {
             config.width = width;
             config.height = height;
@@ -896,6 +1071,9 @@ impl GpuBackend {
 
     /// Acquire a surface frame for rendering.
     pub fn acquire_surface_frame(&mut self, surface_id: SurfaceId) -> Option<wgpu::SurfaceTexture> {
+        if self.device_lost_reason().is_some() {
+            return None;
+        }
         let surface = self.gpu_surfaces.get(&surface_id)?;
         match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => Some(t),
@@ -951,6 +1129,9 @@ impl GpuBackend {
 
     /// Update the uniform buffer with new transform data.
     pub fn update_uniforms(&mut self, uniforms: &UniformBufferObject) {
+        if self.device_lost_reason().is_some() {
+            return;
+        }
         if let Some(buf) = &self.uniform_buffer {
             self.queue
                 .write_buffer(buf, 0, bytemuck::cast_slice(&[*uniforms]));
@@ -987,10 +1168,20 @@ impl GpuBackend {
         self.gpu_surfaces.len()
     }
 
+    /// Return a snapshot of backend-managed resource lifecycle counters.
+    pub fn resource_stats(&self) -> GpuResourceStats {
+        self.resource_tracker.snapshot()
+    }
+
+    /// Return the most recently reported device-loss reason, if any.
+    pub fn device_lost_reason(&self) -> Option<String> {
+        self.resource_tracker.device_lost_reason()
+    }
+
     /// FIX (v1.5.5): Ensure the solid vertex buffer exists with at least `count` vertices.
     /// Grows the buffer if current capacity is insufficient.
     pub fn ensure_solid_vertex_buffer(&mut self, count: u32) {
-        if count == 0 {
+        if count == 0 || self.device_lost_reason().is_some() {
             return;
         }
         if self.solid_vertex_capacity < count {
@@ -1009,7 +1200,7 @@ impl GpuBackend {
 
     /// Ensure the persistent SDF vertex buffer can hold `count` vertices.
     pub fn ensure_sdf_vertex_buffer(&mut self, count: u32) {
-        if count == 0 {
+        if count == 0 || self.device_lost_reason().is_some() {
             return;
         }
         if self.sdf_vertex_capacity < count {
@@ -1028,7 +1219,7 @@ impl GpuBackend {
     /// FIX (v1.5.5): Ensure the textured vertex buffer exists with at least `count` vertices.
     /// Grows the buffer if current capacity is insufficient.
     pub fn ensure_textured_vertex_buffer(&mut self, count: u32) {
-        if count == 0 {
+        if count == 0 || self.device_lost_reason().is_some() {
             return;
         }
         if self.textured_vertex_capacity < count {
@@ -1163,6 +1354,9 @@ impl GpuBackend {
         width: u32,
         height: u32,
     ) -> Result<(wgpu::Texture, DmabufExportInfo), String> {
+        if let Some(reason) = self.device_lost_reason() {
+            return Err(format!("GPU device lost: {reason}"));
+        }
         let fourcc = wgpu_dmabuf::format::Fourcc::Argb8888;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
 
@@ -1207,6 +1401,24 @@ impl GpuBackend {
         };
 
         Ok((texture, info))
+    }
+}
+
+impl Drop for GpuBackend {
+    fn drop(&mut self) {
+        self.texture_bind_groups.clear();
+        self.gpu_texture_views.clear();
+        for (_, texture) in self.gpu_textures.drain() {
+            texture.destroy();
+            drop(texture);
+            self.resource_tracker.texture_dropped();
+        }
+
+        for (_, surface) in self.gpu_surfaces.drain() {
+            drop(surface);
+            self.resource_tracker.surface_dropped();
+        }
+        self.surface_configs.clear();
     }
 }
 
@@ -1476,6 +1688,34 @@ mod tests {
         assert_eq!(draws, 1); // Only the rect is a draw call
     }
 
+    #[test]
+    fn gpu_resource_tracker_records_drops_and_device_loss() {
+        let tracker = GpuResourceTracker::default();
+        tracker.texture_allocated();
+        tracker.texture_dropped();
+        tracker.surface_allocated();
+        tracker.surface_dropped();
+        tracker.record_device_lost("Destroyed: simulated device loss".to_string());
+
+        assert_eq!(
+            tracker.device_lost_reason().as_deref(),
+            Some("Destroyed: simulated device loss")
+        );
+        assert_eq!(
+            tracker.snapshot(),
+            GpuResourceStats {
+                texture_allocations: 1,
+                texture_drops: 1,
+                live_textures: 0,
+                surface_allocations: 1,
+                surface_drops: 1,
+                live_surfaces: 0,
+                device_lost_events: 1,
+                last_device_lost: Some("Destroyed: simulated device loss".to_string()),
+            }
+        );
+    }
+
     #[tokio::test]
     async fn test_gpu_backend_creation() {
         let backend = match GpuBackend::new(
@@ -1493,5 +1733,49 @@ mod tests {
         };
         assert!(backend.is_initialized());
         assert_eq!(backend.texture_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_texture_lifecycle_many_allocations_and_backend_drop() {
+        let mut backend = match GpuBackend::new(
+            RendererBackend::Vulkan,
+            PowerPreference::HighPerformance,
+        )
+        .await
+        {
+            Ok(backend) => backend,
+            Err(error) if error.starts_with("No GPU adapter found:") => {
+                eprintln!("Skipping GPU texture lifecycle assertions: {error}");
+                return;
+            }
+            Err(error) => panic!("GPU backend creation failed: {error}"),
+        };
+        let tracker = Arc::clone(&backend.resource_tracker);
+
+        for id in 0..128 {
+            let texture_id = TextureId::new(id);
+            backend.register_texture(texture_id, TextureConfig::new(4, 4));
+            assert_eq!(backend.resource_stats().live_textures, 1);
+            backend.remove_texture(texture_id);
+            assert_eq!(backend.resource_stats().live_textures, 0);
+        }
+
+        let replacement_id = TextureId::new(1000);
+        backend.register_texture(replacement_id, TextureConfig::new(4, 4));
+        backend.register_texture(replacement_id, TextureConfig::new(8, 8));
+        for id in 1001..1016 {
+            backend.register_texture(TextureId::new(id), TextureConfig::new(4, 4));
+        }
+
+        let before_drop = backend.resource_stats();
+        assert_eq!(before_drop.texture_allocations, 145);
+        assert_eq!(before_drop.texture_drops, 129);
+        assert_eq!(before_drop.live_textures, 16);
+        drop(backend);
+
+        let after_drop = tracker.snapshot();
+        assert_eq!(after_drop.texture_allocations, 145);
+        assert_eq!(after_drop.texture_drops, 145);
+        assert_eq!(after_drop.live_textures, 0);
     }
 }

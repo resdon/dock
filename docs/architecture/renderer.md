@@ -115,6 +115,25 @@ popups/widgets.
 3. **Textures are created by the renderer.** Application code requests textures; the renderer allocates them.
 4. **GPU resources are hidden.** Public API uses opaque handles (`SurfaceId`, `TextureId`), not wgpu types.
 
+### Resource Lifecycle Diagnostics
+
+`Renderer::gpu_resource_stats()` returns backend-managed texture and surface
+allocation/drop/live counts plus device-loss callback information. These are
+object counts, not VRAM byte totals; transient surface-frame textures, internal
+text/glyph resources, and render targets exported for the caller's DMA-BUF pool
+are outside these counters. `Renderer::remove_texture` drops cached bind groups
+and views, explicitly calls `wgpu::Texture::destroy()`, and then drops the
+texture handle. Dropping the renderer drains any remaining tracked resources.
+
+When `RendererConfig::detect_lost_devices` is enabled (the default), wgpu's
+device-loss callback records the reason/message. Frame begin/end, video upload,
+DMA-BUF export, and Wayland surface registration report the loss instead of
+continuing normal work. This is detection and propagation, not automatic device
+recreation; the application must recreate its renderer. Unit tests cover GPU
+texture allocation/removal/backend-drop and logical surface registry cycles.
+Physical surface recreation after compositor/output hotplug still requires a
+real Wayland/GPU test.
+
 ## Coordinate Spaces
 
 - **Input**: Logical pixels (UI coordinates)

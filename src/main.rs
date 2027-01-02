@@ -95,6 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    when windows open/close (reacts to probe_signal notifications)
     let pipewire_service =
         std::sync::Arc::new(library::services::pipewire_capture::PipewireCaptureService::new());
+    let mut pipewire_init_task = None;
+    let mut pipewire_monitor_task = None;
+    let mut pipewire_shutdown_connection = None;
     pipewire_service.set_scale_factor(state.config.pipewire_scale_factor);
     let max_windows = 20;
     let capture_disabled = window_capture_disabled_from_setting(
@@ -110,7 +113,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             use zbus::Proxy;
             let connection = match zbus::Connection::session().await {
                 Ok(c) => c,
-                Err(_e) => return (None, None),
+                Err(error) => {
+                    pipewire_service.mark_failed(format!("session bus connection failed: {error}"));
+                    return (None, None);
+                }
             };
             let desktop = match Proxy::new(
                 &connection,
@@ -121,7 +127,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             {
                 Ok(d) => d,
-                Err(_e) => return (None, None),
+                Err(error) => {
+                    pipewire_service
+                        .mark_failed(format!("portal proxy connection failed: {error}"));
+                    return (None, None);
+                }
             };
             (Some(connection), Some(desktop))
         })
@@ -156,20 +166,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `init_capture_service` captures all windows once on startup.
     // `start_monitor_inner` runs indefinitely, reacting to window create/destroy events.
     if let (Some(conn), Some(dsk)) = (connection, desktop) {
+        pipewire_shutdown_connection = Some(conn.clone());
         let init_service = pipewire_service.clone();
         let init_conn = conn.clone();
         let init_dsk = dsk.clone();
-        rt.spawn(async move {
-            let _ = library::services::pipewire_capture::init_capture_service(
+        pipewire_init_task = Some(rt.spawn(async move {
+            if let Err(error) = library::services::pipewire_capture::init_capture_service(
                 &init_service,
                 &init_conn,
                 &init_dsk,
                 max_windows,
             )
-            .await;
-        });
+            .await
+            {
+                init_service.mark_failed(error.to_string());
+            }
+        }));
         let monitor_service = pipewire_service.clone();
-        rt.spawn(async move {
+        pipewire_monitor_task = Some(rt.spawn(async move {
             library::services::pipewire_capture::start_monitor_inner(
                 &monitor_service,
                 conn,
@@ -177,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_windows,
             )
             .await;
-        });
+        }));
     }
 
     // Sample this process off-thread by default; the interval can be tuned or
@@ -198,7 +212,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
 
     // --- MAIN EVENT LOOP ---
-    loop {
+    let mut restart_after_shutdown = false;
+    'main_loop: loop {
+        if pipewire_init_task
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+        {
+            if let Some(task) = pipewire_init_task.take() {
+                if let Err(error) = rt.block_on(task) {
+                    pipewire_service
+                        .mark_failed(format!("capture initialization task failed: {error}"));
+                }
+            }
+        }
+        if pipewire_monitor_task
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+        {
+            if let Some(task) = pipewire_monitor_task.take() {
+                let message = match rt.block_on(task) {
+                    Ok(()) => "PipeWire monitor task stopped unexpectedly".to_owned(),
+                    Err(error) => format!("PipeWire monitor task failed: {error}"),
+                };
+                pipewire_service.mark_failed(message);
+            }
+        }
+
         let screen_grid_revision_before_dispatch = state.desktop_file_grid.revision;
         // 1. INPUT: Dispatch Wayland socket events from event queue
         #[cfg(feature = "tracy")]
@@ -752,7 +791,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if requested {
                     drop(control_socket.take());
                     match spawn_reconfigured_dock() {
-                        Ok(()) => return Ok(()),
+                        Ok(()) => {
+                            restart_after_shutdown = true;
+                            break 'main_loop;
+                        }
                         Err(error) => {
                             tracing::error!(%error, "Failed to restart Dock after applying settings");
                             control_socket = library::dock_control::DockControlSocket::bind_for_current_process()
@@ -778,6 +820,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.launch_manager.drain_wakeup();
             }
         }
+    }
+
+    drop(state);
+    drop(event_queue);
+    drop(qh);
+    drop(badge_rx);
+    drop(tray_rx);
+    drop(system_bar_rx);
+    drop(audio_rx);
+    drop(bluetooth_rx);
+    drop(rclone_rx);
+    drop(process_rx);
+    drop(background_apps_rx);
+
+    pipewire_service.request_shutdown();
+    if let Some(task) = &pipewire_init_task {
+        task.abort();
+    }
+    rt.block_on(async {
+        if let Some(task) = pipewire_init_task {
+            let _ = task.await;
+        }
+        if let Some(task) = pipewire_monitor_task {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, "PipeWire monitor task exited during shutdown");
+            }
+        }
+        pipewire_service
+            .shutdown(pipewire_shutdown_connection.as_ref())
+            .await;
+    });
+
+    if restart_after_shutdown {
+        return Ok(());
     }
     Ok(())
 }

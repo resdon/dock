@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=Volume Mixer
 Comment=Control output, microphone, and application audio levels
 Exec=audio-widget

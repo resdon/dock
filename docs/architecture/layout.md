@@ -136,8 +136,10 @@ Papirus attribution notice.
 
 Wallpaper selection runs through the optional `zenity` file picker on a worker
 thread. After validation, the chosen image is atomically copied into
-`$XDG_CONFIG_HOME/dock/` (or the user config directory selected by `dirs`) and
+`$XDG_CACHE_HOME/dock/` (or the user cache directory selected by `dirs`) and
 the desktop settings store that managed path, so the source file can later move.
+On startup, paths from older settings are copied into Dock's cache and the
+settings file is updated; the desktop scanner only decodes the cached copy.
 The empty-cell `New Symlink` action uses the same optional `zenity` dependency
 to choose a target without blocking the dock event loop; canceling leaves the
 desktop unchanged.

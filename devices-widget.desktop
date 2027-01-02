@@ -5,4 +5,5 @@ Exec=devices-widget
 Icon=drive-multidisk
 Terminal=false
 Type=Application
+NoDisplay=true
 Categories=System;Utility;

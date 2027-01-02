@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::backend::GpuBackend;
+use crate::backend::{GpuBackend, GpuResourceStats};
 use crate::color::Color;
 use crate::command::FrameCallback;
 use crate::geometry::{Rect, Size};
@@ -346,6 +346,9 @@ impl Renderer {
     /// Defers loading system fonts until a GPU text command needs rendering,
     /// saving startup memory when the renderer has no text to draw.
     fn get_or_init_text_manager(&mut self) {
+        if self.device_lost_reason().is_some() {
+            return;
+        }
         if self.text_manager.is_none() {
             if let Some(backend) = &self.gpu_backend {
                 self.text_manager = Some(crate::text_render::TextManager::new(
@@ -417,7 +420,13 @@ impl Renderer {
         let mut gpu_backend = None;
 
         if config.backend != RendererBackend::Null {
-            match GpuBackend::new(config.backend, config.power_preference).await {
+            match GpuBackend::new_with_device_loss_detection(
+                config.backend,
+                config.power_preference,
+                config.detect_lost_devices,
+            )
+            .await
+            {
                 Ok(backend) => {
                     gpu_backend = Some(backend);
                 }
@@ -596,13 +605,17 @@ impl Renderer {
     /// * `height` - Texture height in pixels
     ///
     /// # Returns
-    /// A TextureId that can be used in draw commands, or None if GPU backend is unavailable.
+    /// A TextureId that can be used in draw commands, or None if the GPU backend is unavailable
+    /// or its device has been lost.
     pub fn upload_texture_from_pixels(
         &mut self,
         pixels: &[u8],
         width: u32,
         height: u32,
     ) -> Option<TextureId> {
+        if self.device_lost_reason().is_some() {
+            return None;
+        }
         let backend = self.gpu_backend.as_mut()?;
 
         let id = TextureId::new(self.next_texture_id);
@@ -617,10 +630,16 @@ impl Renderer {
             .with_usage(crate::texture::TextureUsage::upload_and_sample());
 
         // Register with GPU backend
-        backend.register_texture(id, config.clone());
+        if !backend.register_texture(id, config.clone()) {
+            return None;
+        }
 
         // Upload BGRA pixel data
         backend.upload_texture_data(id, &bgra_pixels, width, height);
+        if backend.device_lost_reason().is_some() {
+            backend.remove_texture(id);
+            return None;
+        }
 
         // Track in renderer's texture map
         let texture = Texture::new(id, config);
@@ -645,13 +664,17 @@ impl Renderer {
     /// * `height` - Texture height in pixels
     ///
     /// # Returns
-    /// A TextureId that can be used in draw commands, or None if GPU backend is unavailable.
+    /// A TextureId that can be used in draw commands, or None if the GPU backend is unavailable
+    /// or its device has been lost.
     pub fn upload_bgfx_texture_from_pixels(
         &mut self,
         pixels: &[u8],
         width: u32,
         height: u32,
     ) -> Option<TextureId> {
+        if self.device_lost_reason().is_some() {
+            return None;
+        }
         let backend = self.gpu_backend.as_mut()?;
 
         let id = TextureId::new(self.next_texture_id);
@@ -663,10 +686,16 @@ impl Renderer {
             .with_usage(crate::texture::TextureUsage::upload_and_sample());
 
         // Register with GPU backend
-        backend.register_texture(id, config.clone());
+        if !backend.register_texture(id, config.clone()) {
+            return None;
+        }
 
         // Upload BGRx bytes directly — no CPU conversion needed
         backend.upload_texture_data(id, pixels, width, height);
+        if backend.device_lost_reason().is_some() {
+            backend.remove_texture(id);
+            return None;
+        }
 
         // Track in renderer's texture map
         let texture = Texture::new(id, config);
@@ -744,6 +773,20 @@ impl Renderer {
         }
     }
 
+    /// Return a snapshot of backend GPU resource lifecycle counters.
+    ///
+    /// Returns `None` when the renderer is running in stub mode without a GPU.
+    pub fn gpu_resource_stats(&self) -> Option<GpuResourceStats> {
+        self.gpu_backend.as_ref().map(GpuBackend::resource_stats)
+    }
+
+    /// Return the most recently reported GPU device-loss reason, if any.
+    pub fn device_lost_reason(&self) -> Option<String> {
+        self.gpu_backend
+            .as_ref()
+            .and_then(GpuBackend::device_lost_reason)
+    }
+
     /// Get the configuration.
     pub fn config(&self) -> &RendererConfig {
         &self.config
@@ -798,6 +841,9 @@ impl Renderer {
         display: *mut std::ffi::c_void,
         surface: *mut std::ffi::c_void,
     ) -> Result<(), String> {
+        if let Some(reason) = self.device_lost_reason() {
+            return Err(format!("GPU device lost: {reason}"));
+        }
         let backend = self
             .gpu_backend
             .as_mut()
@@ -808,7 +854,12 @@ impl Renderer {
 
         // Register the surface with the backend
         let config = SurfaceConfig::new(width, height);
-        backend.register_surface_from_handle(surface_id, config.clone(), wgpu_surface);
+        if !backend.register_surface_from_handle(surface_id, config.clone(), wgpu_surface) {
+            let reason = backend
+                .device_lost_reason()
+                .unwrap_or_else(|| "device loss during surface registration".to_string());
+            return Err(format!("GPU device lost: {reason}"));
+        }
 
         // Track the surface in the renderer's surface map
         let surf = Surface::new(surface_id, config);
@@ -887,6 +938,10 @@ impl Renderer {
     /// # Errors
     /// Returns `RenderError::SurfaceNotFound` if the surface does not exist.
     pub fn begin_frame(&mut self, surface_id: SurfaceId) -> Result<(), RenderError> {
+        if self.device_lost_reason().is_some() {
+            return Err(RenderError::DeviceLost);
+        }
+
         // Check if a frame is already in progress
         if self.frame_state.is_some() {
             return Err(RenderError::Other(
@@ -1130,6 +1185,10 @@ impl Renderer {
             RenderError::Other("end_frame called without begin_frame".to_string())
         })?;
 
+        if self.device_lost_reason().is_some() {
+            return Err(RenderError::DeviceLost);
+        }
+
         let info = RenderPassInfo::new(
             0,
             frame_state.draw_command_count(),
@@ -1144,6 +1203,9 @@ impl Renderer {
             if let Err(e) =
                 Self::submit_frame_impl(backend, self.text_manager.as_mut(), &frame_state)
             {
+                if backend.device_lost_reason().is_some() {
+                    return Err(RenderError::DeviceLost);
+                }
                 log::warn!("Failed to submit GPU frame: {}", e);
             }
         }
@@ -1259,6 +1321,9 @@ impl Renderer {
         scale_factor: f32,
         commands: &[crate::render::DrawCommand],
     ) -> Result<crate::backend::DmabufExportInfo, String> {
+        if let Some(reason) = self.device_lost_reason() {
+            return Err(format!("GPU device lost: {reason}"));
+        }
         self.get_or_init_text_manager();
         let backend = self
             .gpu_backend
@@ -1338,6 +1403,9 @@ impl Renderer {
         scale_factor: f32,
         commands: &[crate::render::DrawCommand],
     ) -> Result<(), String> {
+        if let Some(reason) = self.device_lost_reason() {
+            return Err(format!("GPU device lost: {reason}"));
+        }
         self.get_or_init_text_manager();
         let backend = self
             .gpu_backend
@@ -1877,6 +1945,9 @@ impl Renderer {
         stream_id: crate::video::StreamId,
         frame: &crate::video::VideoFrame,
     ) -> Result<crate::video::VideoTexture, RenderError> {
+        if self.device_lost_reason().is_some() {
+            return Err(RenderError::DeviceLost);
+        }
         // FIX (v1.5.5): Get BGRA data directly from the frame format.
         // BGRx and BGRA can be uploaded directly; RGBA needs one conversion.
         let bgra_data = match frame.format {
@@ -1929,10 +2000,16 @@ impl Renderer {
             texture.width() != frame.width || texture.height() != frame.height
         });
         if let Some(backend) = self.gpu_backend.as_mut() {
-            if needs_registration {
-                backend.register_texture(texture_id, config.clone());
+            if needs_registration && !backend.register_texture(texture_id, config.clone()) {
+                return Err(RenderError::DeviceLost);
             }
             backend.upload_texture_data(texture_id, &bgra_data, frame.width, frame.height);
+            if backend.device_lost_reason().is_some() {
+                if needs_registration {
+                    backend.remove_texture(texture_id);
+                }
+                return Err(RenderError::DeviceLost);
+            }
         }
 
         if needs_registration {
@@ -2197,6 +2274,67 @@ mod tests {
         let surface_id = renderer.create_surface(800, 600).await.unwrap();
         assert_eq!(renderer.surface_count(), 1);
         assert!(renderer.get_surface(surface_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn repeated_logical_surface_recreation_leaves_no_stale_entries() {
+        let config = RendererConfig {
+            backend: RendererBackend::Null,
+            ..RendererConfig::default()
+        };
+        let mut renderer = Renderer::with_config(config).await.unwrap();
+
+        for _ in 0..128 {
+            let surface_id = renderer.create_surface(1920, 1080).await.unwrap();
+            assert_eq!(renderer.surface_count(), 1);
+            renderer.destroy_surface(surface_id);
+            assert_eq!(renderer.surface_count(), 0);
+        }
+
+        assert!(renderer.gpu_resource_stats().is_none());
+    }
+
+    #[tokio::test]
+    async fn texture_uploads_fail_after_gpu_device_loss() {
+        let config = RendererConfig {
+            backend: RendererBackend::Vulkan,
+            ..RendererConfig::default()
+        };
+        let mut renderer = Renderer::with_config(config).await.unwrap();
+        if renderer.device().is_none() {
+            eprintln!("Skipping device-loss upload assertions: no GPU device available");
+            return;
+        }
+
+        let existing_texture = renderer
+            .upload_texture_from_pixels(&[0, 0, 0, 255], 1, 1)
+            .expect("GPU texture should upload before device loss");
+        let surface_id = renderer.create_surface(1, 1).await.unwrap();
+        assert_eq!(renderer.gpu_resource_stats().unwrap().live_textures, 1);
+
+        renderer.device().unwrap().destroy();
+        let _ = renderer.device().unwrap().poll(wgpu::PollType::Poll);
+
+        assert!(renderer.device_lost_reason().is_some());
+        assert!(matches!(
+            renderer.begin_frame(surface_id),
+            Err(RenderError::DeviceLost)
+        ));
+        assert!(renderer.render_to_dmabuf(1, 1, &[]).is_err());
+        assert!(renderer
+            .upload_texture_from_pixels(&[0, 0, 0, 255], 1, 1)
+            .is_none());
+        assert!(renderer
+            .upload_bgfx_texture_from_pixels(&[0, 0, 0, 255], 1, 1)
+            .is_none());
+        assert_eq!(renderer.texture_count(), 1);
+        let stats = renderer.gpu_resource_stats().unwrap();
+        assert_eq!(stats.texture_allocations, 1);
+        assert_eq!(stats.live_textures, 1);
+
+        renderer.remove_texture(existing_texture);
+        assert_eq!(renderer.texture_count(), 0);
+        assert_eq!(renderer.gpu_resource_stats().unwrap().live_textures, 0);
     }
 
     #[test]

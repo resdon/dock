@@ -92,8 +92,8 @@ all subsequent GPU and Wayland operations remain on the main thread.
 **Constraints:**
 - D-Bus calls are async; portal requests and capture monitoring run as tasks in
   the application's Tokio runtime, not on the Wayland event-loop thread.
-- Do not move portal request waits or synchronous PipeWire worker joins onto the
-  Wayland/render thread.
+- Do not move portal request waits or PipeWire worker joins onto the Wayland/render
+  thread. The capture monitor joins stopped workers through `spawn_blocking`.
 - Results are sent back to the main thread via channels.
 
 **Key types:**
@@ -144,6 +144,45 @@ all subsequent GPU and Wayland operations remain on the main thread.
   dedicated reader thread, then mapped by PID during the normal one-second
   process sample. The UI remains `N/A` until a fresh capture is available; absent
   or unauthorized `nethogs` does not substitute host-wide interface totals.
+
+## Shutdown and Service Health
+
+`ServiceHealth` in `src/services/lifecycle.rs` exposes `Stopped`, `Running`, and
+`Failed` states with an optional failure message. State transitions are shared
+between owners and workers and logged once per distinct transition. The type is
+currently used by the PipeWire capture service; it is not a global registry for
+all Dock subsystems.
+
+The main Dock event loop owns the PipeWire service and its Tokio task handles.
+On normal exit (including a requested Dock restart), it drops the app state and
+channel endpoints first so receiver-driven workers can observe disconnection.
+It then requests monitor cancellation, aborts and awaits unfinished initial
+capture, awaits the monitor task, signals each stream worker, and joins workers
+away from Wayland dispatch. Once workers have stopped, it closes retained portal
+sessions with a per-session timeout. `PipewireCaptureService::Drop` also signals
+workers as a fallback, but deterministic joining and portal cleanup require the
+explicit async shutdown path.
+
+Other background work has different stop contracts and should not be described
+as uniformly joined:
+
+| Worker or timer | Stop trigger | Join/cleanup behavior |
+| --- | --- | --- |
+| PipeWire stream worker | Stream shutdown flag and mainloop wake channel | Joined by the async capture monitor or explicit service shutdown. |
+| PipeWire monitor task | Service shutdown `Notify`; portal phase is bounded | Main awaits it before tearing down streams. |
+| Demand-driven process and rclone monitors | Their control channel closes when the owning UI state is dropped | Worker exits after its current scan; entry points currently do not return join handles. |
+| Network monitor | `NetworkMonitor` drop sets a stop flag and unparks the thread | Drop does not join; the worker exits after its current bounded sample. |
+| Mounted-volume monitor | Monitor drop sets a stop flag and unparks the worker | Deliberately not joined because `statvfs` on remote filesystems may block; channel closure also stops future sends. |
+| Desktop file scanner and system/audio/Bluetooth/background-app monitors | Receiver/action channel closure or process exit, depending on worker | Several entry points detach their `JoinHandle`; verify their local loop exit conditions before adding joins. |
+| Tokio-backed tray/Unity listeners | Runtime thread and listener futures | Runtime is process-scoped today; explicit coordinated cancellation is a remaining lifecycle limitation. |
+| UI timers and periodic async intervals | Event-loop scheduling or task cancellation | No dedicated OS thread; shutdown is cancellation of the owning loop/task. |
+
+The listed non-joined workers are known lifecycle exceptions, not evidence that
+they always leak: most observe closed channels or stop flags and exit. A future
+full worker-owner refactor should return handles from their spawn APIs and join
+them during an orderly shutdown, while preserving the mounted-volume exception
+for potentially blocking remote-filesystem calls. Avoid joining a worker on the
+Wayland thread.
 
 ## Cross-Thread Communication Patterns
 

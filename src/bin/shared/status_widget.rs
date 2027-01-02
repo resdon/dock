@@ -4296,7 +4296,7 @@ fn choose_desktop_wallpaper() -> Result<Option<SelectedWallpaper>, String> {
     }
     library::desktop_config::persist_wallpaper(&path)
         .map(|path| Some(SelectedWallpaper { path, display_name }))
-        .map_err(|error| format!("Could not copy wallpaper into Dock settings: {error}"))
+        .map_err(|error| format!("Could not copy wallpaper into Dock cache: {error}"))
 }
 
 fn drain_desktop_wallpaper_updates(widget: &mut StatusWidget) {

@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=Volume
 Comment=Show mounted volumes and used/free filesystem space
 Exec=volume-widget

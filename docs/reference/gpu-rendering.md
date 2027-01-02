@@ -169,6 +169,23 @@ The export flow:
 - File descriptors are transferred to the compositor and should not be reused.
 - This is different from PipeWire DMA-BUF import, which uses Vulkan's external memory extension.
 
+### Resource Lifecycle and Device Loss
+
+`Renderer::gpu_resource_stats()` exposes backend-managed texture/surface object
+counts and device-loss callback status without exposing wgpu types. The counts
+are diagnostic object counts, not VRAM usage, and exclude internal/transient
+resources described in `docs/architecture/renderer.md`. Texture removal drops
+dependent bind groups/views, calls `wgpu::Texture::destroy()`, and then drops
+the handle; wgpu preserves safety for work already submitted to the queue.
+
+With `RendererConfig::detect_lost_devices` enabled, wgpu's device-lost callback
+records its reason. Renderer frame operations and GPU exports then return a
+device-lost error rather than proceeding. This does not recreate the device or
+Wayland surface automatically. Unit tests stress texture allocation/removal
+and backend teardown and exercise logical surface registry recreation; they do
+not simulate compositor hotplug. Verify physical surface recovery under a real
+Wayland compositor and GPU.
+
 ---
 
 ## Dependency Compatibility

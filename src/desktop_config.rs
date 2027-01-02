@@ -48,11 +48,42 @@ impl DesktopConfig {
         let Some(path) = user_config_path() else {
             return Self::default();
         };
+        let cache_dir = wallpaper_cache_directory();
+        Self::load_from_path(&path, cache_dir.as_deref())
+    }
+
+    fn load_from_path(path: &Path, cache_dir: Option<&Path>) -> Self {
         let Ok(contents) = fs::read_to_string(path) else {
             return Self::default();
         };
         match serde_json::from_str::<Self>(&contents) {
-            Ok(config) => config.validate(),
+            Ok(config) => {
+                let mut config = config.validate();
+                if config.wallpaper_path.is_some() {
+                    let Some(cache_dir) = cache_dir else {
+                        tracing::warn!(
+                            "Could not load desktop wallpaper: cache directory is unavailable"
+                        );
+                        config.wallpaper_path = None;
+                        config.wallpaper_display_name = None;
+                        return config;
+                    };
+                    match ensure_wallpaper_cached(&mut config, cache_dir) {
+                        Ok(true) => {
+                            if let Err(error) = save_to_path(path, &config) {
+                                tracing::warn!(%error, "Could not save migrated desktop wallpaper path");
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not load desktop wallpaper from Dock cache");
+                            config.wallpaper_path = None;
+                            config.wallpaper_display_name = None;
+                        }
+                    }
+                }
+                config
+            }
             Err(error) => {
                 tracing::warn!(%error, "Ignoring invalid desktop settings");
                 Self::default()
@@ -97,7 +128,17 @@ impl DesktopConfig {
                 "the user configuration directory is unavailable",
             ));
         };
-        save_to_path(&path, self)
+        let mut config = self.clone().validate();
+        if config.wallpaper_path.is_some() {
+            let cache_dir = wallpaper_cache_directory().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the user wallpaper cache directory is unavailable",
+                )
+            })?;
+            ensure_wallpaper_cached(&mut config, &cache_dir)?;
+        }
+        save_to_path(&path, &config)
     }
 }
 
@@ -106,21 +147,43 @@ pub fn user_config_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("dock").join(CONFIG_FILE))
 }
 
-/// Copies a selected wallpaper into Dock's settings directory and returns its managed path.
+fn wallpaper_cache_directory() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("dock"))
+}
+
+/// Copies a selected wallpaper into Dock's cache directory and returns its managed path.
 ///
 /// Keeping a private copy makes the saved desktop setting independent of the source
-/// file's later movement or removal. The copy is replaced atomically within the
-/// same directory, and the original file is never modified.
+/// file's later movement or removal. The copy is replaced atomically within Dock's
+/// cache directory, and the original file is never modified.
 pub fn persist_wallpaper(source: &Path) -> io::Result<PathBuf> {
-    let directory = user_config_path()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "the user configuration directory is unavailable",
-            )
-        })?;
+    let directory = wallpaper_cache_directory().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the user wallpaper cache directory is unavailable",
+        )
+    })?;
     persist_wallpaper_in(source, &directory)
+}
+
+fn ensure_wallpaper_cached(config: &mut DesktopConfig, directory: &Path) -> io::Result<bool> {
+    let Some(source) = config.wallpaper_path.as_deref() else {
+        return Ok(false);
+    };
+    let cached = cached_wallpaper_path(source, directory)?;
+    let changed = cached != source;
+    config.wallpaper_path = Some(cached);
+    Ok(changed)
+}
+
+fn cached_wallpaper_path(source: &Path, directory: &Path) -> io::Result<PathBuf> {
+    let extension = wallpaper_extension(source)?;
+    let destination = directory.join(format!("desktop-wallpaper.{extension}"));
+    if source == destination && source.is_file() {
+        Ok(destination)
+    } else {
+        persist_wallpaper_in(source, directory)
+    }
 }
 
 fn persist_wallpaper_in(source: &Path, directory: &Path) -> io::Result<PathBuf> {
@@ -130,21 +193,7 @@ fn persist_wallpaper_in(source: &Path, directory: &Path) -> io::Result<PathBuf> 
             "selected wallpaper is not a regular file",
         ));
     }
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .filter(|extension| {
-            !extension.is_empty()
-                && extension.len() <= 16
-                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "selected wallpaper must have a simple file extension",
-            )
-        })?
-        .to_ascii_lowercase();
+    let extension = wallpaper_extension(source)?;
 
     fs::create_dir_all(directory)?;
     let destination = directory.join(format!("desktop-wallpaper.{extension}"));
@@ -161,6 +210,24 @@ fn persist_wallpaper_in(source: &Path, directory: &Path) -> io::Result<PathBuf> 
         return Err(error);
     }
     Ok(destination)
+}
+
+fn wallpaper_extension(source: &Path) -> io::Result<String> {
+    source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "selected wallpaper must have a simple file extension",
+            )
+        })
+        .map(str::to_ascii_lowercase)
 }
 
 fn save_to_path(path: &Path, config: &DesktopConfig) -> io::Result<()> {
@@ -276,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_is_copied_into_settings_and_replaced_atomically() {
+    fn wallpaper_is_copied_into_cache_and_replaced_atomically() {
         let directory = std::env::temp_dir().join(format!(
             "dock-wallpaper-{}-{}",
             std::process::id(),
@@ -286,21 +353,91 @@ mod tests {
                 .as_nanos()
         ));
         let source = directory.join("source.png");
-        let settings = directory.join("config/dock");
+        let cache = directory.join("cache/dock");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(&source, b"first wallpaper").unwrap();
 
-        let saved = persist_wallpaper_in(&source, &settings).unwrap();
-        assert_eq!(saved, settings.join("desktop-wallpaper.png"));
+        let saved = persist_wallpaper_in(&source, &cache).unwrap();
+        assert_eq!(saved, cache.join("desktop-wallpaper.png"));
         assert_eq!(std::fs::read(&saved).unwrap(), b"first wallpaper");
         assert_ne!(saved, source);
 
         std::fs::write(&source, b"replacement wallpaper").unwrap();
-        assert_eq!(persist_wallpaper_in(&source, &settings).unwrap(), saved);
+        assert_eq!(persist_wallpaper_in(&source, &cache).unwrap(), saved);
         assert_eq!(std::fs::read(&saved).unwrap(), b"replacement wallpaper");
-        assert!(!settings
+        assert!(!cache
             .join(format!(".desktop-wallpaper-{}-png.tmp", std::process::id()))
             .exists());
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn loading_legacy_wallpaper_migrates_it_to_cache_and_saves_the_cached_path() {
+        let directory = std::env::temp_dir().join(format!(
+            "dock-wallpaper-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = directory.join("originals/family-photo.PNG");
+        let config_path = directory.join("config/dock/desktop.json");
+        let cache = directory.join("cache/dock");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"wallpaper bytes").unwrap();
+        save_to_path(
+            &config_path,
+            &DesktopConfig {
+                wallpaper_path: Some(source.clone()),
+                wallpaper_display_name: Some("family-photo.PNG".to_owned()),
+                ..DesktopConfig::default()
+            },
+        )
+        .unwrap();
+
+        let loaded = DesktopConfig::load_from_path(&config_path, Some(&cache));
+        let cached = cache.join("desktop-wallpaper.png");
+        assert_eq!(loaded.wallpaper_path.as_deref(), Some(cached.as_path()));
+        assert_eq!(
+            loaded.wallpaper_display_name.as_deref(),
+            Some("family-photo.PNG")
+        );
+        assert_eq!(std::fs::read(&cached).unwrap(), b"wallpaper bytes");
+        assert_eq!(std::fs::read(&source).unwrap(), b"wallpaper bytes");
+        let persisted: DesktopConfig =
+            serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(persisted.wallpaper_path.as_deref(), Some(cached.as_path()));
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn loading_wallpaper_with_missing_source_disables_it_in_memory() {
+        let directory = std::env::temp_dir().join(format!(
+            "dock-wallpaper-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config_path = directory.join("config/dock/desktop.json");
+        let cache = directory.join("cache/dock");
+        save_to_path(
+            &config_path,
+            &DesktopConfig {
+                wallpaper_path: Some(directory.join("missing/wallpaper.png")),
+                wallpaper_display_name: Some("wallpaper.png".to_owned()),
+                ..DesktopConfig::default()
+            },
+        )
+        .unwrap();
+
+        let loaded = DesktopConfig::load_from_path(&config_path, Some(&cache));
+        assert_eq!(loaded.wallpaper_path, None);
+        assert_eq!(loaded.wallpaper_display_name, None);
 
         std::fs::remove_dir_all(directory).unwrap();
     }

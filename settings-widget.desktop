@@ -5,4 +5,5 @@ Exec=settings-widget
 Icon=applications-system-symbolic
 Terminal=false
 Type=Application
+NoDisplay=true
 Categories=Settings;DesktopSettings;

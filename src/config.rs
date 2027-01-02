@@ -6,6 +6,11 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 
+/// Bound event-loop deadlines created from user-provided timeout settings.
+const MAX_CONFIG_TIMEOUT_MS: u64 = 3_600_000;
+/// Bound animation durations and scale multipliers from edited JSON values.
+const MAX_CONFIG_FLOAT: f32 = 10.0;
+
 fn get_config_dir() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     format!("{}/.config/dock", home)
@@ -1540,12 +1545,12 @@ impl DockConfig {
         }
     }
 
-    /// Validate a float duration/scale value
+    /// Validate a positive duration/scale value and cap it to the UI-safe maximum.
     fn validate_positive_float(value: f32, _field: &str, default: f32) -> f32 {
         if value.is_nan() || value.is_infinite() || value <= 0.0 {
             default
         } else {
-            value
+            value.min(MAX_CONFIG_FLOAT)
         }
     }
 
@@ -1578,8 +1583,8 @@ impl DockConfig {
                 128,
                 default_cfg.icon_size,
             ),
-            spacing: self.spacing,
-            margin: self.margin,
+            spacing: self.spacing.min(128),
+            margin: self.margin.clamp(-512, 512),
 
             // Dock appearance
             background_color: Self::validate_color(
@@ -1602,7 +1607,7 @@ impl DockConfig {
                 "border_alpha",
                 default_cfg.border_alpha,
             ),
-            border_radius: self.border_radius,
+            border_radius: self.border_radius.min(128),
 
             // Dock hover
             hover_highlight: self.hover_highlight,
@@ -1741,8 +1746,8 @@ impl DockConfig {
                 20,
                 default_cfg.popup_close_button_radius,
             ),
-            popup_text_padding: self.popup_text_padding,
-            popup_row_padding: self.popup_row_padding,
+            popup_text_padding: self.popup_text_padding.min(128),
+            popup_row_padding: self.popup_row_padding.min(80),
             popup_text_truncate: Self::validate_size(
                 self.popup_text_truncate,
                 "popup_text_truncate",
@@ -1750,19 +1755,19 @@ impl DockConfig {
                 100,
                 default_cfg.popup_text_truncate,
             ),
-            popup_frame_border: self.popup_frame_border,
+            popup_frame_border: self.popup_frame_border.min(8),
             popup_frame_bg_alpha: Self::validate_alpha(
                 self.popup_frame_bg_alpha,
                 "popup_frame_bg_alpha",
                 default_cfg.popup_frame_bg_alpha,
             ),
-            popup_close_button_margin: self.popup_close_button_margin,
+            popup_close_button_margin: self.popup_close_button_margin.min(128),
             popup_window_list_text_scale: Self::validate_positive_float(
                 self.popup_window_list_text_scale,
                 "popup_window_list_text_scale",
                 default_cfg.popup_window_list_text_scale,
             ),
-            popup_window_list_text_offset_y: self.popup_window_list_text_offset_y,
+            popup_window_list_text_offset_y: self.popup_window_list_text_offset_y.clamp(-128, 128),
 
             // Window list colors
             popup_bg_color: Self::validate_color(
@@ -1816,7 +1821,7 @@ impl DockConfig {
                 "popup_border_color",
                 &default_cfg.popup_border_color,
             ),
-            popup_dash_gap: self.popup_dash_gap,
+            popup_dash_gap: self.popup_dash_gap.min(50),
             popup_border_thickness: Self::validate_size(
                 self.popup_border_thickness,
                 "popup_border_thickness",
@@ -1840,7 +1845,12 @@ impl DockConfig {
             ),
 
             // PipeWire capture
-            pipewire_scale_factor: self.pipewire_scale_factor.clamp(0.01, 1.0),
+            pipewire_scale_factor: Self::validate_float_range(
+                self.pipewire_scale_factor,
+                0.01,
+                1.0,
+                default_cfg.pipewire_scale_factor,
+            ),
             app_id_aliases: self.app_id_aliases.clone(),
 
             // Context menu
@@ -1865,7 +1875,7 @@ impl DockConfig {
                 64,
                 default_cfg.context_menu_text_padding,
             ),
-            context_menu_text_offset_y: self.context_menu_text_offset_y,
+            context_menu_text_offset_y: self.context_menu_text_offset_y.clamp(-128, 128),
             context_menu_text_scale: Self::validate_positive_float(
                 self.context_menu_text_scale,
                 "context_menu_text_scale",
@@ -1934,23 +1944,23 @@ impl DockConfig {
             popup_timeout: if self.popup_timeout == 0 {
                 default_cfg.popup_timeout
             } else {
-                self.popup_timeout
+                self.popup_timeout.min(MAX_CONFIG_TIMEOUT_MS)
             },
             context_menu_timeout: if self.context_menu_timeout == 0 {
                 default_cfg.context_menu_timeout
             } else {
-                self.context_menu_timeout
+                self.context_menu_timeout.min(MAX_CONFIG_TIMEOUT_MS)
             },
             hard_timeout: if self.hard_timeout == 0 {
                 default_cfg.hard_timeout
             } else {
-                self.hard_timeout
+                self.hard_timeout.min(MAX_CONFIG_TIMEOUT_MS)
             },
             // **FIX (v1.5.5)**: Cursor idle timeout merge with fallback to default.
             cursor_idle_timeout: if self.cursor_idle_timeout == 0 {
                 default_cfg.cursor_idle_timeout
             } else {
-                self.cursor_idle_timeout
+                self.cursor_idle_timeout.min(MAX_CONFIG_TIMEOUT_MS)
             },
 
             // Icon badge
@@ -2054,7 +2064,7 @@ impl DockConfig {
                 &self.date_time_block_time_font_family,
                 &default_cfg.date_time_block_time_font_family,
             ),
-            date_time_block_time_text_y: self.date_time_block_time_text_y,
+            date_time_block_time_text_y: self.date_time_block_time_text_y.min(512),
             date_time_block_time_offset_x: self.date_time_block_time_offset_x.clamp(-128, 128),
             date_time_block_time_offset_y: self.date_time_block_time_offset_y.clamp(-128, 128),
             date_time_block_top_time_offset_y: self
@@ -2073,10 +2083,10 @@ impl DockConfig {
             ),
             date_time_block_date_offset_x: self.date_time_block_date_offset_x.clamp(-128, 128),
             date_time_block_date_offset_y: self.date_time_block_date_offset_y.clamp(-128, 128),
-            date_time_block_day_month_y: self.date_time_block_day_month_y,
-            date_time_block_year_y: self.date_time_block_year_y,
-            date_time_block_gap_from_dock: self.date_time_block_gap_from_dock,
-            system_tray_gap_from_dock: self.system_tray_gap_from_dock,
+            date_time_block_day_month_y: self.date_time_block_day_month_y.min(512),
+            date_time_block_year_y: self.date_time_block_year_y.min(512),
+            date_time_block_gap_from_dock: self.date_time_block_gap_from_dock.min(512),
+            system_tray_gap_from_dock: self.system_tray_gap_from_dock.min(512),
             date_time_block_account_enabled: self.date_time_block_account_enabled,
             date_time_block_account_font_size: Self::validate_size(
                 self.date_time_block_account_font_size,
@@ -2145,10 +2155,10 @@ impl DockConfig {
                 32,
                 default_cfg.dashed_block_icon_size,
             ),
-            dashed_block_icon_gap: self.dashed_block_icon_gap,
-            dashed_block_row_gap: self.dashed_block_row_gap,
-            dashed_block_top_row_y: self.dashed_block_top_row_y,
-            dashed_block_row_offset: self.dashed_block_row_offset,
+            dashed_block_icon_gap: self.dashed_block_icon_gap.min(128),
+            dashed_block_row_gap: self.dashed_block_row_gap.min(128),
+            dashed_block_top_row_y: self.dashed_block_top_row_y.min(512),
+            dashed_block_row_offset: self.dashed_block_row_offset.min(512),
             dashed_block_kb_font_size: Self::validate_size(
                 self.dashed_block_kb_font_size,
                 "dashed_block_kb_font_size",
@@ -2157,9 +2167,9 @@ impl DockConfig {
                 default_cfg.dashed_block_kb_font_size,
             ),
             dashed_block_kb_layout: self.dashed_block_kb_layout,
-            dashed_block_kb_text_offset_y: self.dashed_block_kb_text_offset_y,
-            dashed_block_gap_from_dock: self.dashed_block_gap_from_dock,
-            running_apps_block_gap_from_dock: self.running_apps_block_gap_from_dock,
+            dashed_block_kb_text_offset_y: self.dashed_block_kb_text_offset_y.clamp(-128, 128),
+            dashed_block_gap_from_dock: self.dashed_block_gap_from_dock.min(512),
+            running_apps_block_gap_from_dock: self.running_apps_block_gap_from_dock.min(512),
             // Running-app grid border
             running_apps_block_border_enabled: self.running_apps_block_border_enabled,
             running_apps_block_border_color: Self::validate_color(
@@ -2407,25 +2417,25 @@ impl DockConfig {
         }
     }
 
-    /// Load config from file, or return defaults if file doesn't exist
+    fn from_json(data: &str) -> Self {
+        let Ok(config) = serde_json::from_str::<DockConfig>(data) else {
+            return Self::default();
+        };
+
+        let mut config = config.validate();
+        config.migrate_legacy_popup_background_colors();
+        config.migrate_legacy_context_menu_width();
+        config.migrate_legacy_popup_text_offset();
+        config.migrate_legacy_date_time_block_layout();
+        config.migrate_legacy_date_time_font_families();
+        config
+    }
+
+    /// Load config from file, or return defaults if file doesn't exist or is invalid.
     pub fn load() -> Self {
-        let path = get_config_path();
-        if let Ok(data) = fs::read_to_string(&path) {
-            match serde_json::from_str::<DockConfig>(&data) {
-                Ok(config) => {
-                    let mut config = config.validate();
-                    config.migrate_legacy_popup_background_colors();
-                    config.migrate_legacy_context_menu_width();
-                    config.migrate_legacy_popup_text_offset();
-                    config.migrate_legacy_date_time_block_layout();
-                    config.migrate_legacy_date_time_font_families();
-                    config
-                }
-                Err(_e) => Self::default(),
-            }
-        } else {
-            Self::default()
-        }
+        fs::read_to_string(get_config_path())
+            .map(|data| Self::from_json(&data))
+            .unwrap_or_default()
     }
 
     /// Save config to file
@@ -2446,6 +2456,60 @@ impl DockConfig {
 #[cfg(test)]
 mod tests {
     use super::{DockAnchor, DockConfig, MountedVolumesWidgetConfig};
+    use serde_json::Value;
+
+    fn config_leaf_paths(value: &Value, prefix: &mut Vec<String>, paths: &mut Vec<Vec<String>>) {
+        if let Some(fields) = value.as_object().filter(|fields| !fields.is_empty()) {
+            for (name, value) in fields {
+                prefix.push(name.clone());
+                config_leaf_paths(value, prefix, paths);
+                prefix.pop();
+            }
+        } else {
+            paths.push(prefix.clone());
+        }
+    }
+
+    fn value_at_path<'a>(value: &'a Value, path: &[String]) -> &'a Value {
+        path.iter().fold(value, |value, segment| {
+            value
+                .as_object()
+                .and_then(|fields| fields.get(segment))
+                .expect("serialized config path should exist")
+        })
+    }
+
+    fn value_at_path_mut<'a>(value: &'a mut Value, path: &[String]) -> &'a mut Value {
+        path.iter().fold(value, |value, segment| {
+            value
+                .as_object_mut()
+                .and_then(|fields| fields.get_mut(segment))
+                .expect("serialized config path should exist")
+        })
+    }
+
+    fn assert_numeric_values_are_bounded(value: &Value, path: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    path.push(name.clone());
+                    assert_numeric_values_are_bounded(value, path);
+                    path.pop();
+                }
+            }
+            Value::Number(number) => {
+                let number = number
+                    .as_f64()
+                    .expect("validated config number should be representable");
+                assert!(number.is_finite(), "non-finite config value at {path:?}");
+                assert!(
+                    number.abs() <= super::MAX_CONFIG_TIMEOUT_MS as f64,
+                    "unbounded config value {number} at {path:?}"
+                );
+            }
+            _ => {}
+        }
+    }
 
     #[test]
     fn top_date_time_offsets_have_anchor_specific_defaults_and_keep_custom_values() {
@@ -3287,5 +3351,116 @@ mod tests {
         assert_eq!(validated.button_color, "#263244");
         assert_eq!(validated.button_hover_color, "#123456");
         assert_eq!(validated.refresh_interval_ms, 250);
+    }
+
+    #[test]
+    fn validation_bounds_extreme_layout_and_timing_values() {
+        let validated = DockConfig {
+            spacing: u32::MAX,
+            margin: i32::MIN,
+            border_radius: u32::MAX,
+            popup_text_padding: u32::MAX,
+            popup_timeout: u64::MAX,
+            date_time_block_time_text_y: u32::MAX,
+            dashed_block_icon_gap: u32::MAX,
+            click_animation_scale: f32::MAX,
+            pipewire_scale_factor: f32::NAN,
+            ..DockConfig::default()
+        }
+        .validate();
+
+        assert_eq!(validated.spacing, 128);
+        assert_eq!(validated.margin, -512);
+        assert_eq!(validated.border_radius, 128);
+        assert_eq!(validated.popup_text_padding, 128);
+        assert_eq!(validated.popup_timeout, 3_600_000);
+        assert_eq!(validated.date_time_block_time_text_y, 512);
+        assert_eq!(validated.dashed_block_icon_gap, 128);
+        assert_eq!(validated.click_animation_scale, 10.0);
+        assert_eq!(
+            validated.pipewire_scale_factor,
+            DockConfig::default().pipewire_scale_factor
+        );
+    }
+
+    #[test]
+    fn loading_invalid_json_field_types_falls_back_without_panicking() {
+        let defaults = DockConfig::default();
+        let default_json = serde_json::to_value(&defaults).expect("serialize defaults");
+        let mut paths = Vec::new();
+        config_leaf_paths(&default_json, &mut Vec::new(), &mut paths);
+        assert!(paths.len() >= 150, "expected to cover every config field");
+
+        for path in paths {
+            let mut invalid_json = default_json.clone();
+            let field = value_at_path_mut(&mut invalid_json, &path);
+            *field = if field.is_null() {
+                Value::String("wrong-type".to_owned())
+            } else {
+                Value::Null
+            };
+
+            let loaded = DockConfig::from_json(&invalid_json.to_string());
+            assert_eq!(
+                serde_json::to_value(loaded).expect("serialize recovered config"),
+                default_json,
+                "invalid field type at {path:?} should recover to defaults"
+            );
+        }
+
+        assert_eq!(
+            serde_json::to_value(DockConfig::from_json("{}"))
+                .expect("serialize config with all defaults"),
+            default_json
+        );
+
+        for invalid_json in [
+            "",
+            "{",
+            "[]",
+            "null",
+            r#"{"anchor":"unknown"}"#,
+            r#"{"popup_border_style":"invalid"}"#,
+            r#"{"click_animation_scale":1e999}"#,
+        ] {
+            assert_eq!(
+                serde_json::to_value(DockConfig::from_json(invalid_json))
+                    .expect("serialize recovered config"),
+                default_json,
+                "malformed config should recover to defaults: {invalid_json:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn loading_extreme_numeric_values_keeps_every_config_field_bounded() {
+        let defaults = serde_json::to_value(DockConfig::default()).expect("serialize defaults");
+        let mut paths = Vec::new();
+        config_leaf_paths(&defaults, &mut Vec::new(), &mut paths);
+        let numeric_paths: Vec<_> = paths
+            .into_iter()
+            .filter(|path| value_at_path(&defaults, path).is_number())
+            .collect();
+        assert!(
+            numeric_paths.len() >= 50,
+            "expected to cover numeric config fields"
+        );
+
+        for path in numeric_paths {
+            let original = value_at_path(&defaults, &path);
+            let extremes = if original.as_number().is_some_and(|number| number.is_f64()) {
+                [serde_json::json!(f32::MIN), serde_json::json!(f32::MAX)]
+            } else {
+                [serde_json::json!(i64::MIN), serde_json::json!(u64::MAX)]
+            };
+
+            for extreme in extremes {
+                let mut config_json = defaults.clone();
+                *value_at_path_mut(&mut config_json, &path) = extreme;
+                let loaded = DockConfig::from_json(&config_json.to_string());
+                let sanitized = serde_json::to_value(loaded).expect("serialize validated config");
+                assert_numeric_values_are_bounded(&sanitized, &mut Vec::new());
+            }
+        }
     }
 }

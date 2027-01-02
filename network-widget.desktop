@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=Network Status
 Comment=Show link state, network rates, and connection quality
 Exec=network-widget

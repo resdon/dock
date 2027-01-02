@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=System Monitor
 Comment=Monitor processes and system resource usage
 Exec=monitor-widget

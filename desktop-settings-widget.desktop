@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=Desktop Settings
 Comment=Configure desktop icons, grid layout, and wallpaper
 Exec=desktop-settings-widget

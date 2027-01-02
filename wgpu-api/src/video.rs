@@ -37,15 +37,17 @@
 //!    changed, the existing GPU texture is reused — no destroy/recreate
 //!    cycle on stream switch.
 //!
-//! 4. **Path B first (CPU upload)**: Initial implementation uses CPU
-//!    buffer → wgpu texture upload. The interface is designed so Path A
-//!    (DMA-BUF GPU sharing) can be added later without API changes.
+//! 4. **Path B first (CPU upload)**: The active application path uses CPU
+//!    buffer → wgpu texture upload. DMA-BUF transport types are scaffolding;
+//!    they own duplicated file descriptors but do not import PipeWire buffers.
 //!
 //! 5. **Buffer ownership**: PipeWire buffers are returned/released
 //!    correctly. Never retain a borrowed buffer beyond its valid lifetime
 //!    unless explicitly acquired or copied safely.
 
 use std::collections::HashMap;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use crate::color::Color;
@@ -409,9 +411,9 @@ pub struct FrameBuffer {
     pub height: u32,
     /// Video format.
     pub format: VideoFormat,
-    /// DMA-BUF file descriptor (for DMA-BUF path, future).
+    /// Owned duplicate of a DMA-BUF file descriptor (for the future DMA-BUF path).
     #[allow(dead_code)]
-    pub dma_buf_fd: Option<i32>,
+    pub dma_buf_fd: Option<OwnedFd>,
     /// DMA-BUF modifier (for DMA-BUF path, future).
     #[allow(dead_code)]
     pub dma_buf_modifier: u64,
@@ -431,18 +433,26 @@ impl FrameBuffer {
         }
     }
 
-    /// Create a new DMA-BUF frame buffer (stub for future implementation).
-    #[allow(unused_variables)]
-    pub fn dma_buf(fd: i32, width: u32, height: u32, format: VideoFormat, modifier: u64) -> Self {
-        Self {
+    /// Create a DMA-BUF frame buffer by duplicating a borrowed descriptor.
+    ///
+    /// The frame owns the duplicate and closes it automatically when dropped;
+    /// it never assumes ownership of the caller's descriptor.
+    pub fn dma_buf(
+        fd: &impl AsFd,
+        width: u32,
+        height: u32,
+        format: VideoFormat,
+        modifier: u64,
+    ) -> io::Result<Self> {
+        Ok(Self {
             source: FrameBufferSource::DmaBuf,
             data: None,
             width,
             height,
             format,
-            dma_buf_fd: Some(fd),
+            dma_buf_fd: Some(fd.as_fd().try_clone_to_owned()?),
             dma_buf_modifier: modifier,
-        }
+        })
     }
 
     /// Get the size of the buffer.
@@ -1820,9 +1830,25 @@ mod tests {
 
     #[test]
     fn test_frame_buffer_dma_buf() {
-        let buf = FrameBuffer::dma_buf(42, 640, 480, VideoFormat::Nv12, 0);
+        let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let buf = FrameBuffer::dma_buf(&reader, 640, 480, VideoFormat::Nv12, 0).unwrap();
         assert_eq!(buf.source, FrameBufferSource::DmaBuf);
         assert!(!buf.has_cpu_data());
+        assert!(buf.dma_buf_fd.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dma_buf_frame_closes_its_owned_duplicate_on_drop() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (mut peer, source) = UnixStream::pair().unwrap();
+        let frame = FrameBuffer::dma_buf(&source, 1, 1, VideoFormat::Nv12, 0).unwrap();
+        drop(source);
+        drop(frame);
+
+        assert!(peer.write_all(b"released").is_err());
     }
 
     #[test]
@@ -2036,20 +2062,31 @@ pub struct UnifiedFrameDescriptor {
     pub generation: u64,
 }
 
-/// DMA-BUF plane handle metadata.
+/// DMA-BUF plane handle with an owned file descriptor.
 ///
 /// # Ownership / safety
-/// - Raw FD ownership/lifetime is managed by capture/lease implementation.
+/// - This value owns its FD; dropping it closes that descriptor.
 /// - Renderer/import code must not assume mmap-ability.
-/// - Actual FD duplication/import must occur in isolated platform-specific code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// - Borrowed PipeWire descriptors must be duplicated while their buffer lease is valid.
+#[derive(Debug)]
 pub struct DmaBufPlaneHandle {
-    /// Raw file descriptor value (scaffolding representation).
-    ///
-    /// Production code should use owned/duplicated FD wrappers and explicit
-    /// lifetime management on the PipeWire-owning side.
-    pub raw_fd: i32,
+    /// Owned file descriptor for this plane.
+    pub fd: OwnedFd,
+    /// Plane byte layout, including stride and offset.
     pub layout: PlaneLayout,
+}
+
+impl Clone for DmaBufPlaneHandle {
+    fn clone(&self) -> Self {
+        Self {
+            fd: self
+                .fd
+                .as_fd()
+                .try_clone_to_owned()
+                .expect("Failed to clone DMA-BUF plane FD"),
+            layout: self.layout,
+        }
+    }
 }
 
 /// Unified frame memory transport.

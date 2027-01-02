@@ -77,13 +77,14 @@
 //! - `zbus` — D-Bus communication with XDG Desktop Portal
 //! - `futures-util` — async stream handling
 
+use crate::services::lifecycle::{ServiceHealth, ServiceState};
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
-
-use parking_lot::Mutex;
 
 use futures_util::StreamExt;
 use zbus::zvariant::{OwnedVariant, Variant};
@@ -395,6 +396,10 @@ fn should_recover_stream_state(new_state: &pw::stream::StreamState, was_ready: b
         || (was_ready && matches!(new_state, pw::stream::StreamState::Unconnected))
 }
 
+fn portal_probe_succeeded<E>(result: &Result<bool, E>) -> bool {
+    matches!(result, Ok(true))
+}
+
 fn should_recover_silent_pipewire_stream(
     first_buffer_at: Option<std::time::Duration>,
     last_buffer_at: Option<std::time::Duration>,
@@ -537,11 +542,28 @@ pub struct PipewireCaptureService {
     /// Eventfd used to wake the Wayland event loop when a selected preview frame
     /// is published. Shared with stream workers for the service lifetime.
     frame_ready_notifier: Option<Arc<FrameReadyNotifier>>,
+    /// Join handles for stream workers already asked to stop. The async monitor
+    /// joins these away from Wayland dispatch; final shutdown joins the remainder.
+    pending_stream_joins: Mutex<Vec<JoinHandle<()>>>,
+    /// Observable service lifecycle and most recent terminal initialization error.
+    health: ServiceHealth,
+    shutdown_requested: Arc<AtomicBool>,
+    shutdown_notify: Arc<tokio::sync::Notify>,
 }
 
 impl Default for PipewireCaptureService {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for PipewireCaptureService {
+    fn drop(&mut self) {
+        let streams = self.stream_frames.lock().clone();
+        for stream in &streams {
+            self.shutdown_stream(stream);
+        }
+        self.health.mark_stopped();
     }
 }
 
@@ -577,7 +599,28 @@ impl PipewireCaptureService {
             scale_factor: Arc::new(Mutex::new(1.0)),
             window_list_open: Arc::new(AtomicBool::new(false)),
             frame_ready_notifier,
+            pending_stream_joins: Mutex::new(Vec::new()),
+            health: ServiceHealth::new("pipewire-capture"),
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
+            shutdown_notify: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    /// Return the current capture-service state and last terminal error, if any.
+    pub fn health(&self) -> (ServiceState, Option<String>) {
+        self.health.snapshot()
+    }
+
+    /// Record a terminal capture-service startup failure.
+    pub fn mark_failed(&self, error: impl Into<String>) {
+        self.health.mark_failed(error);
+    }
+
+    /// Ask the async stream monitor to finish its current bounded portal operation
+    /// and exit before final stream teardown begins.
+    pub fn request_shutdown(&self) {
+        self.shutdown_requested.store(true, Ordering::Release);
+        self.shutdown_notify.notify_one();
     }
 
     /// Return the eventfd used by the main loop to wait for newly published
@@ -596,21 +639,14 @@ impl PipewireCaptureService {
             .is_some_and(|notifier| notifier.drain())
     }
 
-    /// Signal a stream to shut down without blocking the caller.
+    /// Signal a stream to shut down without joining on the caller's thread.
     ///
     /// Called during Phase 1 (stale stream removal) and when a window closes.
     /// This method:
     /// 1. Sets the shutdown flag so the thread's main loop breaks.
     /// 2. Sends on the mainloop_quit channel to unblock `iterate()`.
-    /// 3. Drops the thread handle — the thread will exit on its own and the
-    ///    OS will reclaim its resources.
-    ///
-    /// **FIX**: Removed synchronous `handle.join()` which blocked the caller
-    /// indefinitely if the PipeWire thread failed to exit. Since this is called
-    /// from the event-handling path (window close), blocking here froze the
-    /// entire dock. The thread exits cleanly via the shutdown flag and mainloop
-    /// quit signal — joining is not required for correctness.
-    fn shutdown_stream(stream: &StreamFrameData) {
+    /// 3. Retains the join handle for an async cleanup path outside Wayland dispatch.
+    fn shutdown_stream(&self, stream: &StreamFrameData) {
         // Signal the thread to stop
         stream.shutdown.store(true, Ordering::Release);
 
@@ -623,15 +659,59 @@ impl PipewireCaptureService {
             let _ = sender.send(());
         }
 
-        // Drop the thread handle — the thread will exit on its own.
-        // Do NOT join() here: blocking on thread exit from the event-handling
-        // path can freeze the dock if the PipeWire thread is stuck.
-        if let Some(mut handle_lock) = stream
-            .thread_handle
-            .try_lock_for(std::time::Duration::from_millis(Self::LOCK_TIMEOUT_MS))
-        {
-            *handle_lock = None;
+        if let Some(handle) = stream.thread_handle.lock().take() {
+            self.pending_stream_joins.lock().push(handle);
         }
+    }
+
+    async fn join_shutdown_streams(&self) {
+        let handles = std::mem::take(&mut *self.pending_stream_joins.lock());
+        if handles.is_empty() {
+            return;
+        }
+
+        let result = tokio::task::spawn_blocking(move || {
+            for handle in handles {
+                if handle.join().is_err() {
+                    tracing::error!(target: "dock::services::pipewire_capture", "PipeWire worker panicked while shutting down");
+                }
+            }
+        })
+        .await;
+        if let Err(error) = result {
+            tracing::error!(target: "dock::services::pipewire_capture", %error, "PipeWire worker join task failed");
+        }
+    }
+
+    /// Stop every PipeWire stream and join its worker away from the Wayland thread.
+    pub async fn shutdown(&self, connection: Option<&zbus::Connection>) {
+        self.request_shutdown();
+        let streams = self.stream_frames.lock().clone();
+        for stream in &streams {
+            self.shutdown_stream(stream);
+        }
+        self.join_shutdown_streams().await;
+
+        if let Some(connection) = connection {
+            let sessions: Vec<OwnedObjectPath> = streams
+                .iter()
+                .map(|stream| stream.portal_session.clone())
+                .collect();
+            for session in portal_sessions_to_close(sessions, Vec::new()) {
+                if tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    close_portal_session(connection, &session),
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!(session = %session, "Timed out closing PipeWire portal session");
+                }
+            }
+        }
+        self.stream_frames.lock().clear();
+        self.running.store(false, Ordering::Release);
+        self.health.mark_stopped();
     }
 
     /// Set whether the window list popup is currently open.
@@ -1957,8 +2037,7 @@ pub async fn init_capture_service(
         restore_token.clone(),
         None,
     )
-    .await
-    .unwrap_or_default();
+    .await?;
 
     // Update the in-memory restore token from the portal response
     if let Some(ref token) = new_restore_token {
@@ -2122,12 +2201,7 @@ pub async fn init_capture_service(
             service.frame_ready_notifier.clone(),
             preferred_size,
         );
-        if let Some(mut g) = stream_data
-            .thread_handle
-            .try_lock_for(std::time::Duration::from_millis(50))
-        {
-            *g = Some(handle);
-        }
+        *stream_data.thread_handle.lock() = Some(handle);
         drop(quit_rx); // Receiver not needed outside the thread
     }
 
@@ -2158,6 +2232,7 @@ pub async fn init_capture_service(
     }
 
     service.running.store(true, Ordering::Release);
+    service.health.mark_running();
     Ok(())
 }
 
@@ -3406,6 +3481,7 @@ pub async fn start_monitor_inner(
     let service_window_list_open = service.window_list_open.clone();
     let service_selected_node_id = service.selected_stream_node_id.clone();
     let service_frame_ready_notifier = service.frame_ready_notifier.clone();
+    let shutdown_notify = Arc::clone(&service.shutdown_notify);
     let initial_count = service
         .capture_state
         .try_lock_for(std::time::Duration::from_millis(
@@ -3418,7 +3494,10 @@ pub async fn start_monitor_inner(
     let mut first_iter = true;
     let mut health_check_interval = tokio::time::interval(PIPEWIRE_HEALTH_CHECK_INTERVAL);
     health_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
+    'monitor: loop {
+        if service.shutdown_requested.load(Ordering::Acquire) {
+            break;
+        }
         // Check if there are unbound windows to decide the monitor interval.
         // When unbound windows exist (e.g., pcmanfm, featherpad on labwc), use a
         // shorter interval (3s) to retry capture more frequently. When all windows
@@ -3481,6 +3560,7 @@ pub async fn start_monitor_inner(
                 tokio::select! {
                     _ = &mut notified => break,
                     _ = &mut periodic_delay => break,
+                    _ = shutdown_notify.notified() => break 'monitor,
                     _ = health_check_interval.tick() => {
                         if request_stalled_selected_stream_shutdown(
                             &service_frames,
@@ -3503,37 +3583,41 @@ pub async fn start_monitor_inner(
         {
             let _ = std::fs::write("/tmp/chooser-index.txt", "0");
             let mut probe_session = None;
-            let _portal_result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                let session = match create_session(&connection, &desktop).await {
-                    Ok(s) => s,
-                    Err(_) => return,
-                };
-                probe_session = Some(session.clone());
-                let portal_restore_token = {
-                    let Some(token) =
-                        service
-                            .restore_token
-                            .try_lock_for(std::time::Duration::from_millis(
-                                PipewireCaptureService::LOCK_TIMEOUT_MS,
-                            ))
-                    else {
-                        return;
+            let portal_phase_result =
+                tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                    let session = match create_session(&connection, &desktop).await {
+                        Ok(s) => s,
+                        Err(_) => return false,
                     };
-                    token.clone()
-                };
-                if select_sources(
-                    &connection,
-                    &desktop,
-                    &session,
-                    portal_restore_token.as_deref(),
-                )
-                .await
-                .is_ok()
-                {
-                    let _ = start_capture(&connection, &desktop, &session).await;
-                }
-            })
-            .await;
+                    probe_session = Some(session.clone());
+                    let portal_restore_token =
+                        {
+                            let Some(token) = service.restore_token.try_lock_for(
+                                std::time::Duration::from_millis(
+                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
+                                ),
+                            ) else {
+                                return false;
+                            };
+                            token.clone()
+                        };
+                    if select_sources(
+                        &connection,
+                        &desktop,
+                        &session,
+                        portal_restore_token.as_deref(),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return false;
+                    }
+                    start_capture(&connection, &desktop, &session).await.is_ok()
+                })
+                .await;
+            if portal_probe_succeeded(&portal_phase_result) {
+                service.health.mark_running();
+            }
             if let Some(session) = probe_session {
                 close_portal_session(&connection, &session).await;
             }
@@ -3780,10 +3864,11 @@ pub async fn start_monitor_inner(
                 })
                 .unwrap_or_default();
 
-            // Signal shutdown and join each thread outside the lock
+            // Signal shutdown and join each thread outside the lock.
             for stream in &streams_to_shutdown {
-                PipewireCaptureService::shutdown_stream(stream);
+                service.shutdown_stream(stream);
             }
+            service.join_shutdown_streams().await;
 
             // Remove the stream entries and find sessions with no retained streams.
             let sessions_to_close = if let Some(mut frames) = service_frames.try_lock_for(
@@ -4695,13 +4780,7 @@ pub async fn start_monitor_inner(
                                 service_frame_ready_notifier.clone(),
                                 preferred_size,
                             );
-                            if let Some(mut th) = stream_data.thread_handle.try_lock_for(
-                                std::time::Duration::from_millis(
-                                    PipewireCaptureService::LOCK_TIMEOUT_MS,
-                                ),
-                            ) {
-                                *th = Some(handle);
-                            }
+                            *stream_data.thread_handle.lock() = Some(handle);
                             drop(quit_rx);
                             retry_added += 1;
                         }
@@ -5323,6 +5402,13 @@ mod tests {
         assert!(!notifier.drain());
     }
 
+    #[test]
+    fn pipewire_health_requires_a_successful_portal_probe() {
+        assert!(portal_probe_succeeded(&Ok::<_, ()>(true)));
+        assert!(!portal_probe_succeeded(&Ok::<_, ()>(false)));
+        assert!(!portal_probe_succeeded(&Err::<bool, _>(())));
+    }
+
     fn test_stream_frame_data(node_id: u32) -> Arc<StreamFrameData> {
         let pixels: Arc<[u8]> = Arc::from([0u8, 0, 0, 0].as_slice());
         let rgba = Arc::clone(&pixels);
@@ -5356,6 +5442,54 @@ mod tests {
             ))
             .unwrap(),
         })
+    }
+
+    #[tokio::test]
+    async fn shutdown_wakes_and_joins_pipewire_worker_after_service_restart() {
+        let service = PipewireCaptureService::new();
+        let stream = test_stream_frame_data(42);
+        let (quit_tx, quit_rx) = std::sync::mpsc::channel();
+        let worker_exited = Arc::new(AtomicBool::new(false));
+        let worker_exited_thread = Arc::clone(&worker_exited);
+        let worker = std::thread::spawn(move || {
+            let _ = quit_rx.recv();
+            worker_exited_thread.store(true, Ordering::Release);
+        });
+        *stream.mainloop_quit.lock() = Some(quit_tx);
+        *stream.thread_handle.lock() = Some(worker);
+        service.stream_frames.lock().push(stream);
+
+        service.health.mark_running();
+        service.health.mark_failed("PipeWire remote disconnected");
+        assert_eq!(
+            service.health(),
+            (
+                ServiceState::Failed,
+                Some("PipeWire remote disconnected".to_owned())
+            )
+        );
+
+        service.health.mark_running();
+        assert_eq!(service.health(), (ServiceState::Running, None));
+        service.shutdown(None).await;
+
+        assert!(worker_exited.load(Ordering::Acquire));
+        assert!(service.stream_frames.lock().is_empty());
+        assert_eq!(service.health(), (ServiceState::Stopped, None));
+    }
+
+    #[tokio::test]
+    async fn shutdown_request_wakes_monitor_and_remains_sticky() {
+        let service = PipewireCaptureService::new();
+        service.request_shutdown();
+
+        assert!(service.shutdown_requested.load(Ordering::Acquire));
+        tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            service.shutdown_notify.notified(),
+        )
+        .await
+        .expect("shutdown request should leave a notification for the monitor");
     }
 
     #[test]

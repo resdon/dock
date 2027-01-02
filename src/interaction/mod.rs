@@ -344,6 +344,8 @@ pub fn update(state: &mut AppState, _scale_factor: f32, _layout: (i32, i32, i32,
         state.hide_state.hide_timer = None;
     }
 
+    layer_changed |= crate::app::user_menu::close_if_dock_hidden(state);
+
     // Animate popup fade alphas toward their targets
     for dock in &mut state.docks {
         if dock.menu_fade.tick() {

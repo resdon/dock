@@ -1,5 +1,6 @@
 [Desktop Entry]
 Type=Application
+NoDisplay=true
 Name=Bluetooth Devices
 Comment=Manage Bluetooth power, scanning, pairing, and connections
 Exec=bluetooth-widget

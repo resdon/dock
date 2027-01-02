@@ -457,7 +457,7 @@ pub fn draw_date_time_block(
         Some(b) => b,
         None => return,
     };
-    super::user_menu::update_account_input_region(block, qh, compositor_state, config);
+    super::user_menu::update_account_input_region(block, qh, compositor_state, config, alpha > 0.0);
     // Skip rendering if the date/time block is disabled in config
     if !config.date_time_block_enabled {
         return;

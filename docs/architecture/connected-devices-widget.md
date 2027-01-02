@@ -28,7 +28,8 @@ duplicate artwork or create GPU resources outside the shared renderer.
 ## Wallpaper persistence
 
 The desktop settings picker copies a selected, validated wallpaper to
-`desktop-wallpaper.<extension>` in Dock's user configuration directory using a
-same-directory temporary file and atomic rename. The `desktop.json` setting
-stores this managed path, allowing the desktop surface to reload it after the
-original image is moved or removed. The source file is never modified.
+`desktop-wallpaper.<extension>` in `$XDG_CACHE_HOME/dock/` (or the user cache
+directory selected by `dirs`) using a same-directory temporary file and atomic
+rename. The `desktop.json` setting stores this cached path, and startup migrates
+older wallpaper paths into the cache before the desktop surface loads them. The
+source file is never modified.

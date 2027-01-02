@@ -14,6 +14,7 @@
 pub mod browser_tabs;
 pub mod connected_devices;
 pub mod cpu_profiler;
+pub mod lifecycle;
 pub mod mounted_volumes;
 pub mod notifications;
 pub mod pipewire_capture;
