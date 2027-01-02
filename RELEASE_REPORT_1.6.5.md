@@ -141,10 +141,11 @@ above finished successfully.
 
 ## Release state and conclusion
 
-The source metadata is prepared for `1.6.5`. At the time of the remote check,
-no `1.6.5` branch or tag existed; this report does not claim that a commit,
-branch, or tag has been pushed. The automated checks passed, but required live
-Wayland/GPU/capture validation is outstanding.
+Commit `de3813e` is on branch `1.6.5` and was pushed to `origin/1.6.5`; upstream
+tracking is configured. The remote had no `1.6.5` branch at the initial check.
+No version tag or release archive was created, and the GitHub Actions run status
+was not checked. Local automated checks passed, but live Wayland/GPU/capture
+validation is outstanding.
 
-**Conclusion: INCOMPLETE** — automated checks are green, but live runtime and
-release publication gates remain unverified.
+**Conclusion: INCOMPLETE** — the source branch is published and local automated
+checks are green, but live runtime validation remains outstanding.
